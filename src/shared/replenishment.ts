@@ -85,6 +85,41 @@ export const purchaseOrderStatusUpdateSchema = z.object({
 });
 export type PurchaseOrderStatusUpdateInput = z.infer<typeof purchaseOrderStatusUpdateSchema>;
 
+export type LeadTimeEstimationSource = 'historial_real' | 'estimado_ruta';
+
+const SHORT_WEEKDAYS_ES = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+
+/**
+ * Calcula la fecha estimada de llegada a San Carlos de Bariloche sumando `leadTimeDays` días hábiles
+ * (salteando domingos, ya que los expresos a Bariloche operan lunes a sábado).
+ */
+export function formatEstimatedBarilocheArrival(leadTimeDays: number, baseDate = new Date()): {
+  isoDate: string;
+  shortDateLabel: string;
+  fullLabel: string;
+} {
+  const days = Math.max(1, Math.round(leadTimeDays || 3));
+  const cursor = new Date(baseDate.getTime());
+  let remaining = days;
+
+  while (remaining > 0) {
+    cursor.setDate(cursor.getDate() + 1);
+    // Domingo (0) no reparte expreso en mostrador
+    if (cursor.getDay() !== 0) {
+      remaining -= 1;
+    }
+  }
+
+  const dayName = SHORT_WEEKDAYS_ES[cursor.getDay()];
+  const dd = String(cursor.getDate()).padStart(2, '0');
+  const mm = String(cursor.getMonth() + 1).padStart(2, '0');
+  const isoDate = cursor.toISOString().slice(0, 10);
+  const shortDateLabel = `${dayName} ${dd}/${mm}`;
+  const fullLabel = `~${days} ${days === 1 ? 'día hábil' : 'días hábiles'} (${shortDateLabel})`;
+
+  return { isoDate, shortDateLabel, fullLabel };
+}
+
 export interface SupplierDetail {
   id: number;
   name: string;
@@ -95,6 +130,9 @@ export interface SupplierDetail {
   city: string | null;
   leadTimeDays: number;
   leadTimeAlertDays: number;
+  leadTimeSource?: LeadTimeEstimationSource;
+  completedOrdersCount?: number;
+  estimatedArrivalLabel?: string;
   hasDelayAlert: boolean;
   freightPct: number;
   paymentTerms: string | null;
@@ -109,6 +147,7 @@ export interface SupplierOptionComparison {
   optionId: number;
   supplierId: number;
   supplierName: string;
+  supplierCity?: string | null;
   supplierPhone: string | null;
   supplierCode: string | null;
   brandOffered: string | null;
@@ -117,6 +156,8 @@ export interface SupplierOptionComparison {
   landedUnitCostCents: number;
   leadTimeDays: number;
   leadTimeAlertDays: number;
+  leadTimeSource?: LeadTimeEstimationSource;
+  estimatedArrivalLabel?: string;
   hasDelayAlert: boolean;
   isCheapest: boolean;
   isFastest: boolean;

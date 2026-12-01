@@ -14,6 +14,7 @@ import {
   type PurchaseOrderCreateInput,
   type PurchaseOrderStatusUpdateInput,
   type PurchaseOrderDetail,
+  formatEstimatedBarilocheArrival,
 } from '../../shared/replenishment';
 
 function extractTechnicalSearchCodes(sku: string, name: string, supplierCode: string | null): string[] {
@@ -63,9 +64,29 @@ export class ReplenishmentService {
    */
   async listSuppliers(): Promise<SupplierDetail[]> {
     return getOrComputeCached('suppliers:list_active', 300_000, async () => {
-      const rows = await this.ctx.db
-        .prepare('SELECT * FROM suppliers WHERE active = 1 ORDER BY name ASC')
-        .all<any>();
+      const [rows, historyRows] = await Promise.all([
+        this.ctx.db
+          .prepare('SELECT * FROM suppliers WHERE active = 1 ORDER BY name ASC')
+          .all<any>(),
+        this.ctx.db
+          .prepare(
+            `SELECT supplier_id,
+                    COUNT(*) AS completed_cnt,
+                    AVG(MAX(1.0, julianday(received_at) - julianday(created_at))) AS avg_days
+             FROM supplier_purchase_orders
+             WHERE status = 'received' AND received_at IS NOT NULL AND supplier_id IS NOT NULL
+             GROUP BY supplier_id`,
+          )
+          .all<{ supplier_id: number; completed_cnt: number; avg_days: number }>(),
+      ]);
+
+      const historyMap = new Map<number, { cnt: number; avgDays: number }>();
+      for (const h of historyRows.results || []) {
+        historyMap.set(h.supplier_id, {
+          cnt: h.completed_cnt,
+          avgDays: Math.max(1, Math.round(h.avg_days)),
+        });
+      }
 
       const countMap = new Map<string, number>();
       try {
@@ -79,8 +100,14 @@ export class ReplenishmentService {
         // Si la tabla resumen no existe aún, dejar conteo en 0 sin escanear 270k filas
       }
 
+      const now = new Date();
       return (rows.results || []).map((r) => {
         const keyUpper = String(r.name || '').trim().toUpperCase();
+        const hist = historyMap.get(r.id);
+        const effectiveLeadDays = hist && hist.cnt >= 1 ? hist.avgDays : (r.lead_time_days ?? 3);
+        const alertDays = r.lead_time_alert_days ?? 5;
+        const arrival = formatEstimatedBarilocheArrival(effectiveLeadDays, now);
+
         return {
           id: r.id,
           name: r.name,
@@ -89,9 +116,12 @@ export class ReplenishmentService {
           email: r.email ?? null,
           contactPerson: r.contact_person ?? null,
           city: r.city ?? 'Buenos Aires',
-          leadTimeDays: r.lead_time_days ?? 3,
-          leadTimeAlertDays: r.lead_time_alert_days ?? 5,
-          hasDelayAlert: (r.lead_time_days ?? 3) > (r.lead_time_alert_days ?? 5),
+          leadTimeDays: effectiveLeadDays,
+          leadTimeAlertDays: alertDays,
+          leadTimeSource: hist && hist.cnt >= 1 ? 'historial_real' : 'estimado_ruta',
+          completedOrdersCount: hist?.cnt || 0,
+          estimatedArrivalLabel: arrival.fullLabel,
+          hasDelayAlert: effectiveLeadDays > alertDays,
           freightPct: r.freight_pct ?? 5.5,
           paymentTerms: r.payment_terms ?? null,
           brandsSupplied: r.brands_supplied ?? null,
@@ -404,28 +434,38 @@ export class ReplenishmentService {
       const prodSupUpper = p.supplier_name ? String(p.supplier_name).trim().toUpperCase() : null;
       const titularSupplier = prodSupUpper ? supplierByNameUpper.get(prodSupUpper) || null : null;
 
+      const nowDate = new Date();
       for (const o of rawOpts) {
         if (seenSupplierIds.has(o.supplier_id)) continue;
         seenSupplierIds.add(o.supplier_id);
+        const supInfo = supplierById.get(o.supplier_id);
         const unitCost = o.unit_cost_cents > 0 ? o.unit_cost_cents : p.cost_cents || Math.round((p.price_cents || 0) * 0.62);
-        const fPct = o.freight_pct ?? 5.5;
+        const fPct = o.freight_pct ?? supInfo?.freightPct ?? 5.5;
         const landed = Math.round(unitCost * (1 + fPct / 100));
-        const alertDays = o.lead_time_alert_days ?? 5;
+        const leadDays =
+          supInfo?.leadTimeSource === 'historial_real'
+            ? supInfo.leadTimeDays
+            : (o.lead_time_days ?? supInfo?.leadTimeDays ?? 3);
+        const alertDays = o.lead_time_alert_days ?? supInfo?.leadTimeAlertDays ?? 5;
         const isTitular = titularSupplier ? o.supplier_id === titularSupplier.id : o.is_preferred === 1;
+        const arrival = formatEstimatedBarilocheArrival(leadDays, nowDate);
 
         comparisons.push({
           optionId: o.id,
           supplierId: o.supplier_id,
           supplierName: o.supplier_name,
-          supplierPhone: o.supplier_phone ?? null,
+          supplierCity: supInfo?.city ?? 'Buenos Aires',
+          supplierPhone: o.supplier_phone ?? supInfo?.phone ?? null,
           supplierCode: o.supplier_code || p.supplier_code || p.sku,
           brandOffered: o.brand_offered || p.brand,
           unitCostCents: unitCost,
           freightPct: fPct,
           landedUnitCostCents: landed,
-          leadTimeDays: o.lead_time_days ?? 3,
+          leadTimeDays: leadDays,
           leadTimeAlertDays: alertDays,
-          hasDelayAlert: (o.lead_time_days ?? 3) > alertDays,
+          leadTimeSource: supInfo?.leadTimeSource ?? 'estimado_ruta',
+          estimatedArrivalLabel: arrival.fullLabel,
+          hasDelayAlert: leadDays > alertDays,
           isCheapest: false,
           isFastest: false,
           isPreferred: isTitular || o.is_preferred === 1,
@@ -436,10 +476,12 @@ export class ReplenishmentService {
         seenSupplierIds.add(titularSupplier.id);
         const unitCost = p.cost_cents || Math.round((p.price_cents || 0) * 0.62);
         const fPct = p.freight_pct || titularSupplier.freightPct;
+        const arrival = formatEstimatedBarilocheArrival(titularSupplier.leadTimeDays, nowDate);
         comparisons.unshift({
           optionId: -titularSupplier.id,
           supplierId: titularSupplier.id,
           supplierName: titularSupplier.name,
+          supplierCity: titularSupplier.city,
           supplierPhone: titularSupplier.phone,
           supplierCode: p.supplier_code || p.sku,
           brandOffered: p.brand || 'Estándar',
@@ -448,6 +490,8 @@ export class ReplenishmentService {
           landedUnitCostCents: Math.round(unitCost * (1 + fPct / 100)),
           leadTimeDays: titularSupplier.leadTimeDays,
           leadTimeAlertDays: titularSupplier.leadTimeAlertDays,
+          leadTimeSource: titularSupplier.leadTimeSource ?? 'estimado_ruta',
+          estimatedArrivalLabel: arrival.fullLabel,
           hasDelayAlert: titularSupplier.hasDelayAlert,
           isCheapest: false,
           isFastest: false,
@@ -458,10 +502,12 @@ export class ReplenishmentService {
       if (comparisons.length === 0 && fallbackSupplier) {
         const unitCost = p.cost_cents || Math.round((p.price_cents || 0) * 0.62);
         const fPct = fallbackSupplier.freightPct;
+        const arrival = formatEstimatedBarilocheArrival(fallbackSupplier.leadTimeDays, nowDate);
         comparisons.push({
           optionId: -1,
           supplierId: fallbackSupplier.id,
           supplierName: fallbackSupplier.name,
+          supplierCity: fallbackSupplier.city,
           supplierPhone: fallbackSupplier.phone,
           supplierCode: p.supplier_code || p.sku,
           brandOffered: p.brand || 'Estándar',
@@ -470,6 +516,8 @@ export class ReplenishmentService {
           landedUnitCostCents: Math.round(unitCost * (1 + fPct / 100)),
           leadTimeDays: fallbackSupplier.leadTimeDays,
           leadTimeAlertDays: fallbackSupplier.leadTimeAlertDays,
+          leadTimeSource: fallbackSupplier.leadTimeSource ?? 'estimado_ruta',
+          estimatedArrivalLabel: arrival.fullLabel,
           hasDelayAlert: fallbackSupplier.hasDelayAlert,
           isCheapest: true,
           isFastest: true,

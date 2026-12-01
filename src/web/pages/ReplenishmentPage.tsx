@@ -1365,7 +1365,12 @@ export const ReplenishmentPage: React.FC = () => {
                                     </span>
                                   )}
 
-                                  <div className="flex items-center gap-1">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {opt.isFastest && item.supplierOptions.length > 1 && (
+                                      <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-sky-100 text-sky-900 border border-sky-200">
+                                        Más rápido
+                                      </span>
+                                    )}
                                     {opt.isPreferred && (
                                       <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-orange-100 text-orange-900">
                                         Habitual

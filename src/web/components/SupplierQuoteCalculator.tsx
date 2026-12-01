@@ -12,13 +12,16 @@ import {
   Loader2,
   Building2,
   PackageCheck,
+  Clock,
+  Truck,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatARS, parseMoneyToCents } from '../../shared/money';
-import type {
-  ReplenishmentCandidateItem,
-  SupplierDetail,
+import {
+  type ReplenishmentCandidateItem,
+  type SupplierDetail,
+  formatEstimatedBarilocheArrival,
 } from '../../shared/replenishment';
 import type { ItemAvailability } from '../../shared/quotes';
 
@@ -181,6 +184,25 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
     setLines((prev) => prev.map((l) => ({ ...l, marginPct: pct })));
   };
 
+  const selectAllByCriterion = (mode: 'cheapest' | 'fastest') => {
+    setLines((prev) =>
+      prev.map((l) => {
+        const opts = l.item.supplierOptions;
+        if (!opts || opts.length === 0) return l;
+        const chosen =
+          mode === 'fastest'
+            ? [...opts].sort((a, b) => a.leadTimeDays - b.leadTimeDays || a.landedUnitCostCents - b.landedUnitCostCents)[0]
+            : opts.find((o) => o.isCheapest) || opts[0];
+        return {
+          ...l,
+          selectedSupplierId: chosen.supplierId,
+          customLandedCostCents: null,
+          customSupplierLabel: null,
+        };
+      }),
+    );
+  };
+
   const computeLineNumbers = (line: QuotedLineState) => {
     const selectedOpt =
       line.item.supplierOptions.find((o) => o.supplierId === line.selectedSupplierId) ||
@@ -241,7 +263,14 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
     const rowsText = lines
       .map((line) => {
         const calc = computeLineNumbers(line);
-        return `• ${line.quantity} u. [${line.item.sku}] ${line.item.name} (${calc.brandOffered}) — Unit: ${formatARS(calc.finalSaleUnitCents)} | Subt: ${formatARS(calc.lineSaleTotalCents)}`;
+        const hasLocalStock = line.item.currentStock >= line.quantity;
+        const etaText = hasLocalStock
+          ? 'Entrega inmediata (en stock)'
+          : `Entrega est.: ${
+              calc.selectedOpt?.estimatedArrivalLabel ||
+              formatEstimatedBarilocheArrival(calc.selectedOpt?.leadTimeDays || 3).fullLabel
+            }`;
+        return `• ${line.quantity} u. [${line.item.sku}] ${line.item.name} (${calc.brandOffered}) — Unit: ${formatARS(calc.finalSaleUnitCents)} | Subt: ${formatARS(calc.lineSaleTotalCents)} (${etaText})`;
       })
       .join('\n');
 
@@ -598,7 +627,29 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {lines.length > 0 && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => selectAllByCriterion('cheapest')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold cursor-pointer active:scale-96 transition-all"
+                title="Seleccionar en todos los ítems el proveedor con menor costo"
+              >
+                <span>Elegir mejor precio</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => selectAllByCriterion('fastest')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-xs font-bold cursor-pointer active:scale-96 transition-all"
+                title="Seleccionar en todos los ítems el proveedor con entrega más rápida a Bariloche"
+              >
+                <Truck className="h-3.5 w-3.5" />
+                <span>Elegir más rápidos</span>
+              </button>
+            </div>
+          )}
+
           <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 cursor-pointer text-xs font-semibold text-slate-700 select-none">
             <input
               type="checkbox"
@@ -798,6 +849,10 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
                           (addVat21 ? 1.21 : 1),
                       );
 
+                      const arrivalText =
+                        opt.estimatedArrivalLabel ||
+                        formatEstimatedBarilocheArrival(opt.leadTimeDays || 3).fullLabel;
+
                       return (
                         <button
                           key={`${opt.supplierId}_${opt.optionId}`}
@@ -826,17 +881,43 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
                             <span className="text-xs font-bold text-slate-900 truncate">
                               {opt.supplierName}
                             </span>
-                            {opt.isCheapest && opt.landedUnitCostCents > 0 && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 shrink-0">
-                                Mejor precio
-                              </span>
-                            )}
+                            <div className="flex items-center gap-1 shrink-0">
+                              {opt.isFastest && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-200">
+                                  <Clock className="h-2.5 w-2.5" />
+                                  <span>Más rápido</span>
+                                </span>
+                              )}
+                              {opt.isCheapest && opt.landedUnitCostCents > 0 && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                  Mejor precio
+                                </span>
+                              )}
+                            </div>
                           </div>
 
                           <p className="text-[10px] text-slate-500 truncate mt-0.5">
                             Marca: <strong>{opt.brandOffered || line.item.brand || '-'}</strong> · Cód:{' '}
                             <span className="font-mono">{opt.supplierCode || line.item.sku}</span>
                           </p>
+
+                          <div className="mt-1 flex items-center justify-between gap-1 text-[10px]">
+                            <span
+                              className={`inline-flex items-center gap-1 font-semibold ${
+                                opt.hasDelayAlert
+                                  ? 'text-rose-700'
+                                  : opt.isFastest
+                                    ? 'text-sky-700'
+                                    : 'text-slate-600'
+                              }`}
+                            >
+                              <Truck className="h-3 w-3 shrink-0" />
+                              <span>{arrivalText}</span>
+                            </span>
+                            {opt.supplierCity && (
+                              <span className="text-slate-400 truncate">{opt.supplierCity}</span>
+                            )}
+                          </div>
 
                           <div className="mt-1.5 pt-1.5 border-t border-slate-200/80 flex items-baseline justify-between gap-2">
                             <div>
