@@ -37,6 +37,15 @@ export const SettingsPage: React.FC = () => {
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsSuccess, setSettingsSuccess] = useState(false);
 
+  // Inteligencia Artificial (OpenAI GPT)
+  const [aiHasKey, setAiHasKey] = useState(false);
+  const [aiMaskedKey, setAiMaskedKey] = useState<string | null>(null);
+  const [aiSource, setAiSource] = useState<'env' | 'db' | 'none'>('none');
+  const [aiModel, setAiModel] = useState('gpt-4o-mini');
+  const [newOpenAiKey, setNewOpenAiKey] = useState('');
+  const [savingAi, setSavingAi] = useState(false);
+  const [aiFeedback, setAiFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
   // Medios de pago
   const [paymentMethods, setPaymentMethods] = useState<any[]>([]);
   const [newPmName, setNewPmName] = useState('');
@@ -89,6 +98,14 @@ export const SettingsPage: React.FC = () => {
     if (isAdmin) {
       loadUsers();
       loadOfficialAccounts();
+      apiFetch<any>('/settings/ai-config')
+        .then((cfg) => {
+          setAiHasKey(Boolean(cfg.hasOpenAiKey));
+          setAiMaskedKey(cfg.maskedKey || null);
+          setAiModel(cfg.model || 'gpt-4o-mini');
+          setAiSource(cfg.source || 'none');
+        })
+        .catch(() => {});
     }
   }, [isAdmin]);
 
@@ -135,6 +152,37 @@ export const SettingsPage: React.FC = () => {
       loadOfficialAccounts();
     } catch (err: any) {
       alert(err.message);
+    }
+  };
+
+  const handleSaveAiConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingAi(true);
+    setAiFeedback(null);
+    try {
+      const res = await apiFetch<any>('/settings/ai-config', {
+        method: 'POST',
+        body: JSON.stringify({
+          apiKey: newOpenAiKey.trim() || undefined,
+          model: aiModel,
+        }),
+      });
+      setAiHasKey(Boolean(res.hasOpenAiKey));
+      setAiMaskedKey(res.maskedKey || null);
+      setAiModel(res.model || 'gpt-4o-mini');
+      setAiSource(res.source || 'db');
+      setNewOpenAiKey('');
+      setAiFeedback({
+        ok: true,
+        text: 'Conexión con OpenAI (GPT) validada y guardada. Ya está activa en Facturas PDF, Catálogos IA, Productos y Copiloto.',
+      });
+    } catch (err: any) {
+      setAiFeedback({
+        ok: false,
+        text: err.message || 'No se pudo validar la API Key de OpenAI.',
+      });
+    } finally {
+      setSavingAi(false);
     }
   };
 
@@ -404,85 +452,172 @@ export const SettingsPage: React.FC = () => {
 
       {/* Tab: Parámetros del negocio */}
       {activeTab === 'business' && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 max-w-2xl">
-          <form onSubmit={handleSaveSettings} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Nombre visible del comercio</label>
-              <input
-                type="text"
-                required
-                disabled={!isAdmin}
-                value={businessName}
-                onChange={(e) => setBusinessName(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
+        <div className="space-y-6 max-w-2xl">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6">
+            <form onSubmit={handleSaveSettings} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Descuento máximo para vendedores (%)
-                </label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Nombre visible del comercio</label>
                 <input
-                  type="number"
-                  min="0"
-                  max="100"
+                  type="text"
                   required
                   disabled={!isAdmin}
-                  value={maxSellerDiscount}
-                  onChange={(e) => setMaxSellerDiscount(Number(e.target.value))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold"
+                  value={businessName}
+                  onChange={(e) => setBusinessName(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
                 />
-                <span className="text-[10px] text-slate-400 mt-0.5 block">0% = requiere autorización de admin</span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Descuento máximo para vendedores (%)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    required
+                    disabled={!isAdmin}
+                    value={maxSellerDiscount}
+                    onChange={(e) => setMaxSellerDiscount(Number(e.target.value))}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold"
+                  />
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">0% = requiere autorización de admin</span>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Factor de reposición básica (x mín.)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="10"
+                    required
+                    disabled={!isAdmin}
+                    value={replenishmentFactor}
+                    onChange={(e) => setReplenishmentFactor(Number(e.target.value))}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold"
+                  />
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">
+                    Sugerencia = (mínimo × {replenishmentFactor}) − stock
+                  </span>
+                </div>
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Factor de reposición básica (x mín.)
+                  Pie de comprobante de venta (impreso en ticket)
                 </label>
-                <input
-                  type="number"
-                  min="1"
-                  max="10"
-                  required
+                <textarea
+                  rows={2}
                   disabled={!isAdmin}
-                  value={replenishmentFactor}
-                  onChange={(e) => setReplenishmentFactor(Number(e.target.value))}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold"
+                  value={receiptFooter}
+                  onChange={(e) => setReceiptFooter(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
                 />
-                <span className="text-[10px] text-slate-400 mt-0.5 block">
-                  Sugerencia = (mínimo × {replenishmentFactor}) − stock
+              </div>
+
+              {isAdmin && (
+                <div className="flex items-center gap-3 pt-2">
+                  <button
+                    type="submit"
+                    disabled={savingSettings}
+                    className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer active:scale-96 transition-all"
+                  >
+                    {savingSettings ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                    <span>Guardar configuración</span>
+                  </button>
+                  {settingsSuccess && <span className="text-xs text-emerald-600 font-medium">¡Guardado con éxito!</span>}
+                </div>
+              )}
+            </form>
+          </div>
+
+          {/* Conexión directa de OpenAI (ChatGPT API) para toda la app */}
+          {isAdmin && (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Inteligencia Artificial — Conexión OpenAI (GPT)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Conecta tu API Key de OpenAI para lectura de Facturas PDF, Buscador IA de Equivalencias, Descripciones de Productos y Copiloto.
+                  </p>
+                </div>
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0 ${
+                    aiHasKey
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border border-amber-200'
+                  }`}
+                >
+                  {aiHasKey ? `Activa (${aiMaskedKey})` : 'Sin clave GPT'}
                 </span>
               </div>
-            </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Pie de comprobante de venta (impreso en ticket)
-              </label>
-              <textarea
-                rows={2}
-                disabled={!isAdmin}
-                value={receiptFooter}
-                onChange={(e) => setReceiptFooter(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
-              />
-            </div>
+              <form onSubmit={handleSaveAiConfig} className="space-y-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    API Key de OpenAI (`sk-proj-...`)
+                  </label>
+                  <input
+                    type="password"
+                    value={newOpenAiKey}
+                    onChange={(e) => setNewOpenAiKey(e.target.value)}
+                    placeholder={
+                      aiHasKey
+                        ? `Clave actual guardada: ${aiMaskedKey} (pegá otra si querés reemplazarla)`
+                        : 'Pegá acá tu clave secreta sk-proj-...'
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-xs focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
+                  />
+                </div>
 
-            {isAdmin && (
-              <div className="flex items-center gap-3 pt-2">
-                <button
-                  type="submit"
-                  disabled={savingSettings}
-                  className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  {savingSettings ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-                  <span>Guardar configuración</span>
-                </button>
-                {settingsSuccess && <span className="text-xs text-emerald-600 font-medium">¡Guardado con éxito!</span>}
-              </div>
-            )}
-          </form>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Modelo GPT a utilizar
+                  </label>
+                  <select
+                    value={aiModel}
+                    onChange={(e) => setAiModel(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-semibold"
+                  >
+                    <option value="gpt-4o-mini">
+                      gpt-4o-mini (Recomendado — muy rápido y económico: USD 5 rinden miles de usos)
+                    </option>
+                    <option value="gpt-4o">
+                      gpt-4o (Máxima potencia para facturas escaneadas complejas)
+                    </option>
+                  </select>
+                </div>
+
+                {aiFeedback && (
+                  <div
+                    className={`p-3 rounded-lg border text-xs font-medium ${
+                      aiFeedback.ok
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-rose-50 border-rose-200 text-rose-800'
+                    }`}
+                  >
+                    {aiFeedback.text}
+                  </div>
+                )}
+
+                <div className="pt-1">
+                  <button
+                    type="submit"
+                    disabled={savingAi}
+                    className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-96 transition-all"
+                  >
+                    {savingAi ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                    <span>Validar y Guardar Clave OpenAI</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
         </div>
       )}
 

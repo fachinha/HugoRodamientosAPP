@@ -5,6 +5,7 @@ import { auditStmt, nowIso, bool } from '../lib/db';
 import { normalizeCode } from '../../shared/barcode';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
 import { getOrComputeCached, buildFtsMatchQuery } from '../lib/cache';
+import { resolveOpenAiConfig, callOpenAiJson } from '../lib/openai';
 
 export interface ProductListItem {
   id: number;
@@ -828,9 +829,7 @@ export class ProductsService {
       }
     }
 
-    if (this.ctx.geminiApiKey && this.ctx.geminiApiKey !== 'tu-gemini-api-key-aqui') {
-      const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-lite-latest'];
-      const prompt = `Sos un especialista técnico de mostrador en 'Rodamientos Hugo' (Bariloche, Argentina).
+    const descPrompt = `Sos un especialista técnico de mostrador en 'Rodamientos Hugo' (Bariloche, Argentina).
 Redactá una descripción técnica comercial clara, buscable y precisa para este artículo de repuestos / rodamientos:
 - SKU: ${sku || 'S/D'}
 - Código proveedor: ${supplierCode || 'S/D'}
@@ -842,7 +841,34 @@ ${dbContextLines.length > 0 ? `\nReferencias en catálogos oficiales:\n${dbConte
 
 Reglas:
 1. Incluí: tipo de pieza exacto (ej: Bomba de Agua Automotor, Kit de Distribución, Rulemán rígido de bolas, Retén), vehículos/motores compatibles si se conocen con certeza, códigos equivalentes en otras marcas habituales en Argentina (SKF, DOLZ, VMG, CHIVILCOY, INA, GATES, DAYCO, SAV, DBH) y medidas si aplica.
-2. No uses frases publicitarias genéricas; escribí datos técnicos concretos para que el buscador encuentre el artículo por auto, motor, código o medida (máximo 350 caracteres).`;
+2. No uses frases publicitarias genéricas; escribí datos técnicos concretos para que el buscador encuentre el artículo por auto, motor, código o medida (máximo 350 caracteres).
+Devolvé JSON con: { "description": "string", "suggestedBrand": "string o null", "suggestedCategory": "string o null" }`;
+
+    const openAiCfg = await resolveOpenAiConfig(this.ctx);
+    if (openAiCfg) {
+      try {
+        const { data: parsedJson, modelUsed } = await callOpenAiJson<any>({
+          apiKey: openAiCfg.apiKey,
+          model: openAiCfg.model,
+          userPrompt: descPrompt,
+          timeoutMs: 8000,
+        });
+        if (parsedJson?.description) {
+          return {
+            description: String(parsedJson.description).trim().slice(0, 1900),
+            suggestedBrand: parsedJson.suggestedBrand || brand,
+            suggestedCategory: parsedJson.suggestedCategory || null,
+            aiModelUsed: modelUsed,
+          };
+        }
+      } catch {
+        // Fallback a Gemini o motor local
+      }
+    }
+
+    if (this.ctx.geminiApiKey && this.ctx.geminiApiKey !== 'tu-gemini-api-key-aqui') {
+      const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-flash-lite-latest'];
+      const prompt = descPrompt;
 
       for (const m of models) {
         try {

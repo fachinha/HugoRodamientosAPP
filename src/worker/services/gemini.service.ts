@@ -1,6 +1,7 @@
 import { Errors } from '../lib/errors';
 import type { InvoiceParsedHeader } from '../../shared/schemas';
 import { extractText } from 'unpdf';
+import { callOpenAiJson } from '../lib/openai';
 
 const CANDIDATE_MODELS = [
   'gemini-2.5-flash',
@@ -12,20 +13,29 @@ const CANDIDATE_MODELS = [
 
 export class GeminiService {
   private customModel?: string;
+  private openaiApiKey?: string;
+  private openaiModel?: string;
 
-  constructor(private apiKey?: string, model?: string) {
+  constructor(
+    private apiKey?: string,
+    model?: string,
+    openaiConfig?: { apiKey: string; model?: string } | null,
+  ) {
     this.customModel = model?.trim() || undefined;
+    this.openaiApiKey = openaiConfig?.apiKey?.trim() || undefined;
+    this.openaiModel = openaiConfig?.model?.trim() || undefined;
   }
 
   /**
-   * Envía un archivo PDF a la API de Gemini y extrae la factura estructurada en JSON.
-   * Utiliza extracción directa de texto para vector PDFs (rápido, sin saturación 503)
-   * y fallback automático en cascada entre modelos.
+   * Envía un archivo PDF a OpenAI (prioritario si hay clave configurada) o Gemini y extrae la factura estructurada en JSON.
    */
   async extractInvoiceFromPdf(pdfBytes: Uint8Array | ArrayBuffer): Promise<InvoiceParsedHeader> {
-    if (!this.apiKey || this.apiKey.trim() === '' || this.apiKey === 'tu-gemini-api-key-aqui') {
+    const hasOpenAi = Boolean(this.openaiApiKey && this.openaiApiKey.startsWith('sk-'));
+    const hasGemini = Boolean(this.apiKey && this.apiKey.trim() !== '' && this.apiKey !== 'tu-gemini-api-key-aqui');
+
+    if (!hasOpenAi && !hasGemini) {
       throw Errors.badRequest(
-        'La API Key de Google Gemini no está configurada. Agregá GEMINI_API_KEY en las variables de entorno o secretos.',
+        'No hay ninguna API Key de IA configurada. Cargá tu clave de OpenAI (GPT) desde Configuración -> Parámetros del negocio.',
       );
     }
 
@@ -54,6 +64,67 @@ Reglas críticas de cálculo financiero y moneda:
 4. Número de factura: Incluir punto de venta y número con guion (ej: "0004-00149959" o "0008-00271167").
 5. Clasificá "lineType" como "product" para rulemanes, retenes, correas, crucetas y piezas mecánicas; o "charge" para conceptos no inventariables (flete, transporte, recargos o seguros).
 6. Identificación de código y marca: El 'supplierCode' es el código o número de catálogo de parte/pieza (ej: '6711', 'CR1163', '6204-2RSH/C3', 'TR1100', '8399POL /7942.5', '6PK1820', 'VKM 31041'). La 'brand' es el fabricante o marca (ej: 'DBH', 'SKF', 'ETM', 'MICHELIN'). Si en el texto el código aparece pegado a un importe precedente (ej: '16.531,486711 DBH' -> el importe es 16.531,48 y el código de pieza es '6711'), separalo correctamente sin incluir el número monetario en el código.`;
+
+    // Si hay API Key de OpenAI configurada, procesamos directamente con GPT (gpt-4o-mini / gpt-4o)
+    if (hasOpenAi && this.openaiApiKey) {
+      const jsonSchemaHint = `Devolvé estrictamente un objeto JSON con estas claves exactas:
+{
+  "supplierName": "string",
+  "supplierCuit": "string",
+  "invoiceType": "A",
+  "invoiceNumber": "0001-00000001",
+  "invoiceDate": "YYYY-MM-DD",
+  "subtotalNetCents": 0,
+  "taxCents": 0,
+  "totalCents": 0,
+  "items": [
+    {
+      "supplierCode": "string",
+      "description": "string",
+      "brand": "string o null",
+      "quantity": 1,
+      "listPriceCents": 0,
+      "discountPercent": 0,
+      "netUnitCostCents": 0,
+      "totalNetCents": 0,
+      "lineType": "product"
+    }
+  ]
+}`;
+      try {
+        const res = await callOpenAiJson<InvoiceParsedHeader>({
+          apiKey: this.openaiApiKey,
+          model: this.openaiModel || 'gpt-4o-mini',
+          userPrompt:
+            extractedText.length > 50
+              ? `${promptInstructions}\n\n${jsonSchemaHint}\n\nCONTENIDO TEXTUAL DE LA FACTURA:\n${extractedText}`
+              : `${promptInstructions}\n\n${jsonSchemaHint}`,
+          pdfBase64: extractedText.length > 50 ? undefined : Buffer.from(bytesCopy).toString('base64'),
+          timeoutMs: 25000,
+        });
+        const parsed = res.data;
+        parsed.invoiceType = parsed.invoiceType || 'A';
+        parsed.subtotalNetCents = parsed.subtotalNetCents || 0;
+        parsed.taxCents = parsed.taxCents || 0;
+        parsed.totalCents = parsed.totalCents || 0;
+        parsed.items = (parsed.items || []).map((it) => ({
+          ...it,
+          quantity: Math.max(1, Math.round(it.quantity || 1)),
+          listPriceCents: Math.round(it.listPriceCents || it.netUnitCostCents || 0),
+          discountPercent: Number(it.discountPercent || 0),
+          netUnitCostCents: Math.round(it.netUnitCostCents || 0),
+          totalNetCents: Math.round(
+            it.totalNetCents || Math.round(it.netUnitCostCents || 0) * Math.max(1, Math.round(it.quantity || 1)),
+          ),
+          lineType: it.lineType === 'charge' ? 'charge' : 'product',
+        }));
+        return parsed;
+      } catch (openAiErr: any) {
+        if (!hasGemini) {
+          throw Errors.badRequest(openAiErr.message || 'Error al procesar la factura con OpenAI.');
+        }
+      }
+    }
 
     // Si pudimos extraer el texto digital (vector PDF), enviamos texto que consume pocos tokens y evita 503
     let parts: any[];
@@ -130,7 +201,7 @@ Reglas críticas de cálculo financiero y moneda:
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(currentModel)}:generateContent`;
       let response: Response;
       try {
-        response = await fetch(`${endpoint}?key=${encodeURIComponent(this.apiKey)}`, {
+        response = await fetch(`${endpoint}?key=${encodeURIComponent(this.apiKey || '')}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),

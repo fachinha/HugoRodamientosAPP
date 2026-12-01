@@ -2,6 +2,7 @@ import type { ServiceContext } from '../env';
 import { Errors } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
 import { GeminiService } from './gemini.service';
+import { resolveOpenAiConfig } from '../lib/openai';
 import type {
   InvoiceParsedHeader,
   InvoiceMatchedItem,
@@ -27,7 +28,8 @@ export class InvoicesService {
     if (injectedHeader) {
       parsed = injectedHeader;
     } else {
-      const gemini = new GeminiService(this.ctx.geminiApiKey, this.ctx.geminiModel);
+      const openAiCfg = await resolveOpenAiConfig(this.ctx);
+      const gemini = new GeminiService(this.ctx.geminiApiKey, this.ctx.geminiModel, openAiCfg);
       parsed = await gemini.extractInvoiceFromPdf(pdfBytes);
     }
 

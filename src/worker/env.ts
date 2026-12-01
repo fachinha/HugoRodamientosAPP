@@ -10,8 +10,12 @@ export interface Bindings {
   SETUP_TOKEN?: string;
   /** API Key de Google Gemini para procesamiento de facturas con IA. */
   GEMINI_API_KEY?: string;
-  /** Modelo de Gemini a utilizar (por defecto gemini-3.8-flash). */
+  /** Modelo de Gemini a utilizar (por defecto gemini-2.5-flash-lite). */
   GEMINI_MODEL?: string;
+  /** API Key de OpenAI (GPT-4o-mini / GPT-4o) para IA en toda la aplicación. */
+  OPENAI_API_KEY?: string;
+  /** Modelo de OpenAI por defecto (gpt-4o-mini). */
+  OPENAI_MODEL?: string;
 }
 
 export interface SessionUser {
@@ -37,4 +41,6 @@ export interface ServiceContext {
   ip: string | null;
   geminiApiKey?: string;
   geminiModel?: string;
+  openaiApiKey?: string;
+  openaiModel?: string;
 }

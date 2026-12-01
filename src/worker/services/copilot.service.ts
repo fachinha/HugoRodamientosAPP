@@ -3,6 +3,7 @@ import { Errors } from '../lib/errors';
 import { formatARS } from '../../shared/money';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
 import { AnalyticsService } from './analytics.service';
+import { resolveOpenAiConfig } from '../lib/openai';
 import type {
   CopilotChatRequest,
   CopilotChatResponse,
@@ -95,6 +96,22 @@ export class CopilotService {
     const currentRoute = request.currentRoute || '/';
     const lastUserMessage = request.messages[request.messages.length - 1]?.content || '';
 
+    const openAiCfg = await resolveOpenAiConfig(this.ctx);
+    if (openAiCfg) {
+      try {
+        return await this.callOpenAiWithTools(
+          openAiCfg.apiKey,
+          openAiCfg.model,
+          request,
+          userRole,
+          userName,
+          currentRoute,
+        );
+      } catch {
+        // Si falla OpenAI, continuar con Gemini o motor local
+      }
+    }
+
     // Si no hay API key configurada, usamos el motor de contingencia local
     if (!this.ctx.geminiApiKey || this.ctx.geminiApiKey === 'tu-gemini-api-key-aqui') {
       return this.fallbackLocalResponse(lastUserMessage, currentRoute, userRole);
@@ -106,6 +123,191 @@ export class CopilotService {
       // Fallback amigable si falla la conexión externa
       return this.fallbackLocalResponse(lastUserMessage, currentRoute, userRole);
     }
+  }
+
+  /**
+   * Invoca a OpenAI (GPT-4o-mini / GPT-4o) con Function Calling conectado a Cloudflare D1.
+   */
+  private async callOpenAiWithTools(
+    apiKey: string,
+    model: string,
+    request: CopilotChatRequest,
+    userRole: string,
+    userName: string,
+    currentRoute: string,
+  ): Promise<CopilotChatResponse> {
+    const lastUserMessage = request.messages[request.messages.length - 1]?.content || '';
+    const systemPrompt = `Sos el Copiloto Asistente de Mostrador de 'Rodamientos Hugo' (Fagnano 1065, San Carlos de Bariloche, Tel (294) 462-9707).
+Estás atendiendo al empleado '${userName}' (Rol: ${userRole === 'admin' ? 'Administrador' : 'Vendedor'}).
+Pantalla actual del usuario: '${currentRoute}'.
+Ayudá a resolver consultas de repuestos, medidas, equivalencias de marcas (SKF, DOLZ, VMG, CHIVILCOY, FAG, INA, Timken, DBH, SAV, Corteco, Taranto, Gates, Dayco) y stock real en D1 usando las funciones disponibles. Hablá en español argentino claro y directo.`;
+
+    const openAiTools = [
+      {
+        type: 'function',
+        function: {
+          name: 'search_catalog',
+          description: 'Busca repuestos, rulemanes, kits de distribución, bombas de agua o retenes en el catálogo.',
+          parameters: {
+            type: 'object',
+            properties: {
+              query: { type: 'string' },
+              brand: { type: 'string' },
+              alternativeCodes: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['query'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'lookup_customer',
+          description: 'Busca un cliente o empresa en el CRM por nombre, CUIT o patente.',
+          parameters: {
+            type: 'object',
+            properties: { query: { type: 'string' } },
+            required: ['query'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'action_add_to_cart',
+          description: 'Agrega unidades de un repuesto al carrito del Punto de Venta (POS).',
+          parameters: {
+            type: 'object',
+            properties: {
+              sku: { type: 'string' },
+              quantity: { type: 'integer' },
+            },
+            required: ['sku', 'quantity'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'action_navigate',
+          description: 'Navega a una sección de la app (/pos, /quotes, /current-accounts, /replenishment, /catalogs, /products, /inventory, /settings).',
+          parameters: {
+            type: 'object',
+            properties: {
+              targetRoute: { type: 'string' },
+              reason: { type: 'string' },
+            },
+            required: ['targetRoute'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'get_knowledge_guide',
+          description: 'Obtiene una guía paso a paso sobre cómo usar una función del sistema.',
+          parameters: {
+            type: 'object',
+            properties: { topic: { type: 'string' } },
+            required: ['topic'],
+          },
+        },
+      },
+    ];
+
+    const cleanedHistory = request.messages
+      .filter((m) => !m.content.includes('Copiloto de Mostrador'))
+      .map((m) => ({
+        role: m.role === 'model' ? 'assistant' : 'user',
+        content: m.content,
+      }));
+
+    const messages: any[] = [
+      { role: 'system', content: systemPrompt },
+      ...(cleanedHistory.length > 0 ? cleanedHistory : [{ role: 'user', content: lastUserMessage }]),
+    ];
+
+    const firstRes = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        tools: openAiTools,
+        temperature: 0.2,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    if (!firstRes.ok) {
+      throw new Error(`OpenAI Copilot HTTP ${firstRes.status}`);
+    }
+
+    const firstData: any = await firstRes.json();
+    const assistantMsg = firstData?.choices?.[0]?.message;
+    const toolCalls = assistantMsg?.tool_calls;
+
+    if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+      const clientActions: CopilotClientAction[] = [];
+      const firstCall = toolCalls[0];
+      const fnName = firstCall?.function?.name;
+      let fnArgs: any = {};
+      try {
+        fnArgs = JSON.parse(firstCall?.function?.arguments || '{}');
+      } catch {
+        fnArgs = {};
+      }
+      const toolResult = await this.executeServerTool(fnName, fnArgs, clientActions);
+
+      const secondRes = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            ...messages,
+            assistantMsg,
+            {
+              role: 'tool',
+              tool_call_id: firstCall.id,
+              content: JSON.stringify(toolResult),
+            },
+          ],
+          temperature: 0.2,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      if (secondRes.ok) {
+        const secondData: any = await secondRes.json();
+        const finalText = secondData?.choices?.[0]?.message?.content;
+        if (finalText) {
+          return {
+            reply: finalText,
+            actions: clientActions,
+            suggestedChips: this.generateChipsFromTool(fnName, clientActions),
+          };
+        }
+      }
+
+      return this.formatDirectToolReply(fnName, fnArgs, toolResult, clientActions, currentRoute);
+    }
+
+    if (assistantMsg?.content) {
+      return {
+        reply: assistantMsg.content,
+        actions: [],
+        suggestedChips: ['Buscar rulemán 6204 SKF', 'Ir a Presupuestos', '¿Cómo cargo una factura?'],
+      };
+    }
+
+    throw new Error('Respuesta vacía de OpenAI');
   }
 
   /**

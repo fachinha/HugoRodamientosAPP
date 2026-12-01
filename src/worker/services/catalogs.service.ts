@@ -2,6 +2,7 @@ import type { ServiceContext } from '../env';
 import type { SupplierCatalogQuery } from '../../shared/schemas';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
 import { getOrComputeCached, buildFtsMatchQuery } from '../lib/cache';
+import { resolveOpenAiConfig, callOpenAiJson } from '../lib/openai';
 
 export interface SupplierCatalogItem {
   id: number;
@@ -292,12 +293,7 @@ export class CatalogsService {
     partType = localExpansion.partType;
     vehicleSummary = localExpansion.vehicleSummary;
 
-    if (this.ctx.geminiApiKey && this.ctx.geminiApiKey !== 'tu-gemini-api-key-aqui') {
-      const models = this.ctx.geminiModel
-        ? [this.ctx.geminiModel, ...AI_SEARCH_MODELS.filter((m) => m !== this.ctx.geminiModel)]
-        : AI_SEARCH_MODELS;
-
-      const prompt = `Sos un catalogador técnico experto en repuestos automotores y rodamientos en Argentina (trabajando con catálogos SKF, DOLZ, VMG, Bombas Chivilcoy de Alfa Rodamientos, INA, FAG, LuK, Sachs, Gates, Dayco, Continental, Bosch, Taranto, Corteco, SAV, DBH).
+    const aiPrompt = `Sos un catalogador técnico experto en repuestos automotores y rodamientos en Argentina (trabajando con catálogos SKF, DOLZ, VMG, Bombas Chivilcoy de Alfa Rodamientos, INA, FAG, LuK, Sachs, Gates, Dayco, Continental, Bosch, Taranto, Corteco, SAV, DBH).
 Analizá esta búsqueda de mostrador (puede tener palabras desordenadas, pegadas como "dolzamg" = DOLZ y VMG, o errores como "chivilcoi" = CHIVILCOY):
 Consulta: "${query}"
 
@@ -306,6 +302,44 @@ Devolvé estrictamente JSON con:
 - vehicleSummary: vehículo/motor detectado si aplica (ej: "Chevrolet Corsa / Classic / Celta 1.4 - 1.6 8V", o null)
 - equivalentCodes: hasta 8 códigos técnicos equivalentes reales en Argentina sin espacios (ej: para bomba agua Corsa 1.6 8V -> ["O106", "BA193", "VKPC85206", "CH0119", "O256", "BA504", "CH4994"]; para kit dist Corsa -> ["VKMA05012", "05012", "CT874", "530063010", "KD021"])
 - technicalSummary: breve resumen directo de 1 o 2 oraciones en español argentino explicando qué códigos/marcas equivalen a lo buscado.`;
+
+    const openAiCfg = await resolveOpenAiConfig(this.ctx);
+    let resolvedByOpenAi = false;
+
+    if (openAiCfg) {
+      try {
+        const { data: parsedJson, modelUsed } = await callOpenAiJson<any>({
+          apiKey: openAiCfg.apiKey,
+          model: openAiCfg.model,
+          userPrompt: aiPrompt,
+          timeoutMs: 8000,
+        });
+        aiModelUsed = modelUsed;
+        resolvedByOpenAi = true;
+        if (parsedJson.partType) partType = parsedJson.partType;
+        if (parsedJson.vehicleSummary) vehicleSummary = parsedJson.vehicleSummary;
+        if (Array.isArray(parsedJson.equivalentCodes)) {
+          for (const c of parsedJson.equivalentCodes) {
+            const cleanC = String(c || '').trim().toUpperCase();
+            if (cleanC.length >= 3 && !equivalentCodes.includes(cleanC)) {
+              equivalentCodes.push(cleanC);
+            }
+          }
+        }
+        if (parsedJson.technicalSummary) {
+          technicalSummary = String(parsedJson.technicalSummary).trim();
+        }
+      } catch {
+        // Fallback a Gemini o motor local si falla OpenAI
+      }
+    }
+
+    if (!resolvedByOpenAi && this.ctx.geminiApiKey && this.ctx.geminiApiKey !== 'tu-gemini-api-key-aqui') {
+      const models = this.ctx.geminiModel
+        ? [this.ctx.geminiModel, ...AI_SEARCH_MODELS.filter((m) => m !== this.ctx.geminiModel)]
+        : AI_SEARCH_MODELS;
+
+      const prompt = aiPrompt;
 
       for (const m of models) {
         try {
