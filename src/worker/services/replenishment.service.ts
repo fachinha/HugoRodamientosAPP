@@ -2,6 +2,7 @@ import type { ServiceContext } from '../env';
 import { Errors } from '../lib/errors';
 import { auditStmt, nowIso, bool } from '../lib/db';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
+import { getOrComputeCached, buildFtsMatchQuery } from '../lib/cache';
 import {
   type SupplierCreateInput,
   type SupplierUpdateInput,
@@ -61,49 +62,45 @@ export class ReplenishmentService {
    * 1. Lista todos los proveedores activos con cantidad de artículos vinculados, % de flete y demora a Bariloche.
    */
   async listSuppliers(): Promise<SupplierDetail[]> {
-    const [rows, optCounts, prodCounts] = await Promise.all([
-      this.ctx.db
+    return getOrComputeCached('suppliers:list_active', 300_000, async () => {
+      const rows = await this.ctx.db
         .prepare('SELECT * FROM suppliers WHERE active = 1 ORDER BY name ASC')
-        .all<any>(),
-      this.ctx.db
-        .prepare('SELECT supplier_id, COUNT(*) AS cnt FROM product_supplier_options GROUP BY supplier_id')
-        .all<{ supplier_id: number; cnt: number }>(),
-      this.ctx.db
-        .prepare('SELECT upper(trim(supplier_name)) AS sname, COUNT(*) AS cnt FROM products WHERE active = 1 AND supplier_name IS NOT NULL GROUP BY upper(trim(supplier_name))')
-        .all<{ sname: string; cnt: number }>(),
-    ]);
+        .all<any>();
 
-    const optMap = new Map<number, number>();
-    for (const r of optCounts.results || []) {
-      optMap.set(r.supplier_id, r.cnt);
-    }
-    const prodMap = new Map<string, number>();
-    for (const r of prodCounts.results || []) {
-      prodMap.set(r.sname, r.cnt);
-    }
+      const countMap = new Map<string, number>();
+      try {
+        const cntRows = await this.ctx.db
+          .prepare('SELECT supplier_name_upper, products_count FROM supplier_product_counts')
+          .all<{ supplier_name_upper: string; products_count: number }>();
+        for (const c of cntRows.results || []) {
+          countMap.set(c.supplier_name_upper, c.products_count);
+        }
+      } catch {
+        // Si la tabla resumen no existe aún, dejar conteo en 0 sin escanear 270k filas
+      }
 
-    return (rows.results || []).map((r) => {
-      const byOpt = optMap.get(r.id) || 0;
-      const byProd = prodMap.get(String(r.name || '').trim().toUpperCase()) || 0;
-      return {
-        id: r.id,
-        name: r.name,
-        cuit: r.cuit ?? null,
-        phone: r.phone ?? null,
-        email: r.email ?? null,
-        contactPerson: r.contact_person ?? null,
-        city: r.city ?? 'Buenos Aires',
-        leadTimeDays: r.lead_time_days ?? 3,
-        leadTimeAlertDays: r.lead_time_alert_days ?? 5,
-        hasDelayAlert: (r.lead_time_days ?? 3) > (r.lead_time_alert_days ?? 5),
-        freightPct: r.freight_pct ?? 5.5,
-        paymentTerms: r.payment_terms ?? null,
-        brandsSupplied: r.brands_supplied ?? null,
-        notes: r.notes ?? null,
-        productsCount: Math.max(byOpt, byProd),
-        active: bool(r.active),
-        createdAt: r.created_at,
-      };
+      return (rows.results || []).map((r) => {
+        const keyUpper = String(r.name || '').trim().toUpperCase();
+        return {
+          id: r.id,
+          name: r.name,
+          cuit: r.cuit ?? null,
+          phone: r.phone ?? null,
+          email: r.email ?? null,
+          contactPerson: r.contact_person ?? null,
+          city: r.city ?? 'Buenos Aires',
+          leadTimeDays: r.lead_time_days ?? 3,
+          leadTimeAlertDays: r.lead_time_alert_days ?? 5,
+          hasDelayAlert: (r.lead_time_days ?? 3) > (r.lead_time_alert_days ?? 5),
+          freightPct: r.freight_pct ?? 5.5,
+          paymentTerms: r.payment_terms ?? null,
+          brandsSupplied: r.brands_supplied ?? null,
+          notes: r.notes ?? null,
+          productsCount: countMap.get(keyUpper) || 0,
+          active: bool(r.active),
+          createdAt: r.created_at,
+        };
+      });
     });
   }
 
@@ -359,7 +356,7 @@ export class ReplenishmentService {
             `SELECT pso.*, s.phone AS supplier_phone, s.lead_time_alert_days, upper(trim(pso.supplier_code)) AS norm_sc
              FROM product_supplier_options pso
              JOIN suppliers s ON s.id = pso.supplier_id
-             WHERE s.active = 1 AND upper(trim(pso.supplier_code)) IN (${placeholders})
+             WHERE s.active = 1 AND pso.supplier_code IN (${placeholders})
              ORDER BY pso.unit_cost_cents ASC
              LIMIT 100`,
           )
@@ -577,36 +574,62 @@ export class ReplenishmentService {
     let isExact = (exactRows.results || []).length === 1;
     let foundRows: any[] = exactRows.results || [];
 
-    // 2. Si no hubo match único por código de barras/SKU, buscar multi-palabra sin orden e ignorando comas/espacios/guiones
+    // 2. Si no hubo match único por código de barras/SKU, usar primero índice FTS5 (~15 lecturas) y fallback a LIKE
     if (!isExact) {
       const parsed = parseSmartSearchQuery(q, 7);
-
       const conds: string[] = ['p.active = 1'];
       const bindParams: any[] = [];
-      for (const grp of parsed.groups) {
-        const subOr: string[] = [];
-        for (const variant of grp.variants) {
-          const like = `%${variant}%`;
-          subOr.push(
-            'p.sku LIKE ?',
-            'p.supplier_code LIKE ?',
-            'p.name LIKE ?',
-            'p.brand LIKE ?',
-            'p.description LIKE ?',
-            'p.dimensions LIKE ?',
-            'EXISTS (SELECT 1 FROM product_barcodes pb WHERE pb.product_id = p.id AND pb.active = 1 AND pb.code LIKE ?)',
+      let resolvedViaFts = false;
+
+      const ftsMatch = buildFtsMatchQuery(parsed);
+      if (ftsMatch) {
+        try {
+          const ftsRows = await this.ctx.db
+            .prepare(`SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ? LIMIT 250`)
+            .bind(ftsMatch)
+            .all<{ id: number }>();
+          const bRows = await this.ctx.db
+            .prepare(`SELECT product_id AS id FROM product_barcodes WHERE active = 1 AND code LIKE ? LIMIT 30`)
+            .bind(`%${q}%`)
+            .all<{ id: number }>();
+          const matchedIds = Array.from(
+            new Set([...(ftsRows.results || []).map((r) => r.id), ...(bRows.results || []).map((r) => r.id)]),
           );
-          bindParams.push(like, like, like, like, like, like, like);
-          if (grp.isCodeLike) {
-            const cv = variant.replace(/[^a-z0-9]/gi, '');
-            if (cv.length >= 3) {
-              subOr.push("REPLACE(REPLACE(REPLACE(p.name, ' ', ''), '-', ''), '/', '') LIKE ?");
-              bindParams.push(`%${cv}%`);
+          if (matchedIds.length > 0) {
+            conds.push(`p.id IN (${matchedIds.join(',')})`);
+            resolvedViaFts = true;
+          }
+        } catch {
+          // Fallback a LIKE debajo
+        }
+      }
+
+      if (!resolvedViaFts) {
+        for (const grp of parsed.groups) {
+          const subOr: string[] = [];
+          for (const variant of grp.variants) {
+            const like = `%${variant}%`;
+            subOr.push(
+              'p.sku LIKE ?',
+              'p.supplier_code LIKE ?',
+              'p.name LIKE ?',
+              'p.brand LIKE ?',
+              'p.description LIKE ?',
+              'p.dimensions LIKE ?',
+              'EXISTS (SELECT 1 FROM product_barcodes pb WHERE pb.product_id = p.id AND pb.active = 1 AND pb.code LIKE ?)',
+            );
+            bindParams.push(like, like, like, like, like, like, like);
+            if (grp.isCodeLike) {
+              const cv = variant.replace(/[^a-z0-9]/gi, '');
+              if (cv.length >= 3) {
+                subOr.push("REPLACE(REPLACE(REPLACE(p.name, ' ', ''), '-', ''), '/', '') LIKE ?");
+                bindParams.push(`%${cv}%`);
+              }
             }
           }
-        }
-        if (subOr.length > 0) {
-          conds.push(`(${subOr.join(' OR ')})`);
+          if (subOr.length > 0) {
+            conds.push(`(${subOr.join(' OR ')})`);
+          }
         }
       }
 
@@ -671,6 +694,7 @@ export class ReplenishmentService {
         brand: p.brand ?? null,
         location: p.location ?? null,
         dimensions: p.dimensions ?? null,
+        currentPriceCents: p.price_cents ?? 0,
         currentStock: p.stock,
         minStock: p.min_stock ?? null,
         targetStock: p.target_stock ?? null,
@@ -853,6 +877,7 @@ export class ReplenishmentService {
         brand: p.brand ?? null,
         location: p.location ?? null,
         dimensions: p.dimensions ?? null,
+        currentPriceCents: p.price_cents ?? 0,
         currentStock: p.stock,
         minStock: p.min_stock ?? null,
         targetStock: p.target_stock ?? null,

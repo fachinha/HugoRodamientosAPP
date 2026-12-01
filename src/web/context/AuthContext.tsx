@@ -7,6 +7,7 @@ export interface User {
   username: string;
   displayName: string;
   role: Role;
+  allowedModules?: string[] | null;
 }
 
 interface AuthContextType {

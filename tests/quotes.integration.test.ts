@@ -441,4 +441,106 @@ describe('Quotes & Presupuestos Integration Tests', () => {
     expect(profData.quotes[0].isOverdueFollowUp).toBe(true);
     expect(profData.deposits.length).toBe(1);
   });
+
+  it('supports user pablo (password pablo) restricted strictly to POS, Clientes, Presupuestos, Pedidos a Proveedores, and Catalogos Tecnicos', async () => {
+    const adminLoginRes = await worker.fetch(
+      new Request(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'admin_quotes', password: 'PasswordSuperSegura123' }),
+      }),
+      env,
+    );
+    const admCookie = (adminLoginRes.headers.get('set-cookie') || '').split(';')[0];
+
+    const createPabloRes = await worker.fetch(
+      new Request(`${baseUrl}/api/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: admCookie },
+        body: JSON.stringify({
+          username: 'pablo',
+          displayName: 'Pablo (Ventas Empresas)',
+          password: 'pablo',
+          role: 'seller',
+          allowedModules: ['pos', 'current-accounts', 'quotes', 'replenishment', 'catalogs'],
+        }),
+      }),
+      env,
+    );
+    expect(createPabloRes.status).toBe(201);
+
+    const pabloLoginRes = await worker.fetch(
+      new Request(`${baseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'pablo', password: 'pablo' }),
+      }),
+      env,
+    );
+    expect(pabloLoginRes.status).toBe(200);
+    const pabloData = (await pabloLoginRes.json()) as any;
+    expect(pabloData.user.username).toBe('pablo');
+    expect(pabloData.user.allowedModules).toEqual([
+      'pos',
+      'current-accounts',
+      'quotes',
+      'replenishment',
+      'catalogs',
+    ]);
+    const pabloCookie = (pabloLoginRes.headers.get('set-cookie') || '').split(';')[0];
+
+    // Módulos permitidos para Pablo (Consultador Multiproveedor, Presupuestos, Clientes, POS, Catálogos)
+    const lookupRes = await worker.fetch(
+      new Request(`${baseUrl}/api/replenishment/lookup?q=SKF`, {
+        headers: { Cookie: pabloCookie },
+      }),
+      env,
+    );
+    expect(lookupRes.status).toBe(200);
+    const lookupJson = (await lookupRes.json()) as any;
+    expect(Array.isArray(lookupJson.items)).toBe(true);
+
+    const quotesRes = await worker.fetch(
+      new Request(`${baseUrl}/api/quotes`, { headers: { Cookie: pabloCookie } }),
+      env,
+    );
+    expect(quotesRes.status).toBe(200);
+
+    const clientsRes = await worker.fetch(
+      new Request(`${baseUrl}/api/clients/directory`, { headers: { Cookie: pabloCookie } }),
+      env,
+    );
+    expect(clientsRes.status).toBe(200);
+
+    const catalogsRes = await worker.fetch(
+      new Request(`${baseUrl}/api/catalogs/items?q=803640`, { headers: { Cookie: pabloCookie } }),
+      env,
+    );
+    expect(catalogsRes.status).toBe(200);
+
+    // Módulos NO permitidos para Pablo deben devolver 403 Forbidden
+    const dashRes = await worker.fetch(
+      new Request(`${baseUrl}/api/dashboard`, { headers: { Cookie: pabloCookie } }),
+      env,
+    );
+    expect(dashRes.status).toBe(403);
+
+    const finRes = await worker.fetch(
+      new Request(`${baseUrl}/api/finance/cashflow`, { headers: { Cookie: pabloCookie } }),
+      env,
+    );
+    expect(finRes.status).toBe(403);
+
+    const alertsRes = await worker.fetch(
+      new Request(`${baseUrl}/api/alerts`, { headers: { Cookie: pabloCookie } }),
+      env,
+    );
+    expect(alertsRes.status).toBe(403);
+
+    const movRes = await worker.fetch(
+      new Request(`${baseUrl}/api/movements`, { headers: { Cookie: pabloCookie } }),
+      env,
+    );
+    expect(movRes.status).toBe(403);
+  });
 });

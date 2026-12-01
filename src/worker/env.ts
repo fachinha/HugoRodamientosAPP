@@ -19,6 +19,7 @@ export interface SessionUser {
   username: string;
   displayName: string;
   role: Role;
+  allowedModules?: string[] | null;
 }
 
 export interface AppEnv {

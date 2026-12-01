@@ -24,6 +24,7 @@ import {
   TrendingUp,
   FileCheck,
   RefreshCw,
+  Calculator,
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS } from '../../shared/money';
@@ -40,12 +41,23 @@ import {
 } from '../../shared/quotes';
 import { QuoteEditorModal } from '../components/QuoteEditorModal';
 import { QuotePrintModal } from '../components/QuotePrintModal';
+import {
+  SupplierQuoteCalculator,
+  type PreloadedCalculatedItem,
+} from '../components/SupplierQuoteCalculator';
 import { useAuth } from '../context/AuthContext';
 
 export const QuotesPage: React.FC = () => {
   const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [activeView, setActiveView] = useState<'quoter' | 'quotes'>(() => {
+    const t = searchParams.get('tab');
+    if (t === 'list' || searchParams.get('q')) return 'quotes';
+    return 'quoter';
+  });
   const [preloadedCustomer, setPreloadedCustomer] = useState<any | null>(null);
+  const [preloadedCalcItems, setPreloadedCalcItems] = useState<PreloadedCalculatedItem[] | null>(null);
+  const [preloadedIncludesTax, setPreloadedIncludesTax] = useState<boolean>(true);
 
   // Estados de datos
   const [quotes, setQuotes] = useState<QuoteDetail[]>([]);
@@ -225,6 +237,19 @@ export const QuotesPage: React.FC = () => {
 
   const handleOpenNewQuote = () => {
     setPreloadedCustomer(null);
+    setPreloadedCalcItems(null);
+    setPreloadedIncludesTax(true);
+    setQuoteToEdit(null);
+    setEditorOpen(true);
+  };
+
+  const handlePassCalculatedToQuote = (
+    items: PreloadedCalculatedItem[],
+    includesTax: boolean,
+  ) => {
+    setPreloadedCustomer(null);
+    setPreloadedCalcItems(items);
+    setPreloadedIncludesTax(includesTax);
     setQuoteToEdit(null);
     setEditorOpen(true);
   };
@@ -326,33 +351,61 @@ export const QuotesPage: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-5">
-      {/* Encabezado */}
+      {/* Encabezado limpio sin etiquetas sobre el título y con Nuevo Presupuesto siempre disponible */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-xl font-bold text-slate-900 tracking-tight">
-              Cotizador de Repuestos
-            </h2>
-            <span className="bg-orange-100 text-orange-800 text-[10px] font-bold px-2 py-0.5 rounded-full uppercase">
-              Presupuestos
-            </span>
-          </div>
-          <p className="text-xs text-slate-500">
-            Armá presupuestos para vehículos y empresas, envialos al instante por WhatsApp y convertilos a venta de mostrador.
+          <h2 className="text-xl font-bold text-slate-900 tracking-tight">
+            Cotizador de Repuestos y Presupuestos
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Consultá costos reales entre todos los proveedores con cálculo de rentabilidad para empresas o emití presupuestos formales para WhatsApp y correo.
           </p>
         </div>
 
         <button
           type="button"
           onClick={handleOpenNewQuote}
-          className="inline-flex items-center gap-2 px-4 py-2.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-lg shadow-sm transition-all cursor-pointer"
+          className="inline-flex items-center gap-2 px-4 py-2.5 bg-orange-600 hover:bg-orange-700 hover:-translate-y-0.5 text-white text-xs font-bold rounded-lg shadow-sm active:scale-96 transition-all cursor-pointer self-start sm:self-auto"
         >
           <Plus className="h-4 w-4" />
           <span>Nuevo Presupuesto</span>
         </button>
       </div>
 
-      {/* Tarjetas de Métricas y Embudo de Seguimiento Comercial */}
+      {/* Selector de Herramienta: Consultador Multiproveedor vs. Listado de Presupuestos */}
+      <div className="flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-xl border border-slate-200 shadow-2xs">
+        <button
+          type="button"
+          onClick={() => setActiveView('quoter')}
+          className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer active:scale-96 transition-all ${
+            activeView === 'quoter'
+              ? 'bg-orange-600 text-white shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <Calculator className="h-4 w-4" />
+          <span>Consultador de Proveedores y Rentabilidad</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveView('quotes')}
+          className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer active:scale-96 transition-all ${
+            activeView === 'quotes'
+              ? 'bg-slate-900 text-white shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <FileText className="h-4 w-4" />
+          <span>Presupuestos Emitidos ({funnelMetrics.totalQuotes || total})</span>
+        </button>
+      </div>
+
+      {activeView === 'quoter' ? (
+        <SupplierQuoteCalculator onPassToFormalQuote={handlePassCalculatedToQuote} />
+      ) : (
+        <>
+          {/* Tarjetas de Métricas y Embudo de Seguimiento Comercial */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-lg p-3.5 shadow-2xs">
           <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
@@ -786,6 +839,8 @@ export const QuotesPage: React.FC = () => {
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Modal de Edición / Creación */}
       <QuoteEditorModal
@@ -793,10 +848,15 @@ export const QuotesPage: React.FC = () => {
         onClose={() => {
           setEditorOpen(false);
           setPreloadedCustomer(null);
+          setPreloadedCalcItems(null);
         }}
         quoteToEdit={quoteToEdit}
         initialCustomer={preloadedCustomer}
+        initialItems={preloadedCalcItems}
+        initialIncludesTax={preloadedIncludesTax}
         onSaved={(saved) => {
+          setPreloadedCalcItems(null);
+          setActiveView('quotes');
           fetchQuotes(1);
           setQuoteToPrint(saved);
           setPrintOpen(true);

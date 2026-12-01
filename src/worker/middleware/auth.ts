@@ -7,6 +7,19 @@ import { nowIso } from '../lib/db';
 
 export const SESSION_COOKIE_NAME = 'rh_session';
 
+export function parseAllowedModules(raw: string | null | undefined): string[] | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.map((m) => String(m));
+    }
+  } catch {
+    // ignore invalid json
+  }
+  return null;
+}
+
 export function getClientIp(c: Context<AppEnv>): string | null {
   return (
     c.req.header('cf-connecting-ip') ||
@@ -52,7 +65,7 @@ export const sessionMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
 
     const row = await c.env.DB.prepare(
       `SELECT s.id AS session_id, s.expires_at, s.last_seen_at,
-              u.id AS user_id, u.username, u.display_name, u.role, u.active
+              u.id AS user_id, u.username, u.display_name, u.role, u.active, u.allowed_modules
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.id = ?`,
@@ -67,6 +80,7 @@ export const sessionMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
         display_name: string;
         role: 'admin' | 'seller';
         active: number;
+        allowed_modules: string | null;
       }>();
 
     if (row) {
@@ -79,6 +93,7 @@ export const sessionMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
           username: row.username,
           displayName: row.display_name,
           role: row.role,
+          allowedModules: parseAllowedModules(row.allowed_modules),
         };
         c.set('user', user);
         c.set('sessionId', row.session_id);

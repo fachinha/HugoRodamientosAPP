@@ -45,15 +45,46 @@ const ProtectedRoute: React.FC<{ children: React.ReactElement }> = ({ children }
   return children;
 };
 
+const MODULE_DEFAULT_PATHS: Record<string, string> = {
+  dashboard: '/',
+  quotes: '/quotes',
+  pos: '/pos',
+  'current-accounts': '/current-accounts',
+  replenishment: '/replenishment',
+  catalogs: '/catalogs',
+};
+
+const ModuleGuard: React.FC<{ moduleKey: string; children: React.ReactElement }> = ({
+  moduleKey,
+  children,
+}) => {
+  const { user } = useAuth();
+  if (user && user.role !== 'admin' && user.allowedModules && user.allowedModules.length > 0) {
+    if (!user.allowedModules.includes(moduleKey)) {
+      const preferred =
+        user.allowedModules.includes('quotes')
+          ? '/quotes'
+          : MODULE_DEFAULT_PATHS[user.allowedModules[0]] || '/pos';
+      return <Navigate to={preferred} replace />;
+    }
+  }
+  return children;
+};
+
 export const AppContent: React.FC = () => {
   const { user } = useAuth();
   const [alertCount, setAlertCount] = useState<number>(0);
 
   useEffect(() => {
-    if (user) {
+    const canSeeAlerts =
+      user &&
+      (user.role === 'admin' || !user.allowedModules || user.allowedModules.length === 0 || user.allowedModules.includes('alerts'));
+    if (canSeeAlerts) {
       apiFetch<any>('/alerts/summary')
         .then((s) => setAlertCount(s.totalRequiringAttention || 0))
         .catch(() => setAlertCount(0));
+    } else {
+      setAlertCount(0);
     }
   }, [user]);
 
@@ -70,20 +101,20 @@ export const AppContent: React.FC = () => {
           </ProtectedRoute>
         }
       >
-        <Route index element={<DashboardPage />} />
-        <Route path="pos" element={<PosPage />} />
-        <Route path="current-accounts" element={<CurrentAccountsPage />} />
-        <Route path="clientes" element={<CurrentAccountsPage />} />
-        <Route path="finance" element={<FinanceAndPadronPage />} />
-        <Route path="quotes" element={<QuotesPage />} />
-        <Route path="crm" element={<CrmPage />} />
-        <Route path="products" element={<ProductsPage />} />
-        <Route path="replenishment" element={<ReplenishmentPage />} />
-        <Route path="catalogs" element={<SupplierCatalogsPage />} />
-        <Route path="inventory" element={<InventoryPage />} />
-        <Route path="alerts" element={<AlertsPage />} />
-        <Route path="movements" element={<MovementsPage />} />
-        <Route path="settings" element={<SettingsPage />} />
+        <Route index element={<ModuleGuard moduleKey="dashboard"><DashboardPage /></ModuleGuard>} />
+        <Route path="pos" element={<ModuleGuard moduleKey="pos"><PosPage /></ModuleGuard>} />
+        <Route path="current-accounts" element={<ModuleGuard moduleKey="current-accounts"><CurrentAccountsPage /></ModuleGuard>} />
+        <Route path="clientes" element={<ModuleGuard moduleKey="current-accounts"><CurrentAccountsPage /></ModuleGuard>} />
+        <Route path="finance" element={<ModuleGuard moduleKey="finance"><FinanceAndPadronPage /></ModuleGuard>} />
+        <Route path="quotes" element={<ModuleGuard moduleKey="quotes"><QuotesPage /></ModuleGuard>} />
+        <Route path="crm" element={<ModuleGuard moduleKey="crm"><CrmPage /></ModuleGuard>} />
+        <Route path="products" element={<ModuleGuard moduleKey="products"><ProductsPage /></ModuleGuard>} />
+        <Route path="replenishment" element={<ModuleGuard moduleKey="replenishment"><ReplenishmentPage /></ModuleGuard>} />
+        <Route path="catalogs" element={<ModuleGuard moduleKey="catalogs"><SupplierCatalogsPage /></ModuleGuard>} />
+        <Route path="inventory" element={<ModuleGuard moduleKey="inventory"><InventoryPage /></ModuleGuard>} />
+        <Route path="alerts" element={<ModuleGuard moduleKey="alerts"><AlertsPage /></ModuleGuard>} />
+        <Route path="movements" element={<ModuleGuard moduleKey="movements"><MovementsPage /></ModuleGuard>} />
+        <Route path="settings" element={<ModuleGuard moduleKey="settings"><SettingsPage /></ModuleGuard>} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />

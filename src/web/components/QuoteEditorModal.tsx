@@ -58,6 +58,16 @@ interface QuoteEditorModalProps {
       plate: string | null;
     }[];
   } | null;
+  initialItems?: {
+    productId?: number | null;
+    sku: string;
+    description: string;
+    brand: string;
+    availability: ItemAvailability;
+    quantity: number;
+    unitPriceCents: number;
+  }[] | null;
+  initialIncludesTax?: boolean;
   onSaved: (savedQuote: QuoteDetail) => void;
 }
 
@@ -66,6 +76,8 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
   onClose,
   quoteToEdit,
   initialCustomer,
+  initialItems,
+  initialIncludesTax,
   onSaved,
 }) => {
   // Cliente
@@ -183,24 +195,40 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
       }
 
       setValidDays(5);
-      setIncludesTax(true);
+      setIncludesTax(initialIncludesTax ?? true);
       setPaymentTerms('Efectivo/Transferencia (dto.) - Tarjetas débito/crédito');
       setNotes('');
 
-      // Fila vacía para empezar rápido
-      setItems([
-        {
-          sku: '',
-          description: '',
-          brand: '',
-          availability: 'in_stock',
-          quantity: 1,
-          unitPriceStr: '',
-          discountPct: 0,
-        },
-      ]);
+      if (initialItems && initialItems.length > 0) {
+        setCustomerType(initialCustomer?.customerType || 'empresa');
+        setItems(
+          initialItems.map((it) => ({
+            productId: it.productId ?? null,
+            sku: it.sku || '',
+            description: it.description,
+            brand: it.brand || '',
+            availability: it.availability,
+            quantity: it.quantity,
+            unitPriceStr: centsToInput(it.unitPriceCents),
+            discountPct: 0,
+          })),
+        );
+      } else {
+        // Fila vacía para empezar rápido
+        setItems([
+          {
+            sku: '',
+            description: '',
+            brand: '',
+            availability: 'in_stock',
+            quantity: 1,
+            unitPriceStr: '',
+            discountPct: 0,
+          },
+        ]);
+      }
     }
-  }, [isOpen, quoteToEdit, initialCustomer]);
+  }, [isOpen, quoteToEdit, initialCustomer, initialItems, initialIncludesTax]);
 
   const handleCustomerLookupChange = (q: string) => {
     setCustomerSearchQ(q);

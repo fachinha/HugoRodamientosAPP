@@ -75,6 +75,30 @@ export const apiRoutes = new Hono<AppEnv>();
 // Todas las rutas bajo /api requieren autenticación (excepto /auth que está separada)
 apiRoutes.use('*', requireAuth);
 apiRoutes.use('*', async (c, next) => {
+  const user = c.get('user');
+  const allowed = user?.allowedModules;
+  if (user && user.role !== 'admin' && Array.isArray(allowed) && allowed.length > 0) {
+    const subPath = c.req.path.replace(/^\/api/, '');
+    const has = (...mods: string[]) => mods.some((m) => allowed.includes(m));
+    if (subPath.startsWith('/dashboard') && !has('dashboard')) {
+      throw Errors.forbidden('Tu usuario no tiene acceso al módulo Inicio.');
+    }
+    if ((subPath.startsWith('/finance') || subPath.startsWith('/whatsapp-agenda') || subPath.startsWith('/automotive-padron')) && !has('finance')) {
+      throw Errors.forbidden('Tu usuario no tiene acceso al módulo Cash Flow y Padrón.');
+    }
+    if (subPath.startsWith('/analytics') && !has('crm')) {
+      throw Errors.forbidden('Tu usuario no tiene acceso al módulo Rentabilidad y Métricas.');
+    }
+    if (subPath.startsWith('/alerts') && !has('alerts')) {
+      throw Errors.forbidden('Tu usuario no tiene acceso al módulo Alertas.');
+    }
+    if (subPath.startsWith('/movements') && !has('movements')) {
+      throw Errors.forbidden('Tu usuario no tiene acceso al módulo Movimientos.');
+    }
+    if (subPath.startsWith('/stock') && !has('inventory')) {
+      throw Errors.forbidden('Tu usuario no tiene acceso al módulo Inventario.');
+    }
+  }
   await next();
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.method !== 'OPTIONS') {
     invalidateReadCache();

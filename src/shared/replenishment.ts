@@ -134,6 +134,7 @@ export interface ReplenishmentCandidateItem {
   brand: string | null;
   location: string | null;
   dimensions: string | null;
+  currentPriceCents?: number;
   currentStock: number;
   minStock: number | null;
   targetStock: number | null;

@@ -3,6 +3,7 @@ import type { Settings } from '../../shared/schemas';
 import { Errors } from '../lib/errors';
 import { auditStmt, nowIso, bool } from '../lib/db';
 import { hashPassword } from '../lib/crypto';
+import { parseAllowedModules } from '../middleware/auth';
 
 export class SettingsService {
   constructor(private ctx: ServiceContext) {}
@@ -249,11 +250,12 @@ export class SettingsService {
     jobRole: string;
     sellerNumber: string | null;
     maxDiscountPct: number;
+    allowedModules: string[] | null;
     active: boolean;
     createdAt: string;
   }[]> {
     const rows = await this.ctx.db
-      .prepare('SELECT id, username, display_name, role, job_role, seller_number, max_discount_pct, active, created_at FROM users ORDER BY id ASC')
+      .prepare('SELECT id, username, display_name, role, job_role, seller_number, max_discount_pct, allowed_modules, active, created_at FROM users ORDER BY id ASC')
       .all<any>();
 
     return rows.results.map((r) => ({
@@ -264,6 +266,7 @@ export class SettingsService {
       jobRole: r.job_role || (r.role === 'admin' ? 'supervisor_general' : 'vendedor'),
       sellerNumber: r.seller_number || `V-0${r.id}`,
       maxDiscountPct: r.max_discount_pct ?? (r.role === 'admin' ? 100 : 5),
+      allowedModules: parseAllowedModules(r.allowed_modules),
       active: bool(r.active),
       createdAt: r.created_at,
     }));
@@ -276,6 +279,7 @@ export class SettingsService {
     jobRole?: string;
     sellerNumber?: string | null;
     maxDiscountPct?: number;
+    allowedModules?: string[] | null;
     password: string;
   }): Promise<number> {
     const existing = await this.ctx.db
@@ -296,13 +300,15 @@ export class SettingsService {
         : jobRole === 'vendedor'
           ? 5
           : 100;
+    const allowedModulesJson =
+      data.allowedModules && data.allowedModules.length > 0 ? JSON.stringify(data.allowedModules) : null;
 
     const res = await this.ctx.db
       .prepare(
-        `INSERT INTO users (username, display_name, password_hash, role, job_role, seller_number, max_discount_pct, active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        `INSERT INTO users (username, display_name, password_hash, role, job_role, seller_number, max_discount_pct, allowed_modules, active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
-      .bind(data.username, data.displayName, hash, data.role, jobRole, data.sellerNumber || null, maxDiscountPct, now, now)
+      .bind(data.username, data.displayName, hash, data.role, jobRole, data.sellerNumber || null, maxDiscountPct, allowedModulesJson, now, now)
       .run();
 
     const newId = res.meta.last_row_id;

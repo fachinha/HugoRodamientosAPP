@@ -5,7 +5,7 @@ import { loginSchema, setupSchema } from '../../shared/schemas';
 import { parseOrThrow, Errors } from '../lib/errors';
 import { hashPassword, verifyPassword, randomToken, sha256Hex, DUMMY_PASSWORD_HASH, safeEqualStrings } from '../lib/crypto';
 import { auditStmt, nowIso } from '../lib/db';
-import { getClientIp, SESSION_COOKIE_NAME, requireAuth } from '../middleware/auth';
+import { getClientIp, SESSION_COOKIE_NAME, parseAllowedModules } from '../middleware/auth';
 
 export const authRoutes = new Hono<AppEnv>();
 
@@ -58,7 +58,7 @@ authRoutes.post('/login', async (c) => {
   const ip = getClientIp(c);
 
   const user = await c.env.DB.prepare(
-    `SELECT id, username, display_name, password_hash, role, active, failed_attempts, locked_until
+    `SELECT id, username, display_name, password_hash, role, active, failed_attempts, locked_until, allowed_modules
      FROM users
      WHERE username = ?`,
   )
@@ -72,6 +72,7 @@ authRoutes.post('/login', async (c) => {
       active: number;
       failed_attempts: number;
       locked_until: string | null;
+      allowed_modules: string | null;
     }>();
 
   if (!user) {
@@ -142,6 +143,7 @@ authRoutes.post('/login', async (c) => {
       username: user.username,
       displayName: user.display_name,
       role: user.role,
+      allowedModules: parseAllowedModules(user.allowed_modules),
     },
     token, // También se entrega en JSON por si el cliente necesita enviarlo como Bearer
   });

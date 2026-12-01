@@ -142,26 +142,32 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
     navigate('/login');
   };
 
-  const navItems = [
-    { to: '/', label: 'Inicio', icon: LayoutDashboard },
-    { to: '/pos', label: 'Punto de venta', icon: ShoppingCart },
-    { to: '/current-accounts', label: 'Clientes', icon: Users },
-    { to: '/quotes', label: 'Presupuestos', icon: FileText },
-    { to: '/finance', label: 'Cash Flow, Payway y Padrón', icon: Landmark },
-    { to: '/crm', label: 'Rentabilidad y Métricas', icon: TrendingUp },
-    { to: '/products', label: 'Productos', icon: Package },
-    { to: '/replenishment', label: 'Pedidos a Proveedores', icon: Truck },
-    { to: '/catalogs', label: 'Catálogos Técnicos', icon: BookOpen },
-    { to: '/inventory', label: 'Inventario', icon: Layers },
+  const allNavItems = [
+    { key: 'dashboard', to: '/', label: 'Inicio', icon: LayoutDashboard },
+    { key: 'pos', to: '/pos', label: 'Punto de venta', icon: ShoppingCart },
+    { key: 'current-accounts', to: '/current-accounts', label: 'Clientes', icon: Users },
+    { key: 'quotes', to: '/quotes', label: 'Presupuestos', icon: FileText },
+    { key: 'finance', to: '/finance', label: 'Cash Flow, Payway y Padrón', icon: Landmark },
+    { key: 'crm', to: '/crm', label: 'Rentabilidad y Métricas', icon: TrendingUp },
+    { key: 'products', to: '/products', label: 'Productos', icon: Package },
+    { key: 'replenishment', to: '/replenishment', label: 'Pedidos a Proveedores', icon: Truck },
+    { key: 'catalogs', to: '/catalogs', label: 'Catálogos Técnicos', icon: BookOpen },
+    { key: 'inventory', to: '/inventory', label: 'Inventario', icon: Layers },
     {
+      key: 'alerts',
       to: '/alerts',
       label: 'Alertas de stock',
       icon: AlertTriangle,
       badge: alertCount > 0 ? alertCount : undefined,
     },
-    { to: '/movements', label: 'Movimientos', icon: History },
-    { to: '/settings', label: 'Configuración', icon: Settings },
+    { key: 'movements', to: '/movements', label: 'Movimientos', icon: History },
+    { key: 'settings', to: '/settings', label: 'Configuración', icon: Settings },
   ];
+
+  const navItems =
+    user?.role !== 'admin' && user?.allowedModules && user.allowedModules.length > 0
+      ? allNavItems.filter((item) => user.allowedModules!.includes(item.key))
+      : allNavItems;
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col">
@@ -178,15 +184,12 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
       <div className="flex-1 flex overflow-hidden">
         {/* Barra lateral escritorio */}
         <aside className="hidden md:flex flex-col w-64 bg-slate-900 text-slate-200 border-r border-slate-800 no-print">
-          {/* Identidad visual oficial Hugo Repuestos (@hugo_repuestos) */}
-          <div className="p-4 border-b border-slate-800 flex flex-col gap-2 bg-slate-950/60">
-            <div className="flex items-center gap-3">
-              <Logo variant="mark" />
-              <div className="min-w-0 flex-1">
-                <Logo variant="compact" theme="dark" className="h-7 w-auto" />
-                <p className="text-[10px] text-zinc-400 tracking-wider uppercase font-medium">Bariloche · Repuestos</p>
-              </div>
-            </div>
+          {/* Identidad visual oficial Hugo Repuestos (un solo logo limpio arriba a la izquierda) */}
+          <div className="px-4 py-3.5 border-b border-slate-800 flex flex-col gap-1.5 bg-slate-950/60">
+            <Logo variant="full" theme="dark" className="h-10 w-auto self-start" />
+            <p className="text-[10px] text-zinc-400 tracking-wider uppercase font-medium">
+              Bariloche · Repuestos
+            </p>
           </div>
 
           {/* Menú de navegación */}
@@ -247,9 +250,8 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
         <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
           {/* Header móvil / barra superior */}
           <header className="bg-slate-900 border-b border-slate-800 px-4 py-2.5 flex items-center justify-between md:hidden no-print">
-            <div className="flex items-center gap-2.5">
-              <Logo variant="mark" />
-              <Logo variant="compact" theme="dark" className="h-6 w-auto" />
+            <div className="flex items-center">
+              <Logo variant="full" theme="dark" className="h-8 w-auto" />
             </div>
             <button
               type="button"

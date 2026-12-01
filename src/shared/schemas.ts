@@ -90,14 +90,20 @@ export const setupSchema = z.object({
   password: passwordSchema,
 });
 
+const userPasswordSchema = z
+  .string()
+  .min(4, 'La contraseña debe tener al menos 4 caracteres')
+  .max(200, 'La contraseña es demasiado larga');
+
 export const userCreateSchema = z.object({
   username: usernameSchema,
   displayName: trimmed(1, 80, 'El nombre'),
-  password: passwordSchema,
+  password: userPasswordSchema,
   role: roleSchema,
   jobRole: jobRoleSchema.optional(),
   sellerNumber: optionalText(20, 'El número de vendedor'),
   maxDiscountPct: z.number().min(0).max(100).optional(),
+  allowedModules: z.array(z.string()).nullish(),
 });
 
 export const userUpdateSchema = z.object({
@@ -106,8 +112,9 @@ export const userUpdateSchema = z.object({
   jobRole: jobRoleSchema.optional(),
   sellerNumber: optionalText(20, 'El número de vendedor'),
   maxDiscountPct: z.number().min(0).max(100).optional(),
+  allowedModules: z.array(z.string()).nullish(),
   active: z.boolean().optional(),
-  password: passwordSchema.optional(),
+  password: userPasswordSchema.optional(),
 });
 
 export const officialAccountSchema = z.object({
