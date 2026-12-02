@@ -599,20 +599,18 @@ export class ReplenishmentService {
       orderedByProd.set(r.product_id, entry);
     }
 
-    // 1. Intento de coincidencia exacta por código de barras o SKU (comportamiento lector láser POS)
+    // 1. Intento de coincidencia exacta por código de barras o SKU usando índices directos (~2 lecturas en total)
     let exactRows = await this.ctx.db
       .prepare(
         `SELECT p.id, p.sku, p.name, p.brand, p.location, p.dimensions, p.price_cents, p.cost_cents,
                 p.stock, p.min_stock, p.target_stock, p.supplier_name, p.supplier_code, p.freight_pct,
                 (SELECT pb.code FROM product_barcodes pb WHERE pb.product_id = p.id AND pb.active = 1 ORDER BY pb.is_primary DESC, pb.id ASC LIMIT 1) AS primary_barcode
          FROM products p
-         WHERE p.active = 1
-           AND (
-             p.sku = ? COLLATE NOCASE
-             OR EXISTS (
-               SELECT 1 FROM product_barcodes pb
-               WHERE pb.product_id = p.id AND pb.active = 1 AND pb.code = ? COLLATE NOCASE
-             )
+         WHERE +p.active = 1
+           AND p.id IN (
+             SELECT id FROM products WHERE sku = ? COLLATE NOCASE
+             UNION
+             SELECT product_id FROM product_barcodes WHERE active = 1 AND code = ? COLLATE NOCASE
            )
          LIMIT 5`,
       )
@@ -622,37 +620,55 @@ export class ReplenishmentService {
     let isExact = (exactRows.results || []).length === 1;
     let foundRows: any[] = exactRows.results || [];
 
-    // 2. Si no hubo match único por código de barras/SKU, usar primero índice FTS5 (~15 lecturas) y fallback a LIKE
+    // 2. Si no hubo match único por código de barras/SKU, usar índice FTS5 + lookup por rowid (+p.active = 1)
     if (!isExact) {
       const parsed = parseSmartSearchQuery(q, 7);
-      const conds: string[] = ['p.active = 1'];
+      const conds: string[] = ['+p.active = 1'];
       const bindParams: any[] = [];
-      let resolvedViaFts = false;
+      let ftsAvailable = false;
+      let matchedIds: number[] = [];
 
       const ftsMatch = buildFtsMatchQuery(parsed);
       if (ftsMatch) {
         try {
-          const ftsRows = await this.ctx.db
-            .prepare(`SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ? LIMIT 250`)
-            .bind(ftsMatch)
-            .all<{ id: number }>();
-          const bRows = await this.ctx.db
-            .prepare(`SELECT product_id AS id FROM product_barcodes WHERE active = 1 AND code LIKE ? LIMIT 30`)
-            .bind(`%${q}%`)
-            .all<{ id: number }>();
-          const matchedIds = Array.from(
+          const [ftsRows, bRows] = await Promise.all([
+            this.ctx.db
+              .prepare(`SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ? LIMIT 250`)
+              .bind(ftsMatch)
+              .all<{ id: number }>(),
+            this.ctx.db
+              .prepare(`SELECT product_id AS id FROM product_barcodes WHERE active = 1 AND code LIKE ? LIMIT 30`)
+              .bind(`%${q}%`)
+              .all<{ id: number }>(),
+          ]);
+          ftsAvailable = true;
+          matchedIds = Array.from(
             new Set([...(ftsRows.results || []).map((r) => r.id), ...(bRows.results || []).map((r) => r.id)]),
           );
-          if (matchedIds.length > 0) {
-            conds.push(`p.id IN (${matchedIds.join(',')})`);
-            resolvedViaFts = true;
+
+          if (matchedIds.length === 0 && parsed.groups.length === 1 && parsed.groups[0].isCodeLike) {
+            const pref = `${q}%`;
+            const prefRows = await this.ctx.db
+              .prepare(
+                `SELECT id FROM products WHERE sku LIKE ? COLLATE NOCASE LIMIT 30
+                 UNION
+                 SELECT id FROM products WHERE supplier_code LIKE ? COLLATE NOCASE LIMIT 30`,
+              )
+              .bind(pref, pref)
+              .all<{ id: number }>();
+            matchedIds = (prefRows.results || []).map((r) => r.id);
           }
         } catch {
-          // Fallback a LIKE debajo
+          ftsAvailable = false;
         }
       }
 
-      if (!resolvedViaFts) {
+      if (ftsAvailable) {
+        if (matchedIds.length === 0) {
+          return { exactMatch: false, items: [] };
+        }
+        conds.push(`p.id IN (${matchedIds.join(',')})`);
+      } else {
         for (const grp of parsed.groups) {
           const subOr: string[] = [];
           for (const variant of grp.variants) {
@@ -842,21 +858,24 @@ export class ReplenishmentService {
       }
     }
 
-    // 3. Consultar productos que se vendieron hoy O tienen faltante real de stock
+    // 3. Consultar productos vendidos hoy O con faltante real usando índices parciales (~750 filas en vez de 128.000)
     const soldIds = Array.from(soldTodayMap.keys());
-    const soldInClause =
-      soldIds.length > 0 ? `OR id IN (${soldIds.map((id) => Number(id)).join(',')})` : '';
+    const soldUnionClause =
+      soldIds.length > 0
+        ? `UNION SELECT id FROM products WHERE id IN (${soldIds.map((id) => Number(id)).join(',')})`
+        : '';
 
     const allProductsRows = await this.ctx.db
       .prepare(
         `SELECT id, sku, name, brand, location, dimensions, price_cents, cost_cents,
                 stock, min_stock, target_stock, supplier_name, supplier_code, freight_pct, last_movement_at
          FROM products
-         WHERE active = 1
-           AND (
-             (stock = 0 AND (min_stock IS NOT NULL OR last_movement_at IS NOT NULL))
-             OR (min_stock IS NOT NULL AND stock <= min_stock)
-             ${soldInClause}
+         WHERE +active = 1
+           AND id IN (
+             SELECT id FROM products WHERE min_stock IS NOT NULL AND stock <= min_stock
+             UNION
+             SELECT id FROM products WHERE last_movement_at IS NOT NULL AND stock = 0
+             ${soldUnionClause}
            )
          ORDER BY stock ASC, id ASC
          LIMIT 150`,

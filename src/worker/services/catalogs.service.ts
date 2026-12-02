@@ -1,7 +1,7 @@
 import type { ServiceContext } from '../env';
 import type { SupplierCatalogQuery } from '../../shared/schemas';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
-import { getOrComputeCached, buildFtsMatchQuery } from '../lib/cache';
+import { getOrComputePersistentCache, buildFtsMatchQuery } from '../lib/cache';
 import { resolveOpenAiConfig, callOpenAiJson } from '../lib/openai';
 
 export interface SupplierCatalogItem {
@@ -111,10 +111,11 @@ export class CatalogsService {
       params.push(filter.width);
     }
 
-    // Búsqueda inteligente con FTS5 primero (~20 filas leídas en lugar de 250.000) y fallback a LIKE
+    // Búsqueda inteligente con FTS5 primero (~20 filas leídas en lugar de 250.000)
     if (filter.q && filter.q.trim()) {
       const parsed = parseSmartSearchQuery(filter.q, 7);
-      let resolvedViaFts = false;
+      let ftsAvailable = false;
+      let matchedIds: number[] = [];
       const ftsMatch = buildFtsMatchQuery(parsed);
 
       if (ftsMatch) {
@@ -124,17 +125,33 @@ export class CatalogsService {
             .bind(ftsMatch)
             .all<{ id: number }>();
 
-          const matchedIds = (ftsRows.results || []).map((r) => r.id);
-          if (matchedIds.length > 0) {
-            conditions.push(`id IN (${matchedIds.join(',')})`);
-            resolvedViaFts = true;
+          ftsAvailable = true;
+          matchedIds = (ftsRows.results || []).map((r) => r.id);
+
+          if (matchedIds.length === 0 && parsed.groups.length === 1 && parsed.groups[0].isCodeLike) {
+            const prefRows = await this.ctx.db
+              .prepare(`SELECT id FROM supplier_catalog_items WHERE code LIKE ? COLLATE NOCASE LIMIT 50`)
+              .bind(`${filter.q.trim()}%`)
+              .all<{ id: number }>();
+            matchedIds = (prefRows.results || []).map((r) => r.id);
           }
         } catch {
-          // Fallback automático a LIKE si FTS5 no está disponible
+          ftsAvailable = false;
         }
       }
 
-      if (!resolvedViaFts) {
+      if (ftsAvailable) {
+        if (matchedIds.length === 0) {
+          return {
+            items: [],
+            total: 0,
+            page,
+            pageSize,
+            totalPages: 1,
+          };
+        }
+        conditions.push(`id IN (${matchedIds.join(',')})`);
+      } else {
         for (const grp of parsed.groups) {
           const orClauses: string[] = [];
           for (const variant of grp.variants) {
@@ -173,12 +190,7 @@ export class CatalogsService {
 
     const isUnfiltered = conditions.length === 0 && params.length === 0;
     const total = isUnfiltered
-      ? await getOrComputeCached('catalogs:total_count', 600_000, async () => {
-          const r = await this.ctx.db
-            .prepare('SELECT COUNT(*) AS total FROM supplier_catalog_items')
-            .first<{ total: number }>();
-          return r?.total ?? 0;
-        })
+      ? (await this.getMetadata()).totalItems
       : ((
           await this.ctx.db
             .prepare(`SELECT COUNT(*) AS total FROM supplier_catalog_items ${where}`)
@@ -233,7 +245,7 @@ export class CatalogsService {
     categories: string[];
     totalItems: number;
   }> {
-    return getOrComputeCached('catalogs:metadata', 600_000, async () => {
+    return getOrComputePersistentCache(this.ctx.db, 'catalogs_metadata', 12 * 3600 * 1000, async () => {
       const [totalRow, suppliersRes, brandsRes, categoriesRes] = await Promise.all([
         this.ctx.db
           .prepare('SELECT COUNT(*) AS total FROM supplier_catalog_items')
@@ -500,22 +512,12 @@ Devolvé estrictamente JSON con:
               `SELECT p.id, p.sku, p.name, p.description, p.brand, p.supplier_name,
                       p.price_cents, p.cost_cents, p.stock, p.dimensions
                FROM products p
-               WHERE p.active = 1 AND p.id IN (${ftsMatchedProdIds.join(',')})
+               WHERE +p.active = 1 AND p.id IN (${ftsMatchedProdIds.join(',')})
                ORDER BY p.stock DESC, CASE WHEN p.price_cents > 0 THEN 0 ELSE 1 END, p.id ASC
                LIMIT 60`,
             )
             .all<any>()
-        : await this.ctx.db
-            .prepare(
-              `SELECT p.id, p.sku, p.name, p.description, p.brand, p.supplier_name,
-                      p.price_cents, p.cost_cents, p.stock, p.dimensions
-               FROM products p
-               WHERE p.active = 1 AND (${mainBranches.join(' OR ')})
-               ORDER BY p.stock DESC, CASE WHEN p.price_cents > 0 THEN 0 ELSE 1 END, p.id ASC
-               LIMIT 60`,
-            )
-            .bind(...allParams)
-            .all<any>();
+        : { results: [] };
     const combinedItems: AiCatalogOptionItem[] = (prodRes.results || []).map((r) => ({
       source: 'inventory',
       productId: r.id,

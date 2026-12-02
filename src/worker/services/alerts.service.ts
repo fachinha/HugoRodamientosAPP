@@ -1,6 +1,6 @@
 import type { ServiceContext } from '../env';
 import { stockStatus, suggestReplenishment, replenishmentPriority, type StockStatus } from '../../shared/stock';
-import { getOrComputeCached } from '../lib/cache';
+import { getCatalogStaticAuditStats, getFastLiveStockCounts } from '../lib/cache';
 
 export interface StockAlertItem {
   productId: number;
@@ -87,74 +87,38 @@ export class AlertsService {
     missingDataCriticalCount: number;
     totalRequiringAttention: number;
   }> {
-    return getOrComputeCached('alerts:summary', 120_000, async () => {
-      const [row, custRow, supRow] = await Promise.all([
-        this.ctx.db
-          .prepare(
-            `SELECT
-              SUM(CASE WHEN stock = 0 AND (min_stock IS NOT NULL OR last_movement_at IS NOT NULL) THEN 1 ELSE 0 END) AS out_count,
-              SUM(CASE WHEN stock > 0 AND min_stock IS NOT NULL AND stock <= min_stock THEN 1 ELSE 0 END) AS low_count,
-              SUM(CASE WHEN stock > 0 AND min_stock IS NULL THEN 1 ELSE 0 END) AS no_min_count,
-              SUM(CASE WHEN stock = 0 AND min_stock IS NULL AND last_movement_at IS NULL AND (last_purchase_at IS NOT NULL OR last_sale_at IS NOT NULL OR id <= 7050) THEN 1 ELSE 0 END) AS uncounted_count,
-              SUM(CASE WHEN price_cents = 0 AND (stock > 0 OR last_movement_at IS NOT NULL OR last_purchase_at IS NOT NULL OR last_sale_at IS NOT NULL OR COALESCE(supplier_name, '') <> 'BRAMCO') THEN 1 ELSE 0 END) AS missing_price_count
-             FROM products
-             WHERE active = 1`,
-          )
-          .first<{
-            out_count: number | null;
-            low_count: number | null;
-            no_min_count: number | null;
-            uncounted_count: number | null;
-            missing_price_count: number | null;
-          }>(),
-        this.ctx.db
-          .prepare(
-            `SELECT COUNT(*) AS cnt FROM customers WHERE phone IS NULL OR trim(phone) = ''`,
-          )
-          .first<{ cnt: number | null }>(),
-        this.ctx.db
-          .prepare(
-            `SELECT COUNT(*) AS cnt FROM suppliers WHERE active = 1 AND (phone IS NULL OR trim(phone) = '')`,
-          )
-          .first<{ cnt: number | null }>(),
-      ]);
+    const [staticAudit, liveStock, custRow, supRow] = await Promise.all([
+      getCatalogStaticAuditStats(this.ctx.db),
+      getFastLiveStockCounts(this.ctx.db),
+      this.ctx.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM customers WHERE phone IS NULL OR trim(phone) = ''`)
+        .first<{ cnt: number | null }>(),
+      this.ctx.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM suppliers WHERE active = 1 AND (phone IS NULL OR trim(phone) = '')`)
+        .first<{ cnt: number | null }>(),
+    ]);
 
-      const outOfStock = row?.out_count ?? 0;
-      const lowStock = row?.low_count ?? 0;
-      const undefinedMin = row?.no_min_count ?? 0;
-      const uncountedMigratedStock = row?.uncounted_count ?? 0;
-      const missingDataCriticalCount =
-        (row?.missing_price_count ?? 0) + (custRow?.cnt ?? 0) + (supRow?.cnt ?? 0);
+    const outOfStock = liveStock.outCount;
+    const lowStock = liveStock.lowCount;
+    const undefinedMin = liveStock.noMinCount;
+    const uncountedMigratedStock = staticAudit.pendingStock;
+    const missingDataCriticalCount =
+      staticAudit.missingPrice + (custRow?.cnt ?? 0) + (supRow?.cnt ?? 0);
 
-      return {
-        outOfStock,
-        lowStock,
-        undefinedMin,
-        uncountedMigratedStock,
-        missingDataCriticalCount,
-        totalRequiringAttention: outOfStock + lowStock,
-      };
-    });
+    return {
+      outOfStock,
+      lowStock,
+      undefinedMin,
+      uncountedMigratedStock,
+      missingDataCriticalCount,
+      totalRequiringAttention: outOfStock + lowStock,
+    };
   }
 
   async getDataQualityReport(): Promise<DataQualityReport> {
     const [prodStats, samplesMissingPrice, custStats, debtorsMissing, supStats, incompleteSups] =
       await Promise.all([
-        this.ctx.db
-          .prepare(
-            `SELECT
-              COUNT(*) AS total_active,
-              SUM(CASE WHEN price_cents = 0 AND (stock > 0 OR last_movement_at IS NOT NULL OR last_purchase_at IS NOT NULL OR last_sale_at IS NOT NULL OR COALESCE(supplier_name, '') <> 'BRAMCO') THEN 1 ELSE 0 END) AS missing_price,
-              SUM(CASE WHEN (cost_cents IS NULL OR cost_cents = 0) AND (stock > 0 OR last_movement_at IS NOT NULL OR last_purchase_at IS NOT NULL OR last_sale_at IS NOT NULL OR COALESCE(supplier_name, '') <> 'BRAMCO') THEN 1 ELSE 0 END) AS missing_cost,
-              SUM(CASE WHEN (location IS NULL OR trim(location) = '') AND (stock > 0 OR last_movement_at IS NOT NULL OR last_purchase_at IS NOT NULL OR last_sale_at IS NOT NULL OR id <= 7050) THEN 1 ELSE 0 END) AS missing_location,
-              SUM(CASE WHEN supplier_name IS NULL OR trim(supplier_name) = '' THEN 1 ELSE 0 END) AS missing_supplier,
-              SUM(CASE WHEN brand IS NULL OR trim(brand) = '' THEN 1 ELSE 0 END) AS missing_brand,
-              SUM(CASE WHEN (dimensions IS NULL OR trim(dimensions) = '') AND id <= 7050 THEN 1 ELSE 0 END) AS missing_dimensions,
-              SUM(CASE WHEN stock = 0 AND min_stock IS NULL AND last_movement_at IS NULL AND (last_purchase_at IS NOT NULL OR last_sale_at IS NOT NULL OR id <= 7050) THEN 1 ELSE 0 END) AS pending_stock
-             FROM products
-             WHERE active = 1`,
-          )
-          .first<any>(),
+        getCatalogStaticAuditStats(this.ctx.db),
         this.ctx.db
           .prepare(
             `SELECT id, sku, name, brand, supplier_name
@@ -210,20 +174,20 @@ export class AlertsService {
           .all<any>(),
       ]);
 
-    const missingPrice = prodStats?.missing_price ?? 0;
+    const missingPrice = prodStats.missingPrice;
     const custMissingPhone = custStats?.missing_phone ?? 0;
     const supMissingPhone = supStats?.missing_phone ?? 0;
 
     return {
       products: {
-        totalActive: prodStats?.total_active ?? 0,
+        totalActive: prodStats.totalActive,
         missingPrice,
-        missingCost: prodStats?.missing_cost ?? 0,
-        missingLocation: prodStats?.missing_location ?? 0,
-        missingSupplier: prodStats?.missing_supplier ?? 0,
-        missingBrand: prodStats?.missing_brand ?? 0,
-        missingDimensions: prodStats?.missing_dimensions ?? 0,
-        pendingPhysicalStockCount: prodStats?.pending_stock ?? 0,
+        missingCost: prodStats.missingCost,
+        missingLocation: prodStats.missingLocation,
+        missingSupplier: prodStats.missingSupplier,
+        missingBrand: prodStats.missingBrand,
+        missingDimensions: prodStats.missingDimensions,
+        pendingPhysicalStockCount: prodStats.pendingStock,
         samplesMissingPrice: (samplesMissingPrice.results || []).map((r: any) => ({
           id: r.id,
           sku: r.sku,
@@ -295,18 +259,33 @@ export class AlertsService {
       .first<{ value: string }>();
     const fallbackFactor = factorRow ? Number(JSON.parse(factorRow.value)) : 2;
 
-    const conditions: string[] = ['p.active = 1'];
+    // Usamos `+p.active = 1` + subconsultas sobre los índices parciales para leer ~700 filas en lugar de 128.000
+    const conditions: string[] = ['+p.active = 1'];
     const params: unknown[] = [];
 
     if (filter.status === 'out') {
-      conditions.push('p.stock = 0 AND (p.min_stock IS NOT NULL OR p.last_movement_at IS NOT NULL)');
+      conditions.push(
+        `p.id IN (
+          SELECT id FROM products WHERE min_stock IS NOT NULL AND stock = 0
+          UNION
+          SELECT id FROM products WHERE last_movement_at IS NOT NULL AND stock = 0
+        )`,
+      );
     } else if (filter.status === 'low') {
-      conditions.push('p.stock > 0 AND p.min_stock IS NOT NULL AND p.stock <= p.min_stock');
+      conditions.push(
+        `p.id IN (SELECT id FROM products WHERE min_stock IS NOT NULL AND stock > 0 AND stock <= min_stock)`,
+      );
     } else if (filter.status === 'no_min') {
-      conditions.push('p.stock > 0 AND p.min_stock IS NULL');
+      conditions.push(
+        `p.id IN (SELECT id FROM products WHERE stock > 0 AND min_stock IS NULL)`,
+      );
     } else {
       conditions.push(
-        '((p.stock = 0 AND (p.min_stock IS NOT NULL OR p.last_movement_at IS NOT NULL)) OR (p.min_stock IS NOT NULL AND p.stock <= p.min_stock))',
+        `p.id IN (
+          SELECT id FROM products WHERE min_stock IS NOT NULL AND stock <= min_stock
+          UNION
+          SELECT id FROM products WHERE last_movement_at IS NOT NULL AND stock = 0
+        )`,
       );
     }
 

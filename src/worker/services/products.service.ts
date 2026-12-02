@@ -4,7 +4,7 @@ import { Errors, isConstraintError } from '../lib/errors';
 import { auditStmt, nowIso, bool } from '../lib/db';
 import { normalizeCode } from '../../shared/barcode';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
-import { getOrComputeCached, buildFtsMatchQuery } from '../lib/cache';
+import { getCatalogStaticAuditStats, buildFtsMatchQuery } from '../lib/cache';
 import { resolveOpenAiConfig, callOpenAiJson } from '../lib/openai';
 
 export interface ProductListItem {
@@ -162,47 +162,67 @@ export class ProductsService {
       conditions.push('p.min_stock IS NULL');
     }
 
-    // Búsqueda libre multi-término: primero usa índice invertido FTS5 (~20 lecturas en vez de 250.000)
-    // y cae automáticamente a LIKE solo si FTS5 no encuentra coincidencias (ej. subcadenas intermedias).
+    // Búsqueda libre multi-término usando índice FTS5 + lookup por clave primaria (+p.active evita que SQLite escanee 128k filas de active=1)
+    let usingRowIdSubset = false;
     if (filter.q && filter.q.trim()) {
       const parsed = parseSmartSearchQuery(filter.q, 7);
-      let resolvedViaFts = false;
+      let ftsAvailable = false;
+      let matchedIds: number[] = [];
       const ftsMatch = buildFtsMatchQuery(parsed);
 
       if (ftsMatch) {
         try {
           const cleanRaw = filter.q.trim();
-          const ftsRows = await this.ctx.db
-            .prepare(
-              `SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ? LIMIT 400`,
-            )
-            .bind(ftsMatch)
-            .all<{ id: number }>();
+          const [ftsRows, barcodeRows] = await Promise.all([
+            this.ctx.db
+              .prepare(`SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ? LIMIT 400`)
+              .bind(ftsMatch)
+              .all<{ id: number }>(),
+            this.ctx.db
+              .prepare(`SELECT product_id AS id FROM product_barcodes WHERE active = 1 AND code LIKE ? LIMIT 50`)
+              .bind(`%${cleanRaw}%`)
+              .all<{ id: number }>(),
+          ]);
 
-          const barcodeRows = await this.ctx.db
-            .prepare(
-              `SELECT product_id AS id FROM product_barcodes WHERE active = 1 AND code LIKE ? LIMIT 50`,
-            )
-            .bind(`%${cleanRaw}%`)
-            .all<{ id: number }>();
-
-          const matchedIds = Array.from(
+          ftsAvailable = true;
+          matchedIds = Array.from(
             new Set([
               ...(ftsRows.results || []).map((r) => r.id),
               ...(barcodeRows.results || []).map((r) => r.id),
             ]),
           );
 
-          if (matchedIds.length > 0) {
-            conditions.push(`p.id IN (${matchedIds.join(',')})`);
-            resolvedViaFts = true;
+          // Si el usuario escribió un único código alfanumérico y FTS5 no trajo resultados, probar prefijo indexado (SKU / supplier_code) sin escanear toda la tabla
+          if (matchedIds.length === 0 && parsed.groups.length === 1 && parsed.groups[0].isCodeLike) {
+            const pref = `${cleanRaw}%`;
+            const prefRows = await this.ctx.db
+              .prepare(
+                `SELECT id FROM products WHERE sku LIKE ? COLLATE NOCASE LIMIT 50
+                 UNION
+                 SELECT id FROM products WHERE supplier_code LIKE ? COLLATE NOCASE LIMIT 50`,
+              )
+              .bind(pref, pref)
+              .all<{ id: number }>();
+            matchedIds = (prefRows.results || []).map((r) => r.id);
           }
         } catch {
-          // Si la tabla FTS5 aún no existe en entorno aislado, usar LIKE debajo
+          ftsAvailable = false;
         }
       }
 
-      if (!resolvedViaFts) {
+      if (ftsAvailable) {
+        if (matchedIds.length === 0) {
+          return {
+            items: [],
+            total: 0,
+            page,
+            pageSize,
+            totalPages: 1,
+          };
+        }
+        usingRowIdSubset = true;
+        conditions.push(`p.id IN (${matchedIds.join(',')})`);
+      } else {
         for (const grp of parsed.groups) {
           const subOr: string[] = [];
           for (const variant of grp.variants) {
@@ -249,7 +269,13 @@ export class ProductsService {
       }
     }
 
-    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    // CRÍTICO: cuando filtramos por `p.id IN (...)`, usar `+p.active` impide que SQLite elija el índice `active=1` (128k filas)
+    // y lo fuerza a usar `SEARCH p USING INTEGER PRIMARY KEY (rowid=?)` (solo lee las ~15 filas coincidentes).
+    const normalizedConditions = usingRowIdSubset
+      ? conditions.map((c) => (c === 'p.active = 1' ? '+p.active = 1' : c === 'p.active = 0' ? '+p.active = 0' : c))
+      : conditions;
+
+    const whereClause = normalizedConditions.length > 0 ? `WHERE ${normalizedConditions.join(' AND ')}` : '';
 
     // Orden
     const sortFieldMap: Record<string, string> = {
@@ -263,16 +289,13 @@ export class ProductsService {
     const sortCol = sortFieldMap[filter.sort ?? 'name'] || 'p.name COLLATE NOCASE';
     const sortDir = filter.dir === 'desc' ? 'DESC' : 'ASC';
 
-    // Total (cacheado 120s cuando es listado general sin filtros para ahorrar 128k lecturas por página)
-    const isDefaultActiveOnly = conditions.length === 1 && conditions[0] === 'p.active = 1' && params.length === 0;
+    // Total: si es listado general sin filtros, leer 1 sola fila desde `system_summary_cache`
+    const isDefaultActiveOnly =
+      normalizedConditions.length === 1 && normalizedConditions[0] === 'p.active = 1' && params.length === 0;
     let total = 0;
     if (isDefaultActiveOnly) {
-      total = await getOrComputeCached('products:total_active', 120_000, async () => {
-        const r = await this.ctx.db
-          .prepare('SELECT COUNT(*) AS total FROM products p WHERE p.active = 1')
-          .first<{ total: number }>();
-        return r?.total ?? 0;
-      });
+      const staticStats = await getCatalogStaticAuditStats(this.ctx.db);
+      total = staticStats.totalActive;
     } else {
       const countSql = `SELECT COUNT(*) AS total FROM products p ${whereClause}`;
       const countStmt = this.ctx.db.prepare(countSql);

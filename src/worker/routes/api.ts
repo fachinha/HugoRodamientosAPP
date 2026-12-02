@@ -10,7 +10,7 @@ import { SettingsService } from '../services/settings.service';
 import { ImportExportService } from '../services/import-export.service';
 import { InvoicesService } from '../services/invoices.service';
 import { Errors, parseOrThrow } from '../lib/errors';
-import { invalidateReadCache } from '../lib/cache';
+import { invalidateReadCache, invalidatePersistentCache } from '../lib/cache';
 import { resolveOpenAiConfig, maskApiKey } from '../lib/openai';
 import { nowIso } from '../lib/db';
 import {
@@ -103,7 +103,19 @@ apiRoutes.use('*', async (c, next) => {
   }
   await next();
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.method !== 'OPTIONS') {
-    invalidateReadCache();
+    const p = c.req.path.replace(/^\/api/, '');
+    // No invalidar cachés cuando el POST es solo de consulta/lectura (buscador IA o chat copiloto)
+    if (!p.startsWith('/catalogs/ai-search') && !p.startsWith('/copilot/chat') && !p.startsWith('/products/ai-describe')) {
+      invalidateReadCache();
+      // Solo invalidar el resumen estructural de 128k productos si se creó/editó/importó catálogo
+      if (
+        (p.startsWith('/products') && !p.endsWith('/ai-describe')) ||
+        p.startsWith('/imports') ||
+        p.startsWith('/invoices/confirm')
+      ) {
+        await invalidatePersistentCache(c.env.DB, ['catalog_static_audit']);
+      }
+    }
   }
 });
 
