@@ -60,10 +60,11 @@ export const sessionMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
   }
 
   if (token) {
+    const db = c.get('db') || c.env.DB;
     const tokenHash = await sha256Hex(token);
     const now = nowIso();
 
-    const row = await c.env.DB.prepare(
+    const row = await db.prepare(
       `SELECT s.id AS session_id, s.expires_at, s.last_seen_at,
               u.id AS user_id, u.username, u.display_name, u.role, u.active, u.allowed_modules
        FROM sessions s
@@ -86,7 +87,7 @@ export const sessionMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
     if (row) {
       if (row.expires_at < now || row.active !== 1) {
         // Sesión expirada o usuario inactivo -> borrar sesión
-        await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(tokenHash).run();
+        await db.prepare('DELETE FROM sessions WHERE id = ?').bind(tokenHash).run();
       } else {
         const user: SessionUser = {
           id: row.user_id,
@@ -102,7 +103,7 @@ export const sessionMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
         const lastSeen = new Date(row.last_seen_at).getTime();
         if (Date.now() - lastSeen > 5 * 60 * 1000) {
           c.executionCtx?.waitUntil?.(
-            c.env.DB.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?')
+            db.prepare('UPDATE sessions SET last_seen_at = ? WHERE id = ?')
               .bind(now, tokenHash)
               .run(),
           );

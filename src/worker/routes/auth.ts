@@ -13,16 +13,18 @@ const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_MINUTES = 15;
 
 authRoutes.get('/status', async (c) => {
-  const row = await c.env.DB.prepare('SELECT COUNT(*) AS total FROM users').first<{ total: number }>();
+  const db = c.get('db') || c.env.DB;
+  const row = await db.prepare('SELECT COUNT(*) AS total FROM users').first<{ total: number }>();
   const initialized = (row?.total ?? 0) > 0;
   return c.json({ initialized });
 });
 
 authRoutes.post('/setup', async (c) => {
+  const db = c.get('db') || c.env.DB;
   const body = parseOrThrow(setupSchema, await c.req.json());
 
   // Verificar que el sistema no esté ya inicializado
-  const countRow = await c.env.DB.prepare('SELECT COUNT(*) AS total FROM users').first<{ total: number }>();
+  const countRow = await db.prepare('SELECT COUNT(*) AS total FROM users').first<{ total: number }>();
   if ((countRow?.total ?? 0) > 0) {
     throw Errors.badRequest('El sistema ya fue inicializado. No es posible ejecutar la configuración inicial.', 'ALREADY_INITIALIZED');
   }
@@ -37,7 +39,7 @@ authRoutes.post('/setup', async (c) => {
   const now = nowIso();
   const ip = getClientIp(c);
 
-  const insertUser = c.env.DB.prepare(
+  const insertUser = db.prepare(
     `INSERT INTO users (username, display_name, password_hash, role, active, created_at, updated_at)
      VALUES (?, ?, ?, 'admin', 1, ?, ?)`,
   ).bind(body.username, body.displayName, passwordHash, now, now);
@@ -45,7 +47,7 @@ authRoutes.post('/setup', async (c) => {
   const res = await insertUser.run();
   const userId = res.meta.last_row_id;
 
-  await auditStmt({ db: c.env.DB, user: { id: userId }, ip }, 'user.setup_initial_admin', 'users', userId, {
+  await auditStmt({ db, user: { id: userId }, ip }, 'user.setup_initial_admin', 'users', userId, {
     username: body.username,
   }).run();
 
@@ -53,11 +55,12 @@ authRoutes.post('/setup', async (c) => {
 });
 
 authRoutes.post('/login', async (c) => {
+  const db = c.get('db') || c.env.DB;
   const body = parseOrThrow(loginSchema, await c.req.json());
   const now = nowIso();
   const ip = getClientIp(c);
 
-  const user = await c.env.DB.prepare(
+  const user = await db.prepare(
     `SELECT id, username, display_name, password_hash, role, active, failed_attempts, locked_until, allowed_modules
      FROM users
      WHERE username = ?`,
@@ -98,7 +101,7 @@ authRoutes.post('/login', async (c) => {
       const lockDate = new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000);
       lockUntil = lockDate.toISOString();
     }
-    await c.env.DB.prepare('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?')
+    await db.prepare('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?')
       .bind(attempts, lockUntil, user.id)
       .run();
 
@@ -107,7 +110,7 @@ authRoutes.post('/login', async (c) => {
 
   // Si fue exitoso, resetear intentos fallidos
   if (user.failed_attempts > 0 || user.locked_until) {
-    await c.env.DB.prepare('UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?')
+    await db.prepare('UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?')
       .bind(user.id)
       .run();
   }
@@ -119,7 +122,7 @@ authRoutes.post('/login', async (c) => {
   const expiresAt = new Date(Date.now() + ttlHours * 3600 * 1000).toISOString();
   const userAgent = c.req.header('user-agent')?.substring(0, 200) || null;
 
-  await c.env.DB.prepare(
+  await db.prepare(
     `INSERT INTO sessions (id, user_id, expires_at, created_at, last_seen_at, user_agent)
      VALUES (?, ?, ?, ?, ?, ?)`,
   )
@@ -135,7 +138,7 @@ authRoutes.post('/login', async (c) => {
     maxAge: ttlHours * 3600,
   });
 
-  await auditStmt({ db: c.env.DB, user: { id: user.id }, ip }, 'auth.login', 'users', user.id).run();
+  await auditStmt({ db, user: { id: user.id }, ip }, 'auth.login', 'users', user.id).run();
 
   return c.json({
     user: {
@@ -150,9 +153,10 @@ authRoutes.post('/login', async (c) => {
 });
 
 authRoutes.post('/logout', async (c) => {
+  const db = c.get('db') || c.env.DB;
   const sessionId = c.get('sessionId');
   if (sessionId) {
-    await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(sessionId).run();
+    await db.prepare('DELETE FROM sessions WHERE id = ?').bind(sessionId).run();
   }
   deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
   return c.json({ success: true });

@@ -16,6 +16,10 @@ export interface Bindings {
   OPENAI_API_KEY?: string;
   /** Modelo de OpenAI por defecto (gpt-4o-mini). */
   OPENAI_MODEL?: string;
+  /** URL de base de datos Turso (libsql://... o https://...). Si está definida junto con TURSO_AUTH_TOKEN, reemplaza a D1. */
+  TURSO_DATABASE_URL?: string;
+  /** Token de autenticación Read & Write de Turso. */
+  TURSO_AUTH_TOKEN?: string;
 }
 
 export interface SessionUser {
@@ -29,6 +33,7 @@ export interface SessionUser {
 export interface AppEnv {
   Bindings: Bindings;
   Variables: {
+    db: D1Database;
     user: SessionUser;
     sessionId: string;
   };

@@ -4,6 +4,7 @@ import { AppError } from './lib/errors';
 import { csrfProtection, sessionMiddleware } from './middleware/auth';
 import { authRoutes } from './routes/auth';
 import { apiRoutes } from './routes/api';
+import { getTursoAsD1 } from './lib/turso-adapter';
 
 const app = new Hono<AppEnv>();
 
@@ -53,6 +54,16 @@ app.onError((err, c) => {
     },
     500,
   );
+});
+
+// Resolución de motor de base de datos: Turso (libSQL São Paulo) si los secretos están activos, sino D1 local/test
+app.use('*', async (c, next) => {
+  const db =
+    c.env.TURSO_DATABASE_URL && c.env.TURSO_AUTH_TOKEN
+      ? getTursoAsD1(c.env.TURSO_DATABASE_URL, c.env.TURSO_AUTH_TOKEN)
+      : c.env.DB;
+  c.set('db', db);
+  await next();
 });
 
 // Middleware transversal

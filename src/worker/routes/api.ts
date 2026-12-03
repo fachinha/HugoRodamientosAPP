@@ -113,7 +113,7 @@ apiRoutes.use('*', async (c, next) => {
         p.startsWith('/imports') ||
         p.startsWith('/invoices/confirm')
       ) {
-        await invalidatePersistentCache(c.env.DB, ['catalog_static_audit']);
+        await invalidatePersistentCache(c.get('db') || c.env.DB, ['catalog_static_audit']);
       }
     }
   }
@@ -121,7 +121,7 @@ apiRoutes.use('*', async (c, next) => {
 
 function createCtx(c: any): ServiceContext {
   return {
-    db: c.env.DB,
+    db: c.get('db') || c.env.DB,
     user: c.get('user'),
     ip: getClientIp(c),
     geminiApiKey: c.env.GEMINI_API_KEY,
