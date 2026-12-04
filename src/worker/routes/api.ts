@@ -12,6 +12,7 @@ import { InvoicesService } from '../services/invoices.service';
 import { Errors, parseOrThrow } from '../lib/errors';
 import { invalidateReadCache, invalidatePersistentCache } from '../lib/cache';
 import { resolveOpenAiConfig, maskApiKey } from '../lib/openai';
+import { resolveAnthropicConfig } from '../lib/anthropic';
 import { nowIso } from '../lib/db';
 import {
   productCreateSchema,
@@ -128,6 +129,8 @@ function createCtx(c: any): ServiceContext {
     geminiModel: c.env.GEMINI_MODEL,
     openaiApiKey: c.env.OPENAI_API_KEY,
     openaiModel: c.env.OPENAI_MODEL,
+    anthropicApiKey: c.env.ANTHROPIC_API_KEY,
+    anthropicModel: c.env.ANTHROPIC_MODEL,
   };
 }
 
@@ -315,72 +318,131 @@ apiRoutes.put('/settings', requireAdmin, async (c) => {
 
 apiRoutes.get('/settings/ai-config', requireAdmin, async (c) => {
   const ctx = createCtx(c);
-  const resolved = await resolveOpenAiConfig(ctx);
+  const [claudeCfg, openAiCfg] = await Promise.all([
+    resolveAnthropicConfig(ctx),
+    resolveOpenAiConfig(ctx),
+  ]);
+  const activeProvider = claudeCfg ? 'anthropic' : openAiCfg ? 'openai' : 'none';
   return c.json({
-    hasOpenAiKey: Boolean(resolved),
-    maskedKey: resolved ? maskApiKey(resolved.apiKey) : null,
-    model: resolved?.model || ctx.openaiModel || 'gpt-4o-mini',
-    source: resolved?.source || 'none',
+    activeProvider,
+    hasAnthropicKey: Boolean(claudeCfg),
+    maskedAnthropicKey: claudeCfg ? maskApiKey(claudeCfg.apiKey) : null,
+    anthropicModel: claudeCfg?.invoiceModel || ctx.anthropicModel || 'claude-sonnet-5-5',
+    hasOpenAiKey: Boolean(openAiCfg),
+    maskedKey: claudeCfg ? maskApiKey(claudeCfg.apiKey) : openAiCfg ? maskApiKey(openAiCfg.apiKey) : null,
+    model: claudeCfg?.invoiceModel || openAiCfg?.model || 'claude-sonnet-5-5',
+    source: claudeCfg?.source || openAiCfg?.source || 'none',
   });
 });
 
 apiRoutes.post('/settings/ai-config', requireAdmin, async (c) => {
   const ctx = createCtx(c);
-  const body = (await c.req.json().catch(() => ({}))) as { apiKey?: string; model?: string; clear?: boolean };
+  const body = (await c.req.json().catch(() => ({}))) as {
+    apiKey?: string;
+    model?: string;
+    clear?: boolean;
+  };
   const now = nowIso();
 
   if (body.clear) {
-    await ctx.db.prepare("DELETE FROM settings WHERE key = 'openai_api_key'").run();
-    const after = await resolveOpenAiConfig(ctx);
+    await ctx.db
+      .prepare("DELETE FROM settings WHERE key IN ('anthropic_api_key', 'openai_api_key')")
+      .run();
+    const afterClaude = await resolveAnthropicConfig(ctx);
+    const afterOpenAi = await resolveOpenAiConfig(ctx);
     return c.json({
       ok: true,
-      hasOpenAiKey: Boolean(after),
-      maskedKey: after ? maskApiKey(after.apiKey) : null,
-      model: after?.model || 'gpt-4o-mini',
-      source: after?.source || 'none',
+      activeProvider: afterClaude ? 'anthropic' : afterOpenAi ? 'openai' : 'none',
+      hasAnthropicKey: Boolean(afterClaude),
+      hasOpenAiKey: Boolean(afterOpenAi),
+      maskedKey: afterClaude ? maskApiKey(afterClaude.apiKey) : afterOpenAi ? maskApiKey(afterOpenAi.apiKey) : null,
+      model: afterClaude?.invoiceModel || afterOpenAi?.model || 'claude-sonnet-5-5',
+      source: afterClaude?.source || afterOpenAi?.source || 'none',
     });
   }
 
-  const cleanModel = (body.model || 'gpt-4o-mini').trim();
   const cleanKey = (body.apiKey || '').trim();
+  const cleanModel = (body.model || 'claude-sonnet-5-5').trim();
 
   if (cleanKey) {
-    if (!cleanKey.startsWith('sk-')) {
-      throw Errors.badRequest('La API Key de OpenAI debe comenzar con "sk-" (ej: sk-proj-...).');
+    if (cleanKey.startsWith('sk-ant-')) {
+      const checkRes = await fetch('https://api.anthropic.com/v1/models', {
+        headers: {
+          'x-api-key': cleanKey,
+          'anthropic-version': '2023-06-01',
+        },
+        signal: AbortSignal.timeout(8000),
+      }).catch((e) => {
+        throw Errors.badRequest(`No se pudo conectar con Anthropic Claude: ${e.message}`);
+      });
+
+      if (!checkRes.ok) {
+        throw Errors.badRequest(
+          'Anthropic rechazó la API Key ingresada. Revisá que comience con sk-ant- y tenga créditos disponibles.',
+        );
+      }
+
+      await ctx.db
+        .prepare('INSERT OR REPLACE INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)')
+        .bind('anthropic_api_key', JSON.stringify(cleanKey), now, ctx.user.id)
+        .run();
+
+      if (cleanModel.startsWith('claude-')) {
+        await ctx.db
+          .prepare('INSERT OR REPLACE INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)')
+          .bind('anthropic_model', JSON.stringify(cleanModel), now, ctx.user.id)
+          .run();
+      }
+    } else if (cleanKey.startsWith('sk-')) {
+      const checkRes = await fetch('https://api.openai.com/v1/models', {
+        headers: { Authorization: `Bearer ${cleanKey}` },
+        signal: AbortSignal.timeout(8000),
+      }).catch((e) => {
+        throw Errors.badRequest(`No se pudo conectar con OpenAI: ${e.message}`);
+      });
+
+      if (!checkRes.ok) {
+        throw Errors.badRequest(
+          'OpenAI rechazó la API Key ingresada. Revisá que esté bien copiada y tenga saldo activo en Billing.',
+        );
+      }
+
+      await ctx.db
+        .prepare('INSERT OR REPLACE INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)')
+        .bind('openai_api_key', JSON.stringify(cleanKey), now, ctx.user.id)
+        .run();
+    } else {
+      throw Errors.badRequest('La clave debe comenzar con "sk-ant-" (Claude) o "sk-" (OpenAI).');
     }
-
-    // Validar conexión real con OpenAI antes de guardar
-    const checkRes = await fetch('https://api.openai.com/v1/models', {
-      headers: { Authorization: `Bearer ${cleanKey}` },
-      signal: AbortSignal.timeout(8000),
-    }).catch((e) => {
-      throw Errors.badRequest(`No se pudo conectar con OpenAI: ${e.message}`);
-    });
-
-    if (!checkRes.ok) {
-      throw Errors.badRequest(
-        'OpenAI rechazó la API Key ingresada. Revisá que esté bien copiada y que tu cuenta tenga saldo activo en Billing.',
-      );
-    }
-
+  } else if (cleanModel.startsWith('claude-')) {
     await ctx.db
       .prepare('INSERT OR REPLACE INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)')
-      .bind('openai_api_key', JSON.stringify(cleanKey), now, ctx.user.id)
+      .bind('anthropic_model', JSON.stringify(cleanModel), now, ctx.user.id)
+      .run();
+  } else {
+    await ctx.db
+      .prepare('INSERT OR REPLACE INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)')
+      .bind('openai_model', JSON.stringify(cleanModel), now, ctx.user.id)
       .run();
   }
 
-  await ctx.db
-    .prepare('INSERT OR REPLACE INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)')
-    .bind('openai_model', JSON.stringify(cleanModel), now, ctx.user.id)
-    .run();
+  const [updatedClaude, updatedOpenAi] = await Promise.all([
+    resolveAnthropicConfig(ctx),
+    resolveOpenAiConfig(ctx),
+  ]);
 
-  const updated = await resolveOpenAiConfig(ctx);
   return c.json({
     ok: true,
-    hasOpenAiKey: Boolean(updated),
-    maskedKey: updated ? maskApiKey(updated.apiKey) : null,
-    model: updated?.model || cleanModel,
-    source: updated?.source || 'none',
+    activeProvider: updatedClaude ? 'anthropic' : updatedOpenAi ? 'openai' : 'none',
+    hasAnthropicKey: Boolean(updatedClaude),
+    hasOpenAiKey: Boolean(updatedOpenAi),
+    maskedKey: updatedClaude
+      ? maskApiKey(updatedClaude.apiKey)
+      : updatedOpenAi
+        ? maskApiKey(updatedOpenAi.apiKey)
+        : null,
+    model: updatedClaude?.invoiceModel || updatedOpenAi?.model || cleanModel,
+    source: updatedClaude?.source || updatedOpenAi?.source || 'none',
   });
 });
 

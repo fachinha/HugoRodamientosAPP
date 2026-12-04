@@ -37,11 +37,12 @@ export const SettingsPage: React.FC = () => {
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsSuccess, setSettingsSuccess] = useState(false);
 
-  // Inteligencia Artificial (OpenAI GPT)
+  // Inteligencia Artificial (Claude Anthropic / OpenAI GPT)
   const [aiHasKey, setAiHasKey] = useState(false);
+  const [aiProvider, setAiProvider] = useState<'anthropic' | 'openai' | 'none'>('none');
   const [aiMaskedKey, setAiMaskedKey] = useState<string | null>(null);
   const [aiSource, setAiSource] = useState<'env' | 'db' | 'none'>('none');
-  const [aiModel, setAiModel] = useState('gpt-4o-mini');
+  const [aiModel, setAiModel] = useState('claude-sonnet-5-5');
   const [newOpenAiKey, setNewOpenAiKey] = useState('');
   const [savingAi, setSavingAi] = useState(false);
   const [aiFeedback, setAiFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -100,9 +101,10 @@ export const SettingsPage: React.FC = () => {
       loadOfficialAccounts();
       apiFetch<any>('/settings/ai-config')
         .then((cfg) => {
-          setAiHasKey(Boolean(cfg.hasOpenAiKey));
+          setAiHasKey(Boolean(cfg.hasAnthropicKey || cfg.hasOpenAiKey));
+          setAiProvider(cfg.activeProvider || 'none');
           setAiMaskedKey(cfg.maskedKey || null);
-          setAiModel(cfg.model || 'gpt-4o-mini');
+          setAiModel(cfg.model || 'claude-sonnet-5-5');
           setAiSource(cfg.source || 'none');
         })
         .catch(() => {});
@@ -167,14 +169,15 @@ export const SettingsPage: React.FC = () => {
           model: aiModel,
         }),
       });
-      setAiHasKey(Boolean(res.hasOpenAiKey));
+      setAiHasKey(Boolean(res.hasAnthropicKey || res.hasOpenAiKey));
+      setAiProvider(res.activeProvider || 'anthropic');
       setAiMaskedKey(res.maskedKey || null);
-      setAiModel(res.model || 'gpt-4o-mini');
+      setAiModel(res.model || 'claude-sonnet-5-5');
       setAiSource(res.source || 'db');
       setNewOpenAiKey('');
       setAiFeedback({
         ok: true,
-        text: 'Conexión con OpenAI (GPT) validada y guardada. Ya está activa en Facturas PDF, Catálogos IA, Productos y Copiloto.',
+        text: 'Conexión con IA validada y guardada. Ya está activa en Lector de Facturas PDF, Copiloto, Catálogos IA y Productos.',
       });
     } catch (err: any) {
       setAiFeedback({
@@ -534,16 +537,16 @@ export const SettingsPage: React.FC = () => {
             </form>
           </div>
 
-          {/* Conexión directa de OpenAI (ChatGPT API) para toda la app */}
+          {/* Conexión directa de Claude (Anthropic) / OpenAI para toda la app */}
           {isAdmin && (
             <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    Inteligencia Artificial — Conexión OpenAI (GPT)
+                    Inteligencia Artificial — Claude (Anthropic) / OpenAI
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Conecta tu API Key de OpenAI para lectura de Facturas PDF, Buscador IA de Equivalencias, Descripciones de Productos y Copiloto.
+                    Motor activo para lectura de Facturas PDF, Copiloto de Mostrador, Buscador IA de Equivalencias y Descripciones.
                   </p>
                 </div>
                 <span
@@ -553,14 +556,16 @@ export const SettingsPage: React.FC = () => {
                       : 'bg-amber-50 text-amber-800 border border-amber-200'
                   }`}
                 >
-                  {aiHasKey ? `Activa (${aiMaskedKey})` : 'Sin clave GPT'}
+                  {aiHasKey
+                    ? `${aiProvider === 'anthropic' ? 'Claude Activo' : 'OpenAI Activo'} (${aiMaskedKey})`
+                    : 'Sin clave IA'}
                 </span>
               </div>
 
               <form onSubmit={handleSaveAiConfig} className="space-y-3 text-xs">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    API Key de OpenAI (`sk-proj-...`)
+                    API Key de Claude (`sk-ant-...`) u OpenAI (`sk-proj-...`)
                   </label>
                   <input
                     type="password"
@@ -568,8 +573,8 @@ export const SettingsPage: React.FC = () => {
                     onChange={(e) => setNewOpenAiKey(e.target.value)}
                     placeholder={
                       aiHasKey
-                        ? `Clave actual guardada: ${aiMaskedKey} (pegá otra si querés reemplazarla)`
-                        : 'Pegá acá tu clave secreta sk-proj-...'
+                        ? `Clave actual activa: ${aiMaskedKey} (pegá otra si querés reemplazarla)`
+                        : 'Pegá acá tu clave secreta sk-ant-...'
                     }
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono text-xs focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
                   />
@@ -577,18 +582,21 @@ export const SettingsPage: React.FC = () => {
 
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Modelo GPT a utilizar
+                    Modelo principal para Lector de Facturas PDF
                   </label>
                   <select
                     value={aiModel}
                     onChange={(e) => setAiModel(e.target.value)}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white font-semibold"
                   >
-                    <option value="gpt-4o-mini">
-                      gpt-4o-mini (Recomendado — muy rápido y económico: USD 5 rinden miles de usos)
+                    <option value="claude-sonnet-5-5">
+                      claude-sonnet-5-5 (Recomendado — máxima precisión en facturas PDF y descuentos)
                     </option>
-                    <option value="gpt-4o">
-                      gpt-4o (Máxima potencia para facturas escaneadas complejas)
+                    <option value="claude-haiku-5-5">
+                      claude-haiku-5-5 (Ultra rápido y económico — usado también en el Copiloto)
+                    </option>
+                    <option value="gpt-4o-mini">
+                      gpt-4o-mini (Alternativa OpenAI si usás clave sk-proj-...)
                     </option>
                   </select>
                 </div>
@@ -612,7 +620,7 @@ export const SettingsPage: React.FC = () => {
                     className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-96 transition-all"
                   >
                     {savingAi ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-                    <span>Validar y Guardar Clave OpenAI</span>
+                    <span>Validar y Guardar Configuración IA</span>
                   </button>
                 </div>
               </form>

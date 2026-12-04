@@ -3,6 +3,7 @@ import type { SupplierCatalogQuery } from '../../shared/schemas';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
 import { getOrComputePersistentCache, buildFtsMatchQuery } from '../lib/cache';
 import { resolveOpenAiConfig, callOpenAiJson } from '../lib/openai';
+import { resolveAnthropicConfig, callAnthropicStructured, ANTHROPIC_FAST_MODELS } from '../lib/anthropic';
 
 export interface SupplierCatalogItem {
   id: number;
@@ -315,8 +316,52 @@ Devolvé estrictamente JSON con:
 - equivalentCodes: hasta 8 códigos técnicos equivalentes reales en Argentina sin espacios (ej: para bomba agua Corsa 1.6 8V -> ["O106", "BA193", "VKPC85206", "CH0119", "O256", "BA504", "CH4994"]; para kit dist Corsa -> ["VKMA05012", "05012", "CT874", "530063010", "KD021"])
 - technicalSummary: breve resumen directo de 1 o 2 oraciones en español argentino explicando qué códigos/marcas equivalen a lo buscado.`;
 
-    const openAiCfg = await resolveOpenAiConfig(this.ctx);
-    let resolvedByOpenAi = false;
+    const claudeCfg = await resolveAnthropicConfig(this.ctx);
+    let resolvedByExternalAi = false;
+
+    if (claudeCfg) {
+      try {
+        const { data: parsedJson, modelUsed } = await callAnthropicStructured<any>({
+          apiKey: claudeCfg.apiKey,
+          candidateModels: ANTHROPIC_FAST_MODELS,
+          userPrompt: aiPrompt,
+          toolName: 'expandir_equivalencias_repuesto',
+          toolDescription: 'Devuelve códigos equivalentes multimarca y resumen vehicular para la consulta de mostrador.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              partType: { type: ['string', 'null'] },
+              vehicleSummary: { type: ['string', 'null'] },
+              equivalentCodes: { type: 'array', items: { type: 'string' } },
+              technicalSummary: { type: 'string' },
+            },
+            required: ['equivalentCodes', 'technicalSummary'],
+          },
+          maxTokens: 900,
+          timeoutMs: 9000,
+        });
+        aiModelUsed = modelUsed;
+        resolvedByExternalAi = true;
+        if (parsedJson.partType) partType = parsedJson.partType;
+        if (parsedJson.vehicleSummary) vehicleSummary = parsedJson.vehicleSummary;
+        if (Array.isArray(parsedJson.equivalentCodes)) {
+          for (const c of parsedJson.equivalentCodes) {
+            const cleanC = String(c || '').trim().toUpperCase();
+            if (cleanC.length >= 3 && !equivalentCodes.includes(cleanC)) {
+              equivalentCodes.push(cleanC);
+            }
+          }
+        }
+        if (parsedJson.technicalSummary) {
+          technicalSummary = String(parsedJson.technicalSummary).trim();
+        }
+      } catch {
+        // Fallback a OpenAI / Gemini / motor local
+      }
+    }
+
+    const openAiCfg = !resolvedByExternalAi ? await resolveOpenAiConfig(this.ctx) : null;
+    let resolvedByOpenAi = resolvedByExternalAi;
 
     if (openAiCfg) {
       try {

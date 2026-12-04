@@ -6,6 +6,7 @@ import { normalizeCode } from '../../shared/barcode';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
 import { getCatalogStaticAuditStats, buildFtsMatchQuery } from '../lib/cache';
 import { resolveOpenAiConfig, callOpenAiJson } from '../lib/openai';
+import { resolveAnthropicConfig, callAnthropicStructured, ANTHROPIC_FAST_MODELS } from '../lib/anthropic';
 
 export interface ProductListItem {
   id: number;
@@ -866,6 +867,40 @@ Reglas:
 1. Incluí: tipo de pieza exacto (ej: Bomba de Agua Automotor, Kit de Distribución, Rulemán rígido de bolas, Retén), vehículos/motores compatibles si se conocen con certeza, códigos equivalentes en otras marcas habituales en Argentina (SKF, DOLZ, VMG, CHIVILCOY, INA, GATES, DAYCO, SAV, DBH) y medidas si aplica.
 2. No uses frases publicitarias genéricas; escribí datos técnicos concretos para que el buscador encuentre el artículo por auto, motor, código o medida (máximo 350 caracteres).
 Devolvé JSON con: { "description": "string", "suggestedBrand": "string o null", "suggestedCategory": "string o null" }`;
+
+    const claudeCfg = await resolveAnthropicConfig(this.ctx);
+    if (claudeCfg) {
+      try {
+        const { data: parsedJson, modelUsed } = await callAnthropicStructured<any>({
+          apiKey: claudeCfg.apiKey,
+          candidateModels: ANTHROPIC_FAST_MODELS,
+          userPrompt: descPrompt,
+          toolName: 'generar_descripcion_tecnica',
+          toolDescription: 'Genera la descripción técnica buscable del repuesto.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              description: { type: 'string' },
+              suggestedBrand: { type: ['string', 'null'] },
+              suggestedCategory: { type: ['string', 'null'] },
+            },
+            required: ['description'],
+          },
+          maxTokens: 700,
+          timeoutMs: 9000,
+        });
+        if (parsedJson?.description) {
+          return {
+            description: String(parsedJson.description).trim().slice(0, 1900),
+            suggestedBrand: parsedJson.suggestedBrand || brand,
+            suggestedCategory: parsedJson.suggestedCategory || null,
+            aiModelUsed: modelUsed,
+          };
+        }
+      } catch {
+        // Fallback a OpenAI / Gemini / motor local
+      }
+    }
 
     const openAiCfg = await resolveOpenAiConfig(this.ctx);
     if (openAiCfg) {

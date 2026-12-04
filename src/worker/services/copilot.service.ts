@@ -4,6 +4,7 @@ import { formatARS } from '../../shared/money';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
 import { AnalyticsService } from './analytics.service';
 import { resolveOpenAiConfig } from '../lib/openai';
+import { resolveAnthropicConfig, ANTHROPIC_FAST_MODELS } from '../lib/anthropic';
 import type {
   CopilotChatRequest,
   CopilotChatResponse,
@@ -96,6 +97,22 @@ export class CopilotService {
     const currentRoute = request.currentRoute || '/';
     const lastUserMessage = request.messages[request.messages.length - 1]?.content || '';
 
+    // 1. Prioridad máxima: Claude (Anthropic) con Function Calling (tool_use) sobre Turso
+    const claudeCfg = await resolveAnthropicConfig(this.ctx);
+    if (claudeCfg) {
+      try {
+        return await this.callAnthropicWithTools(
+          claudeCfg.apiKey,
+          request,
+          userRole,
+          userName,
+          currentRoute,
+        );
+      } catch {
+        // Si hubiera un fallo transitorio de red, seguir con el siguiente motor o contingencia local
+      }
+    }
+
     const openAiCfg = await resolveOpenAiConfig(this.ctx);
     if (openAiCfg) {
       try {
@@ -123,6 +140,238 @@ export class CopilotService {
       // Fallback amigable si falla la conexión externa
       return this.fallbackLocalResponse(lastUserMessage, currentRoute, userRole);
     }
+  }
+
+  /**
+   * Invoca a Anthropic Claude (Haiku 5.5 / Sonnet 5.5) con herramientas (`tool_use`) conectadas en vivo a Turso.
+   */
+  private async callAnthropicWithTools(
+    apiKey: string,
+    request: CopilotChatRequest,
+    userRole: string,
+    userName: string,
+    currentRoute: string,
+  ): Promise<CopilotChatResponse> {
+    const lastUserMessage = request.messages[request.messages.length - 1]?.content || '';
+    const systemPrompt = `Sos el Copiloto Asistente de Mostrador de 'Rodamientos Hugo' (Fagnano 1065, San Carlos de Bariloche, Tel (294) 462-9707).
+Estás atendiendo a '${userName}' (Rol: ${userRole === 'admin' ? 'Administrador' : 'Vendedor'}).
+Pantalla actual del usuario: '${currentRoute}'.
+
+Tus reglas operativas:
+1. Ayudá a resolver consultas de repuestos, medidas, equivalencias de marcas (SKF, DOLZ, VMG, CHIVILCOY en Alfa Rodamientos, FAG, INA, Timken, DBH, SAV, Corteco, Taranto, Continental, Gates, Dayco, Bosch, Sachs, LuK), precios y stock real usando las herramientas conectadas a la base de datos.
+2. Cuando consulten por vehículo, bomba de agua o kit de distribución, enviá en 'alternativeCodes' los códigos universales equivalentes en las distintas marcas argentinas para encontrar todas las opciones disponibles.
+3. Si piden una acción operativa (agregar al carrito, ir a una pantalla, buscar un cliente o patente, consultar una guía de uso), ejecutá la herramienta correspondiente.
+4. Si el usuario es Vendedor (no Administrador) y pregunta por costos confidenciales de compra o rentabilidad global del local, indicale amablemente que esa información es exclusiva de Administración (salvo lo que él consulte en su módulo de Cotizador).
+5. Respondé conciso, ágil y natural en español argentino ('vos', 'tenés', 'podés').`;
+
+    const claudeTools = [
+      {
+        name: 'search_catalog',
+        description: 'Busca repuestos, rulemanes, kits de distribución, bombas de agua, retenes o crucetas en el catálogo por nombre, SKU, código técnico, medida o marca.',
+        input_schema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Término principal o código buscado, ej: "6204", "VKMA05012", "cruceta etm"' },
+            brand: { type: 'string', description: 'Marca opcional, ej: "SKF", "DOLZ", "DBH"' },
+            alternativeCodes: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Códigos técnicos equivalentes sin espacios cuando consulta por vehículo, ej: ["VKMA05012", "CT874", "530063010"]',
+            },
+          },
+          required: ['query'],
+        },
+      },
+      {
+        name: 'lookup_customer',
+        description: 'Busca un cliente o empresa en Clientes/CRM por nombre, CUIT o patente del vehículo.',
+        input_schema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Nombre, CUIT o patente' },
+          },
+          required: ['query'],
+        },
+      },
+      {
+        name: 'action_add_to_cart',
+        description: 'Prepara la acción de agregar unidades de un repuesto al carrito del Punto de Venta (POS).',
+        input_schema: {
+          type: 'object',
+          properties: {
+            sku: { type: 'string', description: 'SKU o código del repuesto' },
+            quantity: { type: 'integer', description: 'Cantidad de unidades' },
+          },
+          required: ['sku', 'quantity'],
+        },
+      },
+      {
+        name: 'action_navigate',
+        description: 'Cambia de pantalla dentro del sistema (/pos, /quotes, /current-accounts, /replenishment, /catalogs, /inventory, /products, /alerts, /settings).',
+        input_schema: {
+          type: 'object',
+          properties: {
+            targetRoute: { type: 'string' },
+            reason: { type: 'string' },
+          },
+          required: ['targetRoute'],
+        },
+      },
+      {
+        name: 'get_knowledge_guide',
+        description: 'Obtiene pasos claros sobre procesos de la app: carga_facturas, presupuestos, ventas_pos, alertas_stock, crm_clientes, rentabilidad.',
+        input_schema: {
+          type: 'object',
+          properties: {
+            topic: { type: 'string' },
+          },
+          required: ['topic'],
+        },
+      },
+      {
+        name: 'get_store_metrics',
+        description: 'Consulta métricas de facturación y margen del negocio (solo Administradores).',
+        input_schema: {
+          type: 'object',
+          properties: {
+            period: { type: 'string', description: 'this_month o last_month' },
+          },
+        },
+      },
+    ];
+
+    // Anthropic exige que los mensajes alternen user / assistant empezando por 'user'
+    const rawHistory = request.messages.filter(
+      (m) => !m.content.includes('Copiloto de Mostrador') && m.content.trim().length > 0,
+    );
+    const normalizedMsgs: { role: 'user' | 'assistant'; content: string }[] = [];
+    for (const m of rawHistory) {
+      const r: 'user' | 'assistant' = m.role === 'model' ? 'assistant' : 'user';
+      if (normalizedMsgs.length === 0 && r === 'assistant') continue;
+      if (normalizedMsgs.length > 0 && normalizedMsgs[normalizedMsgs.length - 1].role === r) {
+        normalizedMsgs[normalizedMsgs.length - 1].content += `\n${m.content}`;
+      } else {
+        normalizedMsgs.push({ role: r, content: m.content });
+      }
+    }
+    if (normalizedMsgs.length === 0) {
+      normalizedMsgs.push({ role: 'user', content: lastUserMessage });
+    }
+
+    for (const model of ANTHROPIC_FAST_MODELS) {
+      let firstRes: Response;
+      try {
+        firstRes = await fetch('https://api.anthropic.com/v1/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': apiKey,
+            'anthropic-version': '2023-06-01',
+          },
+          body: JSON.stringify({
+            model,
+            max_tokens: 1500,
+            thinking: { type: 'between_tools' },
+            system: systemPrompt,
+            messages: normalizedMsgs,
+            tools: claudeTools,
+          }),
+          signal: AbortSignal.timeout(14000),
+        });
+      } catch {
+        continue;
+      }
+
+      if (!firstRes.ok) {
+        if (firstRes.status === 404 || firstRes.status === 429 || firstRes.status === 503 || firstRes.status === 529) {
+          continue;
+        }
+        throw new Error(`Anthropic Copilot HTTP ${firstRes.status}`);
+      }
+
+      const firstData: any = await firstRes.json();
+      const blocks: any[] = firstData?.content || [];
+      const toolUseBlocks = blocks.filter((b: any) => b?.type === 'tool_use');
+
+      if (toolUseBlocks.length > 0) {
+        const clientActions: CopilotClientAction[] = [];
+        const toolResultsBlocks: any[] = [];
+        let primaryToolName = toolUseBlocks[0].name;
+        let primaryToolArgs = toolUseBlocks[0].input || {};
+        let primaryToolResult: any = null;
+
+        for (const tb of toolUseBlocks) {
+          const tRes = await this.executeServerTool(tb.name, tb.input || {}, clientActions);
+          if (primaryToolResult === null) primaryToolResult = tRes;
+          toolResultsBlocks.push({
+            type: 'tool_result',
+            tool_use_id: tb.id,
+            content: JSON.stringify(tRes),
+          });
+        }
+
+        try {
+          const secondRes = await fetch('https://api.anthropic.com/v1/messages', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-api-key': apiKey,
+              'anthropic-version': '2023-06-01',
+            },
+            body: JSON.stringify({
+              model,
+              max_tokens: 1500,
+              thinking: { type: 'between_tools' },
+              system: systemPrompt,
+              messages: [
+                ...normalizedMsgs,
+                { role: 'assistant', content: blocks },
+                { role: 'user', content: toolResultsBlocks },
+              ],
+              tools: claudeTools,
+            }),
+            signal: AbortSignal.timeout(14000),
+          });
+
+          if (secondRes.ok) {
+            const secondData: any = await secondRes.json();
+            const finalTextBlock = (secondData?.content || []).find(
+              (b: any) => b?.type === 'text' && typeof b.text === 'string' && b.text.trim().length > 0,
+            );
+            if (finalTextBlock?.text) {
+              return {
+                reply: finalTextBlock.text,
+                actions: clientActions,
+                suggestedChips: this.generateChipsFromTool(primaryToolName, clientActions),
+              };
+            }
+          }
+        } catch {
+          // Si falla el segundo llamado, devolvemos formateado el resultado real obtenido de Turso
+        }
+
+        return this.formatDirectToolReply(
+          primaryToolName,
+          primaryToolArgs,
+          primaryToolResult,
+          clientActions,
+          currentRoute,
+        );
+      }
+
+      const directTextBlock = blocks.find(
+        (b: any) => b?.type === 'text' && typeof b.text === 'string' && b.text.trim().length > 0,
+      );
+      if (directTextBlock?.text) {
+        return {
+          reply: directTextBlock.text,
+          actions: [],
+          suggestedChips: ['Buscar rulemán 6204 SKF', 'Ir a Presupuestos', '¿Cómo cargo una factura PDF?'],
+        };
+      }
+    }
+
+    throw new Error('No se pudo obtener respuesta de Claude');
   }
 
   /**

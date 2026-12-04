@@ -2,6 +2,7 @@ import { Errors } from '../lib/errors';
 import type { InvoiceParsedHeader } from '../../shared/schemas';
 import { extractText } from 'unpdf';
 import { callOpenAiJson } from '../lib/openai';
+import { callAnthropicStructured, ANTHROPIC_INVOICE_MODELS } from '../lib/anthropic';
 
 const CANDIDATE_MODELS = [
   'gemini-2.5-flash',
@@ -15,27 +16,33 @@ export class GeminiService {
   private customModel?: string;
   private openaiApiKey?: string;
   private openaiModel?: string;
+  private anthropicApiKey?: string;
+  private anthropicModel?: string;
 
   constructor(
     private apiKey?: string,
     model?: string,
     openaiConfig?: { apiKey: string; model?: string } | null,
+    anthropicConfig?: { apiKey: string; invoiceModel?: string } | null,
   ) {
     this.customModel = model?.trim() || undefined;
     this.openaiApiKey = openaiConfig?.apiKey?.trim() || undefined;
     this.openaiModel = openaiConfig?.model?.trim() || undefined;
+    this.anthropicApiKey = anthropicConfig?.apiKey?.trim() || undefined;
+    this.anthropicModel = anthropicConfig?.invoiceModel?.trim() || undefined;
   }
 
   /**
-   * Envía un archivo PDF a OpenAI (prioritario si hay clave configurada) o Gemini y extrae la factura estructurada en JSON.
+   * Procesa un archivo PDF de factura comercial priorizando Claude (Anthropic), luego OpenAI o Gemini.
    */
   async extractInvoiceFromPdf(pdfBytes: Uint8Array | ArrayBuffer): Promise<InvoiceParsedHeader> {
+    const hasAnthropic = Boolean(this.anthropicApiKey && this.anthropicApiKey.startsWith('sk-ant-'));
     const hasOpenAi = Boolean(this.openaiApiKey && this.openaiApiKey.startsWith('sk-'));
     const hasGemini = Boolean(this.apiKey && this.apiKey.trim() !== '' && this.apiKey !== 'tu-gemini-api-key-aqui');
 
-    if (!hasOpenAi && !hasGemini) {
+    if (!hasAnthropic && !hasOpenAi && !hasGemini) {
       throw Errors.badRequest(
-        'No hay ninguna API Key de IA configurada. Cargá tu clave de OpenAI (GPT) desde Configuración -> Parámetros del negocio.',
+        'No hay ninguna API Key de IA configurada. Cargá tu clave de Claude (Anthropic) u OpenAI desde Configuración -> Parámetros del negocio.',
       );
     }
 
@@ -64,6 +71,83 @@ Reglas críticas de cálculo financiero y moneda:
 4. Número de factura: Incluir punto de venta y número con guion (ej: "0004-00149959" o "0008-00271167").
 5. Clasificá "lineType" como "product" para rulemanes, retenes, correas, crucetas y piezas mecánicas; o "charge" para conceptos no inventariables (flete, transporte, recargos o seguros).
 6. Identificación de código y marca: El 'supplierCode' es el código o número de catálogo de parte/pieza (ej: '6711', 'CR1163', '6204-2RSH/C3', 'TR1100', '8399POL /7942.5', '6PK1820', 'VKM 31041'). La 'brand' es el fabricante o marca (ej: 'DBH', 'SKF', 'ETM', 'MICHELIN'). Si en el texto el código aparece pegado a un importe precedente (ej: '16.531,486711 DBH' -> el importe es 16.531,48 y el código de pieza es '6711'), separalo correctamente sin incluir el número monetario en el código.`;
+
+    // 1. Prioridad máxima: Claude (Anthropic) con esquema estructurado garantizado + soporte nativo de PDF escaneado
+    if (hasAnthropic && this.anthropicApiKey) {
+      const candidateModels = this.anthropicModel
+        ? [this.anthropicModel, ...ANTHROPIC_INVOICE_MODELS.filter((m) => m !== this.anthropicModel)]
+        : ANTHROPIC_INVOICE_MODELS;
+
+      try {
+        const res = await callAnthropicStructured<InvoiceParsedHeader>({
+          apiKey: this.anthropicApiKey,
+          candidateModels,
+          userPrompt:
+            extractedText.length > 80
+              ? `${promptInstructions}\n\nCONTENIDO TEXTUAL DE LA FACTURA:\n${extractedText}`
+              : `${promptInstructions}\n\nAnalizá visualmente el documento PDF adjunto y extraé todos los datos del comprobante y sus renglones.`,
+          pdfBase64: extractedText.length > 80 ? undefined : Buffer.from(bytesCopy).toString('base64'),
+          toolName: 'registrar_factura_proveedor',
+          toolDescription: 'Devuelve el encabezado e ítems estructurados de la factura comercial del proveedor.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              supplierName: { type: 'string' },
+              supplierCuit: { type: 'string' },
+              invoiceType: { type: 'string' },
+              invoiceNumber: { type: 'string' },
+              invoiceDate: { type: 'string' },
+              subtotalNetCents: { type: 'integer' },
+              taxCents: { type: 'integer' },
+              totalCents: { type: 'integer' },
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    supplierCode: { type: 'string' },
+                    description: { type: 'string' },
+                    brand: { type: ['string', 'null'] },
+                    quantity: { type: 'integer' },
+                    listPriceCents: { type: 'integer' },
+                    discountPercent: { type: 'number' },
+                    netUnitCostCents: { type: 'integer' },
+                    totalNetCents: { type: 'integer' },
+                    lineType: { type: 'string', enum: ['product', 'charge'] },
+                  },
+                  required: ['supplierCode', 'description', 'quantity', 'netUnitCostCents', 'lineType'],
+                },
+              },
+            },
+            required: ['supplierName', 'invoiceNumber', 'invoiceDate', 'items'],
+          },
+          maxTokens: 8192,
+          timeoutMs: 45000,
+        });
+
+        const parsed = res.data;
+        parsed.invoiceType = parsed.invoiceType || 'A';
+        parsed.subtotalNetCents = Math.round(parsed.subtotalNetCents || 0);
+        parsed.taxCents = Math.round(parsed.taxCents || 0);
+        parsed.totalCents = Math.round(parsed.totalCents || 0);
+        parsed.items = (parsed.items || []).map((it) => ({
+          ...it,
+          quantity: Math.max(1, Math.round(it.quantity || 1)),
+          listPriceCents: Math.round(it.listPriceCents || it.netUnitCostCents || 0),
+          discountPercent: Number(it.discountPercent || 0),
+          netUnitCostCents: Math.round(it.netUnitCostCents || 0),
+          totalNetCents: Math.round(
+            it.totalNetCents || Math.round(it.netUnitCostCents || 0) * Math.max(1, Math.round(it.quantity || 1)),
+          ),
+          lineType: it.lineType === 'charge' ? 'charge' : 'product',
+        }));
+        return parsed;
+      } catch (claudeErr: any) {
+        if (!hasOpenAi && !hasGemini) {
+          throw Errors.badRequest(claudeErr.message || 'Error al procesar la factura con Claude.');
+        }
+      }
+    }
 
     // Si hay API Key de OpenAI configurada, procesamos directamente con GPT (gpt-4o-mini / gpt-4o)
     if (hasOpenAi && this.openaiApiKey) {
