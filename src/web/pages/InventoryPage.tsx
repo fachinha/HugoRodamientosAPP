@@ -23,7 +23,9 @@ import { InvoiceUploaderModal } from '../components/InvoiceUploaderModal';
 import { InvoiceReviewModal } from '../components/InvoiceReviewModal';
 import { useAuth } from '../context/AuthContext';
 import { formatDateTime } from '../../shared/time';
-import { formatARS } from '../../shared/money';
+import { formatARS, parseMoneyToCents } from '../../shared/money';
+import { parseCompositeSupplierProductCode } from '../../shared/partCodeUtils';
+import type { SupplierDetail } from '../../shared/replenishment';
 import type { MovementListItem } from '../../worker/services/stock.service';
 import type { InvoiceParsedHeader, InvoiceMatchedItem } from '../../shared/schemas';
 
@@ -53,6 +55,13 @@ export const InventoryPage: React.FC = () => {
   const [selectedProduct, setSelectedProduct] = useState<any | null>(null);
   const [productSearch, setProductSearch] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [searchingProducts, setSearchingProducts] = useState(false);
+
+  // Proveedores para diferenciar ingresos de mercadería (con o sin código de barras)
+  const [suppliers, setSuppliers] = useState<SupplierDetail[]>([]);
+  const [entrySupplierId, setEntrySupplierId] = useState<number | ''>('');
+  const [entrySupplierCode, setEntrySupplierCode] = useState<string>('');
+  const [entryUnitCostStr, setEntryUnitCostStr] = useState<string>('');
 
   // Campos de formulario
   const [quantity, setQuantity] = useState<number>(1);
@@ -98,13 +107,63 @@ export const InventoryPage: React.FC = () => {
     if (isAdmin) {
       loadInvoices();
     }
+    apiFetch<SupplierDetail[]>('/suppliers')
+      .then((res) => {
+        const list = Array.isArray(res) ? res : [];
+        setSuppliers(list.filter((s) => !(s.brandsSupplied || '').toUpperCase().includes('TRANSPORTE')));
+      })
+      .catch(() => {});
   }, [isAdmin]);
+
+  const selectProductAndInferSupplier = (prod: any, rawTypedCode?: string) => {
+    setSelectedProduct(prod);
+    setSearchResults([]);
+    const composite = rawTypedCode ? parseCompositeSupplierProductCode(rawTypedCode) : null;
+    if (composite?.supplierLegacyCode) {
+      const supMatch = suppliers.find((s) => s.legacyCode === composite.supplierLegacyCode);
+      if (supMatch) {
+        setEntrySupplierId(supMatch.id);
+        setEntrySupplierCode(composite.productCode);
+        return;
+      }
+    }
+    if (prod.supplierName) {
+      const supMatch = suppliers.find(
+        (s) => s.name.trim().toUpperCase() === String(prod.supplierName).trim().toUpperCase(),
+      );
+      if (supMatch) {
+        setEntrySupplierId(supMatch.id);
+      }
+    }
+    setEntrySupplierCode(prod.supplierCode || prod.sku || '');
+  };
+
+  // Búsqueda predictiva automática sin depender de código de barras (por SKU, Descripción 2, compuesto "16265 018" o nombre)
+  useEffect(() => {
+    const q = productSearch.trim();
+    if (q.length < 2 || selectedProduct) {
+      if (q.length < 2) setSearchResults([]);
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      setSearchingProducts(true);
+      try {
+        const res = await apiFetch<any>(`/products?q=${encodeURIComponent(q)}&pageSize=12`);
+        setSearchResults(res.items || []);
+      } catch {
+        setSearchResults([]);
+      } finally {
+        setSearchingProducts(false);
+      }
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [productSearch, selectedProduct]);
 
   const handleScanProduct = async (code: string) => {
     try {
       const res = await apiFetch<{ found: boolean; product: any }>(`/products/by-code/${encodeURIComponent(code)}`);
       if (res.found && res.product) {
-        setSelectedProduct(res.product);
+        selectProductAndInferSupplier(res.product, code);
         return true;
       }
       return false;
@@ -115,11 +174,19 @@ export const InventoryPage: React.FC = () => {
 
   const handleSearchProduct = async () => {
     if (!productSearch.trim()) return;
+    setSearchingProducts(true);
     try {
-      const res = await apiFetch<any>(`/products?q=${encodeURIComponent(productSearch)}&pageSize=5`);
-      setSearchResults(res.items || []);
+      const res = await apiFetch<any>(`/products?q=${encodeURIComponent(productSearch.trim())}&pageSize=12`);
+      const list = res.items || [];
+      if (list.length === 1) {
+        selectProductAndInferSupplier(list[0], productSearch.trim());
+      } else {
+        setSearchResults(list);
+      }
     } catch {
       setSearchResults([]);
+    } finally {
+      setSearchingProducts(false);
     }
   };
 
@@ -130,6 +197,8 @@ export const InventoryPage: React.FC = () => {
     setSubmitting(true);
     setFeedbackMsg(null);
     const idempotencyKey = `entry_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const parsedUnitCost = entryUnitCostStr.trim() ? parseMoneyToCents(entryUnitCostStr) : null;
+    const chosenSup = entrySupplierId ? suppliers.find((s) => s.id === Number(entrySupplierId)) : null;
 
     try {
       const res = await apiFetch<any>('/stock/entries', {
@@ -139,13 +208,17 @@ export const InventoryPage: React.FC = () => {
           productId: selectedProduct.id,
           quantity,
           kind: 'purchase',
+          supplierId: chosenSup ? chosenSup.id : null,
+          supplierName: chosenSup ? chosenSup.name : null,
+          supplierCode: entrySupplierCode.trim() || null,
+          unitCostCents: parsedUnitCost && parsedUnitCost > 0 ? parsedUnitCost : null,
           reason: reason.trim() || 'Entrada de mercadería por remito/factura',
         }),
       });
 
       setFeedbackMsg({
         type: 'success',
-        text: `Entrada registrada con éxito para "${selectedProduct.name}". Nuevo stock: ${res.currentStock}.`,
+        text: `Entrada registrada con éxito para "${selectedProduct.name}"${chosenSup ? ` (${chosenSup.legacyCode ? `[${chosenSup.legacyCode}] ` : ''}${chosenSup.name})` : ''}. Nuevo stock: ${res.currentStock}.`,
       });
       setEntryModalOpen(false);
       resetForm();
@@ -197,6 +270,9 @@ export const InventoryPage: React.FC = () => {
     setReason('');
     setProductSearch('');
     setSearchResults([]);
+    setEntrySupplierId('');
+    setEntrySupplierCode('');
+    setEntryUnitCostStr('');
   };
 
   const handleViewInvoiceDetail = async (id: number) => {
@@ -455,44 +531,65 @@ export const InventoryPage: React.FC = () => {
             </div>
 
             <form onSubmit={handleEntrySubmit} className="space-y-4">
-              {/* Selección del producto */}
+              {/* Selección del producto (con o sin código de barras) */}
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Escanear o buscar producto *</label>
-                <BarcodeScanner onScan={handleScanProduct} placeholder="Escanear código con la pistola..." />
-
-                <div className="mt-2 flex gap-2">
-                  <input
-                    type="text"
-                    value={productSearch}
-                    onChange={(e) => setProductSearch(e.target.value)}
-                    placeholder="O buscar por SKU / nombre..."
-                    className="flex-1 px-3 py-1.5 border border-slate-300 rounded text-xs"
-                  />
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Buscar por código original, SKU, código compuesto (ej. 16265 018) o lectora *
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <input
+                      type="text"
+                      value={productSearch}
+                      onChange={(e) => {
+                        setProductSearch(e.target.value);
+                        if (selectedProduct) setSelectedProduct(null);
+                      }}
+                      placeholder="Sin código de barras: escribí ej. VKBA7535, DBH9179, 16265 018 o medida..."
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
+                    />
+                    {searchingProducts && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-orange-500 absolute right-2.5 top-2.5" />
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={handleSearchProduct}
-                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold"
+                    className="px-3 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-semibold cursor-pointer active:scale-96"
                   >
                     Buscar
                   </button>
                 </div>
 
+                <div className="mt-2">
+                  <BarcodeScanner onScan={handleScanProduct} placeholder="Opcional: si tiene etiqueta/código de barras, escaneá acá..." />
+                </div>
+
                 {searchResults.length > 0 && !selectedProduct && (
-                  <div className="mt-2 max-h-36 overflow-y-auto border border-slate-200 rounded divide-y divide-slate-100 bg-white">
+                  <div className="mt-2 max-h-44 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100 bg-white shadow-sm">
                     {searchResults.map((p) => (
                       <div
                         key={p.id}
-                        onClick={() => {
-                          setSelectedProduct(p);
-                          setSearchResults([]);
-                        }}
-                        className="p-2 hover:bg-slate-50 cursor-pointer flex justify-between items-center text-xs"
+                        onClick={() => selectProductAndInferSupplier(p, productSearch)}
+                        className="p-2.5 hover:bg-orange-50/70 cursor-pointer flex justify-between items-center text-xs gap-2"
                       >
-                        <div>
-                          <p className="font-semibold text-slate-900">{p.name}</p>
-                          <p className="text-[10px] text-slate-400 font-mono">SKU: {p.sku}</p>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 truncate">{p.name}</p>
+                          <p className="text-[10px] text-slate-500 font-mono flex flex-wrap items-center gap-1.5 mt-0.5">
+                            <span>SKU: {p.sku}</span>
+                            {p.description2 && (
+                              <span className="px-1.5 py-0.2 bg-indigo-50 text-indigo-800 rounded font-bold">
+                                Orig: {p.description2}
+                              </span>
+                            )}
+                            {p.supplierName && (
+                              <span className="text-orange-700 font-semibold">
+                                · {p.supplierLegacyCode ? `[${p.supplierLegacyCode}] ` : ''}{p.supplierName}
+                              </span>
+                            )}
+                          </p>
                         </div>
-                        <span className="text-slate-600 font-bold">Stock: {p.stock}</span>
+                        <span className="text-slate-700 font-bold shrink-0">Stock: {p.stock}</span>
                       </div>
                     ))}
                   </div>
@@ -500,11 +597,73 @@ export const InventoryPage: React.FC = () => {
               </div>
 
               {selectedProduct && (
-                <div className="p-3 bg-orange-50 border border-orange-200 rounded-lg text-xs space-y-1">
-                  <p className="font-bold text-orange-950">{selectedProduct.name}</p>
-                  <p className="text-orange-800 font-mono">SKU: {selectedProduct.sku} · Stock actual: {selectedProduct.stock}</p>
+                <div className="p-3 bg-orange-50 border border-orange-200 rounded-lg text-xs space-y-1 flex items-start justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-orange-950">{selectedProduct.name}</p>
+                    <p className="text-orange-800 font-mono text-[11px]">
+                      SKU: {selectedProduct.sku}
+                      {selectedProduct.description2 ? ` · Cód. Orig: ${selectedProduct.description2}` : ''}
+                      {selectedProduct.brand ? ` · Marca: ${selectedProduct.brand}` : ''}
+                      {' · '}Stock actual: <strong>{selectedProduct.stock}</strong>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedProduct(null)}
+                    className="text-[11px] font-semibold text-orange-700 hover:underline shrink-0 cursor-pointer"
+                  >
+                    Cambiar
+                  </button>
                 </div>
               )}
+
+              {/* Diferenciación de Proveedor de Origen */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-800 mb-1">
+                    Proveedor de origen de esta mercadería (diferenciar proveedor)
+                  </label>
+                  <select
+                    value={entrySupplierId}
+                    onChange={(e) => setEntrySupplierId(e.target.value ? Number(e.target.value) : '')}
+                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-900"
+                  >
+                    <option value="">— Seleccionar proveedor (según código de proveedor.xlsx) —</option>
+                    {suppliers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.legacyCode ? `[${s.legacyCode}] ` : ''}{s.name} ({s.city})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Cód. asignado en proveedor
+                    </label>
+                    <input
+                      type="text"
+                      value={entrySupplierCode}
+                      onChange={(e) => setEntrySupplierCode(e.target.value)}
+                      placeholder="Ej: 16265"
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Costo neto unitario ($ opc.)
+                    </label>
+                    <input
+                      type="text"
+                      value={entryUnitCostStr}
+                      onChange={(e) => setEntryUnitCostStr(e.target.value)}
+                      placeholder="Actualizar costo..."
+                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">Cantidad a ingresar *</label>

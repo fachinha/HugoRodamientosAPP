@@ -2,6 +2,11 @@ import type { ServiceContext } from '../env';
 import { Errors } from '../lib/errors';
 import { auditStmt, nowIso, bool } from '../lib/db';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
+import {
+  isolateCanonicalPartCode,
+  parseCompositeSupplierProductCode,
+  scoreDescriptionCoincidence,
+} from '../../shared/partCodeUtils';
 import { getOrComputeCached, buildFtsMatchQuery } from '../lib/cache';
 import {
   type SupplierCreateInput,
@@ -104,28 +109,48 @@ export class ReplenishmentService {
       return (rows.results || []).map((r) => {
         const keyUpper = String(r.name || '').trim().toUpperCase();
         const hist = historyMap.get(r.id);
-        const effectiveLeadDays = hist && hist.cnt >= 1 ? hist.avgDays : (r.lead_time_days ?? 3);
-        const alertDays = r.lead_time_alert_days ?? 5;
+        const effectiveLeadDays = hist && hist.cnt >= 1 ? hist.avgDays : (r.lead_time_days ?? 2);
+        const alertDays = r.lead_time_alert_days ?? 4;
         const arrival = formatEstimatedBarilocheArrival(effectiveLeadDays, now);
+        const cityStr = r.city ?? 'Buenos Aires';
+        const cityU = cityStr.toUpperCase();
+        const defaultFixedFreight =
+          r.freight_fixed_cents !== null && r.freight_fixed_cents !== undefined && r.freight_fixed_cents > 0
+            ? Number(r.freight_fixed_cents)
+            : cityU.includes('BAHIA BLANCA') || cityU.includes('BAHÍA BLANCA')
+              ? 2400000
+              : cityU.includes('NEUQUEN') || cityU.includes('NEUQUÉN')
+                ? 1800000
+                : 0;
 
         return {
           id: r.id,
           name: r.name,
+          legacyCode: r.legacy_code ?? null,
           cuit: r.cuit ?? null,
           phone: r.phone ?? null,
           email: r.email ?? null,
           contactPerson: r.contact_person ?? null,
-          city: r.city ?? 'Buenos Aires',
+          address: r.address ?? null,
+          city: cityStr,
           leadTimeDays: effectiveLeadDays,
           leadTimeAlertDays: alertDays,
+          leadTimeLabel: r.lead_time_label ?? null,
           leadTimeSource: hist && hist.cnt >= 1 ? 'historial_real' : 'estimado_ruta',
           completedOrdersCount: hist?.cnt || 0,
-          estimatedArrivalLabel: arrival.fullLabel,
+          estimatedArrivalLabel: r.lead_time_label
+            ? `${r.lead_time_label} · ${arrival.shortDateLabel}`
+            : arrival.fullLabel,
           hasDelayAlert: effectiveLeadDays > alertDays,
           freightPct: r.freight_pct ?? 5.5,
+          freightFixedCents: defaultFixedFreight,
           paymentTerms: r.payment_terms ?? null,
           brandsSupplied: r.brands_supplied ?? null,
           notes: r.notes ?? null,
+          portalUrl: r.portal_url ?? null,
+          portalUser: r.portal_user ?? null,
+          hasPortalCredentials: Boolean(r.portal_url && r.portal_user && r.portal_pass),
+          lastPriceSyncAt: r.last_price_sync_at ?? null,
           productsCount: countMap.get(keyUpper) || 0,
           active: bool(r.active),
           createdAt: r.created_at,
@@ -148,34 +173,53 @@ export class ReplenishmentService {
     }
 
     const now = nowIso();
+    const cleanCity = input.city?.trim() || 'Buenos Aires';
+    const cityUpper = cleanCity.toUpperCase();
+    const resolvedFixedFreight =
+      input.freightFixedCents && input.freightFixedCents > 0
+        ? input.freightFixedCents
+        : cityUpper.includes('BAHIA BLANCA') || cityUpper.includes('BAHÍA BLANCA')
+          ? 2400000
+          : cityUpper.includes('NEUQUEN') || cityUpper.includes('NEUQUÉN')
+            ? 1800000
+            : 0;
+
     const res = await this.ctx.db
       .prepare(
         `INSERT INTO suppliers (
-          name, cuit, phone, email, contact_person, city,
-          lead_time_days, lead_time_alert_days, freight_pct,
-          payment_terms, brands_supplied, notes, active, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          name, legacy_code, cuit, phone, email, contact_person, address, city,
+          lead_time_days, lead_time_alert_days, lead_time_label, freight_pct, freight_fixed_cents,
+          payment_terms, brands_supplied, notes, portal_url, portal_user, portal_pass,
+          active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
       .bind(
         input.name.trim(),
+        input.legacyCode?.trim() || null,
         input.cuit?.trim() || null,
         input.phone?.trim() || null,
         input.email?.trim() || null,
         input.contactPerson?.trim() || null,
-        input.city?.trim() || 'Buenos Aires',
+        input.address?.trim() || null,
+        cleanCity,
         input.leadTimeDays,
         input.leadTimeAlertDays,
+        input.leadTimeLabel?.trim() || null,
         input.freightPct,
+        resolvedFixedFreight,
         input.paymentTerms?.trim() || 'Cuenta corriente 30 días',
         input.brandsSupplied?.trim() || null,
         input.notes?.trim() || null,
+        input.portalUrl?.trim() || null,
+        input.portalUser?.trim() || null,
+        input.portalPass?.trim() || null,
         now,
         now,
       )
       .run();
 
     const supplierId = res.meta.last_row_id;
-    await auditStmt(this.ctx, 'supplier.create', 'suppliers', supplierId, input).run();
+    await auditStmt(this.ctx, 'supplier.create', 'suppliers', supplierId, { ...input, portalPass: undefined }).run();
 
     const row = await this.ctx.db
       .prepare('SELECT * FROM suppliers WHERE id = ?')
@@ -185,18 +229,26 @@ export class ReplenishmentService {
     return {
       id: row.id,
       name: row.name,
+      legacyCode: row.legacy_code ?? null,
       cuit: row.cuit ?? null,
       phone: row.phone ?? null,
       email: row.email ?? null,
       contactPerson: row.contact_person ?? null,
+      address: row.address ?? null,
       city: row.city ?? 'Buenos Aires',
       leadTimeDays: row.lead_time_days,
       leadTimeAlertDays: row.lead_time_alert_days,
+      leadTimeLabel: row.lead_time_label ?? null,
       hasDelayAlert: row.lead_time_days > row.lead_time_alert_days,
       freightPct: row.freight_pct,
+      freightFixedCents: row.freight_fixed_cents ?? 0,
       paymentTerms: row.payment_terms ?? null,
       brandsSupplied: row.brands_supplied ?? null,
       notes: row.notes ?? null,
+      portalUrl: row.portal_url ?? null,
+      portalUser: row.portal_user ?? null,
+      hasPortalCredentials: Boolean(row.portal_url && row.portal_user && row.portal_pass),
+      lastPriceSyncAt: row.last_price_sync_at ?? null,
       productsCount: 0,
       active: bool(row.active),
       createdAt: row.created_at,
@@ -216,64 +268,94 @@ export class ReplenishmentService {
 
     const now = nowIso();
     const nextName = input.name?.trim() || existing.name;
+    const nextLegacy = input.legacyCode !== undefined ? input.legacyCode?.trim() || null : existing.legacy_code;
     const nextCuit = input.cuit !== undefined ? input.cuit?.trim() || null : existing.cuit;
     const nextPhone = input.phone !== undefined ? input.phone?.trim() || null : existing.phone;
     const nextEmail = input.email !== undefined ? input.email?.trim() || null : existing.email;
     const nextContact =
       input.contactPerson !== undefined ? input.contactPerson?.trim() || null : existing.contact_person;
+    const nextAddress = input.address !== undefined ? input.address?.trim() || null : existing.address;
     const nextCity = input.city !== undefined ? input.city?.trim() || 'Buenos Aires' : existing.city;
     const nextLead = input.leadTimeDays ?? existing.lead_time_days;
     const nextAlert = input.leadTimeAlertDays ?? existing.lead_time_alert_days;
+    const nextLeadLabel =
+      input.leadTimeLabel !== undefined ? input.leadTimeLabel?.trim() || null : existing.lead_time_label;
     const nextFreight = input.freightPct ?? existing.freight_pct;
+    const nextFreightFixed =
+      input.freightFixedCents !== undefined ? input.freightFixedCents : (existing.freight_fixed_cents ?? 0);
     const nextTerms =
       input.paymentTerms !== undefined ? input.paymentTerms?.trim() || null : existing.payment_terms;
     const nextBrands =
       input.brandsSupplied !== undefined ? input.brandsSupplied?.trim() || null : existing.brands_supplied;
     const nextNotes = input.notes !== undefined ? input.notes?.trim() || null : existing.notes;
+    const nextPortalUrl =
+      input.portalUrl !== undefined ? input.portalUrl?.trim() || null : existing.portal_url;
+    const nextPortalUser =
+      input.portalUser !== undefined ? input.portalUser?.trim() || null : existing.portal_user;
+    const nextPortalPass =
+      input.portalPass !== undefined && input.portalPass !== null && input.portalPass !== ''
+        ? input.portalPass.trim()
+        : existing.portal_pass;
 
     await this.ctx.db
       .prepare(
         `UPDATE suppliers SET
-           name = ?, cuit = ?, phone = ?, email = ?, contact_person = ?, city = ?,
-           lead_time_days = ?, lead_time_alert_days = ?, freight_pct = ?,
-           payment_terms = ?, brands_supplied = ?, notes = ?, updated_at = ?
+           name = ?, legacy_code = ?, cuit = ?, phone = ?, email = ?, contact_person = ?, address = ?, city = ?,
+           lead_time_days = ?, lead_time_alert_days = ?, lead_time_label = ?, freight_pct = ?, freight_fixed_cents = ?,
+           payment_terms = ?, brands_supplied = ?, notes = ?,
+           portal_url = ?, portal_user = ?, portal_pass = ?, updated_at = ?
          WHERE id = ?`,
       )
       .bind(
         nextName,
+        nextLegacy,
         nextCuit,
         nextPhone,
         nextEmail,
         nextContact,
+        nextAddress,
         nextCity,
         nextLead,
         nextAlert,
+        nextLeadLabel,
         nextFreight,
+        nextFreightFixed,
         nextTerms,
         nextBrands,
         nextNotes,
+        nextPortalUrl,
+        nextPortalUser,
+        nextPortalPass,
         now,
         id,
       )
       .run();
 
-    await auditStmt(this.ctx, 'supplier.update', 'suppliers', id, input).run();
+    await auditStmt(this.ctx, 'supplier.update', 'suppliers', id, { ...input, portalPass: undefined }).run();
 
     return {
       id,
       name: nextName,
+      legacyCode: nextLegacy,
       cuit: nextCuit,
       phone: nextPhone,
       email: nextEmail,
       contactPerson: nextContact,
+      address: nextAddress,
       city: nextCity,
       leadTimeDays: nextLead,
       leadTimeAlertDays: nextAlert,
+      leadTimeLabel: nextLeadLabel,
       hasDelayAlert: nextLead > nextAlert,
       freightPct: nextFreight,
+      freightFixedCents: nextFreightFixed,
       paymentTerms: nextTerms,
       brandsSupplied: nextBrands,
       notes: nextNotes,
+      portalUrl: nextPortalUrl,
+      portalUser: nextPortalUser,
+      hasPortalCredentials: Boolean(nextPortalUrl && nextPortalUser && nextPortalPass),
+      lastPriceSyncAt: existing.last_price_sync_at ?? null,
       active: bool(existing.active),
       createdAt: existing.created_at,
     };
@@ -367,18 +449,35 @@ export class ReplenishmentService {
       }
     }
 
-    // Para búsquedas puntuales (ej. <= 20 productos en buscador POS), cruzar también códigos equivalentes en otros proveedores
-    const crossCodeOptions = new Map<string, any[]>();
-    if (products.length <= 20) {
+    // Cruce multiproveedor en 2 etapas:
+    // Etapa 1: Coincidencia por Código Original Aislado (`description2`, ej. DBH9179, VKBA7535, VKMA05012) y códigos técnicos.
+    // Etapa 2: Puntuación de coincidencias de descripción y compatibilidad estricta de medidas (evita mezclar retenes/piezas de distinta medida).
+    if (products.length <= 65) {
       const allTechCodes = new Set<string>();
+      const allDesc2Codes = new Set<string>();
       const prodTechCodes = new Map<number, string[]>();
+      const prodDesc2Map = new Map<number, string>();
+
       for (const p of products) {
+        const d2 = isolateCanonicalPartCode({
+          sku: p.sku,
+          name: p.name,
+          brand: p.brand,
+          supplierCode: p.supplier_code ?? null,
+          description2: p.description2 ?? null,
+        });
+        if (d2 && d2.length >= 4 && !/^\d{1,4}$/.test(d2)) {
+          prodDesc2Map.set(p.id, d2);
+          allDesc2Codes.add(d2);
+        }
         const codes = extractTechnicalSearchCodes(p.sku, p.name, p.supplier_code ?? null);
+        if (d2 && !codes.includes(d2)) codes.unshift(d2);
         prodTechCodes.set(p.id, codes);
         for (const c of codes) allTechCodes.add(c);
       }
 
-      const codeArr = Array.from(allTechCodes).slice(0, 25);
+      const crossCodeOptions = new Map<string, any[]>();
+      const codeArr = Array.from(allTechCodes).slice(0, 40);
       if (codeArr.length > 0) {
         const placeholders = codeArr.map(() => '?').join(',');
         const crossRes = await this.ctx.db
@@ -388,7 +487,7 @@ export class ReplenishmentService {
              JOIN suppliers s ON s.id = pso.supplier_id
              WHERE s.active = 1 AND pso.supplier_code IN (${placeholders})
              ORDER BY pso.unit_cost_cents ASC
-             LIMIT 100`,
+             LIMIT 140`,
           )
           .bind(...codeArr)
           .all<any>();
@@ -401,18 +500,77 @@ export class ReplenishmentService {
         }
       }
 
+      // Buscar hermanos en `products` que compartan el mismo Código Original (`description2`) en distintos proveedores o marcas
+      const siblingProdsByDesc2 = new Map<string, any[]>();
+      const desc2Arr = Array.from(allDesc2Codes).slice(0, 35);
+      if (desc2Arr.length > 0) {
+        const dPlaceholders = desc2Arr.map(() => '?').join(',');
+        const sibRes = await this.ctx.db
+          .prepare(
+            `SELECT id, sku, description2, name, brand, dimensions, price_cents, cost_cents,
+                    supplier_name, supplier_code, supplier_legacy_code, freight_pct
+             FROM products
+             WHERE +active = 1 AND description2 IN (${dPlaceholders})
+             LIMIT 180`,
+          )
+          .bind(...desc2Arr)
+          .all<any>();
+
+        for (const sr of sibRes.results || []) {
+          const key = String(sr.description2 || '').trim().toUpperCase();
+          if (!key) continue;
+          const arr = siblingProdsByDesc2.get(key) || [];
+          arr.push(sr);
+          siblingProdsByDesc2.set(key, arr);
+        }
+      }
+
       for (const p of products) {
-        const codes = prodTechCodes.get(p.id) || [];
         const existingList = directOptionsByProd.get(p.id) || [];
-        const seenSupIds = new Set(existingList.map((x) => x.supplier_id));
-        for (const c of codes) {
-          for (const cr of crossCodeOptions.get(c) || []) {
-            if (!seenSupIds.has(cr.supplier_id)) {
-              seenSupIds.add(cr.supplier_id);
-              existingList.push(cr);
-            }
+        const d2 = prodDesc2Map.get(p.id);
+
+        // A) Cruzar hermanos por `description2` + Etapa 2 (coincidencia de descripción y medidas)
+        if (d2) {
+          const siblings = siblingProdsByDesc2.get(d2) || [];
+          const scoredSiblings = siblings
+            .filter((sib) => sib.id !== p.id && sib.supplier_name)
+            .map((sib) => ({
+              sib,
+              coincidence: scoreDescriptionCoincidence(p.name, p.dimensions, sib.name, sib.dimensions),
+            }))
+            .filter((x) => x.coincidence >= 0)
+            .sort((a, b) => b.coincidence - a.coincidence || (a.sib.cost_cents || 0) - (b.sib.cost_cents || 0));
+
+          for (const { sib } of scoredSiblings) {
+            const supObj = supplierByNameUpper.get(String(sib.supplier_name).trim().toUpperCase());
+            if (!supObj) continue;
+            const sibCost = sib.cost_cents > 0 ? sib.cost_cents : Math.round((sib.price_cents || 0) * 0.62);
+            if (sibCost <= 0) continue;
+            existingList.push({
+              id: -sib.id,
+              product_id: p.id,
+              supplier_id: supObj.id,
+              supplier_name: supObj.name,
+              supplier_phone: supObj.phone,
+              supplier_code: sib.supplier_code || sib.sku,
+              brand_offered: sib.brand || p.brand,
+              unit_cost_cents: sibCost,
+              freight_pct: sib.freight_pct || supObj.freightPct,
+              lead_time_days: supObj.leadTimeDays,
+              lead_time_alert_days: supObj.leadTimeAlertDays,
+              is_preferred: 0,
+            });
           }
         }
+
+        // B) Cruzar también opciones por código técnico exacto
+        const codes = prodTechCodes.get(p.id) || [];
+        for (const c of codes) {
+          for (const cr of crossCodeOptions.get(c) || []) {
+            existingList.push(cr);
+          }
+        }
+
         if (existingList.length > 0) {
           directOptionsByProd.set(p.id, existingList);
         }
@@ -428,74 +586,99 @@ export class ReplenishmentService {
     for (const p of products) {
       const rawOpts = directOptionsByProd.get(p.id) || [];
       const comparisons: SupplierOptionComparison[] = [];
-      const seenSupplierIds = new Set<number>();
+      const seenOptionKeys = new Set<string>();
+      const countPerSupplier = new Map<number, number>();
 
-      // Si el producto tiene un proveedor titular en `products.supplier_name`, asegurar que esté presente
+      // Si el producto tiene un proveedor titular en `products.supplier_name`, asegurar que esté presente con su marca/código titular
       const prodSupUpper = p.supplier_name ? String(p.supplier_name).trim().toUpperCase() : null;
       const titularSupplier = prodSupUpper ? supplierByNameUpper.get(prodSupUpper) || null : null;
-
       const nowDate = new Date();
+
+      if (titularSupplier) {
+        const unitCost = p.cost_cents || Math.round((p.price_cents || 0) * 0.62);
+        const fPct = p.freight_pct || titularSupplier.freightPct;
+        const arrival = formatEstimatedBarilocheArrival(titularSupplier.leadTimeDays, nowDate);
+        const titCode = p.supplier_code || p.sku;
+        const titBrand = p.brand || 'Estándar';
+        const titKey = `${titularSupplier.id}_${String(titCode).toUpperCase()}_${String(titBrand).toUpperCase()}`;
+        seenOptionKeys.add(titKey);
+        countPerSupplier.set(titularSupplier.id, 1);
+
+        comparisons.push({
+          optionId: -titularSupplier.id,
+          optionKey: titKey,
+          supplierId: titularSupplier.id,
+          supplierName: titularSupplier.name,
+          supplierLegacyCode: titularSupplier.legacyCode ?? p.supplier_legacy_code ?? null,
+          supplierCity: titularSupplier.city,
+          supplierPhone: titularSupplier.phone,
+          supplierCode: titCode,
+          brandOffered: titBrand,
+          unitCostCents: unitCost,
+          freightPct: fPct,
+          freightFixedCents: titularSupplier.freightFixedCents ?? 0,
+          landedUnitCostCents: Math.round(unitCost * (1 + fPct / 100)),
+          leadTimeDays: titularSupplier.leadTimeDays,
+          leadTimeAlertDays: titularSupplier.leadTimeAlertDays,
+          leadTimeLabel: titularSupplier.leadTimeLabel ?? null,
+          leadTimeSource: titularSupplier.leadTimeSource ?? 'estimado_ruta',
+          estimatedArrivalLabel: titularSupplier.estimatedArrivalLabel || arrival.fullLabel,
+          hasDelayAlert: titularSupplier.hasDelayAlert,
+          isCheapest: false,
+          isFastest: false,
+          isPreferred: true,
+        });
+      }
+
       for (const o of rawOpts) {
-        if (seenSupplierIds.has(o.supplier_id)) continue;
-        seenSupplierIds.add(o.supplier_id);
         const supInfo = supplierById.get(o.supplier_id);
+        const oCode = o.supplier_code || p.supplier_code || p.sku;
+        const oBrand = o.brand_offered || p.brand || 'Estándar';
+        const optKey = `${o.supplier_id}_${String(oCode).toUpperCase()}_${String(oBrand).toUpperCase()}`;
+        if (seenOptionKeys.has(optKey)) continue;
+
+        // Permitir hasta 3 variantes diferenciadas de marca/código por un mismo proveedor (ej. VKBA7535 en MKW, SKF y ASIA)
+        const supCnt = countPerSupplier.get(o.supplier_id) || 0;
+        if (supCnt >= 3) continue;
+        seenOptionKeys.add(optKey);
+        countPerSupplier.set(o.supplier_id, supCnt + 1);
+
         const unitCost = o.unit_cost_cents > 0 ? o.unit_cost_cents : p.cost_cents || Math.round((p.price_cents || 0) * 0.62);
         const fPct = o.freight_pct ?? supInfo?.freightPct ?? 5.5;
         const landed = Math.round(unitCost * (1 + fPct / 100));
         const leadDays =
           supInfo?.leadTimeSource === 'historial_real'
             ? supInfo.leadTimeDays
-            : (o.lead_time_days ?? supInfo?.leadTimeDays ?? 3);
-        const alertDays = o.lead_time_alert_days ?? supInfo?.leadTimeAlertDays ?? 5;
-        const isTitular = titularSupplier ? o.supplier_id === titularSupplier.id : o.is_preferred === 1;
+            : (o.lead_time_days ?? supInfo?.leadTimeDays ?? 2);
+        const alertDays = o.lead_time_alert_days ?? supInfo?.leadTimeAlertDays ?? 4;
+        const isTitular = titularSupplier ? o.supplier_id === titularSupplier.id && supCnt === 0 : o.is_preferred === 1;
         const arrival = formatEstimatedBarilocheArrival(leadDays, nowDate);
 
         comparisons.push({
           optionId: o.id,
+          optionKey: optKey,
           supplierId: o.supplier_id,
           supplierName: o.supplier_name,
+          supplierLegacyCode: supInfo?.legacyCode ?? null,
           supplierCity: supInfo?.city ?? 'Buenos Aires',
           supplierPhone: o.supplier_phone ?? supInfo?.phone ?? null,
-          supplierCode: o.supplier_code || p.supplier_code || p.sku,
-          brandOffered: o.brand_offered || p.brand,
+          supplierCode: oCode,
+          brandOffered: oBrand,
           unitCostCents: unitCost,
           freightPct: fPct,
+          freightFixedCents: supInfo?.freightFixedCents ?? 0,
           landedUnitCostCents: landed,
           leadTimeDays: leadDays,
           leadTimeAlertDays: alertDays,
+          leadTimeLabel: supInfo?.leadTimeLabel ?? null,
           leadTimeSource: supInfo?.leadTimeSource ?? 'estimado_ruta',
-          estimatedArrivalLabel: arrival.fullLabel,
+          estimatedArrivalLabel: supInfo?.leadTimeLabel
+            ? `${supInfo.leadTimeLabel} · ${arrival.shortDateLabel}`
+            : arrival.fullLabel,
           hasDelayAlert: leadDays > alertDays,
           isCheapest: false,
           isFastest: false,
           isPreferred: isTitular || o.is_preferred === 1,
-        });
-      }
-
-      if (titularSupplier && !seenSupplierIds.has(titularSupplier.id)) {
-        seenSupplierIds.add(titularSupplier.id);
-        const unitCost = p.cost_cents || Math.round((p.price_cents || 0) * 0.62);
-        const fPct = p.freight_pct || titularSupplier.freightPct;
-        const arrival = formatEstimatedBarilocheArrival(titularSupplier.leadTimeDays, nowDate);
-        comparisons.unshift({
-          optionId: -titularSupplier.id,
-          supplierId: titularSupplier.id,
-          supplierName: titularSupplier.name,
-          supplierCity: titularSupplier.city,
-          supplierPhone: titularSupplier.phone,
-          supplierCode: p.supplier_code || p.sku,
-          brandOffered: p.brand || 'Estándar',
-          unitCostCents: unitCost,
-          freightPct: fPct,
-          landedUnitCostCents: Math.round(unitCost * (1 + fPct / 100)),
-          leadTimeDays: titularSupplier.leadTimeDays,
-          leadTimeAlertDays: titularSupplier.leadTimeAlertDays,
-          leadTimeSource: titularSupplier.leadTimeSource ?? 'estimado_ruta',
-          estimatedArrivalLabel: arrival.fullLabel,
-          hasDelayAlert: titularSupplier.hasDelayAlert,
-          isCheapest: false,
-          isFastest: false,
-          isPreferred: true,
         });
       }
 
@@ -505,19 +688,23 @@ export class ReplenishmentService {
         const arrival = formatEstimatedBarilocheArrival(fallbackSupplier.leadTimeDays, nowDate);
         comparisons.push({
           optionId: -1,
+          optionKey: `${fallbackSupplier.id}_FALLBACK`,
           supplierId: fallbackSupplier.id,
           supplierName: fallbackSupplier.name,
+          supplierLegacyCode: fallbackSupplier.legacyCode ?? null,
           supplierCity: fallbackSupplier.city,
           supplierPhone: fallbackSupplier.phone,
           supplierCode: p.supplier_code || p.sku,
           brandOffered: p.brand || 'Estándar',
           unitCostCents: unitCost,
           freightPct: fPct,
+          freightFixedCents: fallbackSupplier.freightFixedCents ?? 0,
           landedUnitCostCents: Math.round(unitCost * (1 + fPct / 100)),
           leadTimeDays: fallbackSupplier.leadTimeDays,
           leadTimeAlertDays: fallbackSupplier.leadTimeAlertDays,
+          leadTimeLabel: fallbackSupplier.leadTimeLabel ?? null,
           leadTimeSource: fallbackSupplier.leadTimeSource ?? 'estimado_ruta',
-          estimatedArrivalLabel: arrival.fullLabel,
+          estimatedArrivalLabel: fallbackSupplier.estimatedArrivalLabel || arrival.fullLabel,
           hasDelayAlert: fallbackSupplier.hasDelayAlert,
           isCheapest: true,
           isFastest: true,
@@ -599,32 +786,49 @@ export class ReplenishmentService {
       orderedByProd.set(r.product_id, entry);
     }
 
-    // 1. Intento de coincidencia exacta por código de barras o SKU usando índices directos (~2 lecturas en total)
+    const composite = parseCompositeSupplierProductCode(q);
+    const effectiveQ = composite.supplierLegacyCode ? composite.productCode : q;
+    const compactQ = effectiveQ.replace(/[\s-]+/g, '');
+
+    // 1. Intento de coincidencia exacta por código compuesto ("16265 018"), código de barras, SKU o Descripción 2
     let exactRows = await this.ctx.db
       .prepare(
-        `SELECT p.id, p.sku, p.name, p.brand, p.location, p.dimensions, p.price_cents, p.cost_cents,
-                p.stock, p.min_stock, p.target_stock, p.supplier_name, p.supplier_code, p.freight_pct,
+        `SELECT p.id, p.sku, p.description2, p.name, p.brand, p.location, p.dimensions, p.price_cents, p.cost_cents,
+                p.stock, p.min_stock, p.target_stock, p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct,
                 (SELECT pb.code FROM product_barcodes pb WHERE pb.product_id = p.id AND pb.active = 1 ORDER BY pb.is_primary DESC, pb.id ASC LIMIT 1) AS primary_barcode
          FROM products p
          WHERE +p.active = 1
            AND p.id IN (
              SELECT id FROM products WHERE sku = ? COLLATE NOCASE
              UNION
+             SELECT id FROM products WHERE description2 = ? COLLATE NOCASE
+             UNION
              SELECT product_id FROM product_barcodes WHERE active = 1 AND code = ? COLLATE NOCASE
            )
-         LIMIT 5`,
+         ORDER BY
+           CASE WHEN ? IS NOT NULL AND p.supplier_legacy_code = ? THEN 0 ELSE 1 END,
+           CASE WHEN p.sku = ? COLLATE NOCASE THEN 0 ELSE 1 END,
+           p.stock DESC,
+           p.id ASC
+         LIMIT 12`,
       )
-      .bind(q, q)
+      .bind(effectiveQ, compactQ, effectiveQ, composite.supplierLegacyCode, composite.supplierLegacyCode, effectiveQ)
       .all<any>();
 
-    let isExact = (exactRows.results || []).length === 1;
-    let foundRows: any[] = exactRows.results || [];
+    let isExact =
+      (exactRows.results || []).length === 1 ||
+      Boolean(composite.supplierLegacyCode && (exactRows.results || []).length > 0 && exactRows.results![0].supplier_legacy_code === composite.supplierLegacyCode);
+    let foundRows: any[] = isExact && composite.supplierLegacyCode ? [exactRows.results![0]] : (exactRows.results || []);
 
     // 2. Si no hubo match único por código de barras/SKU, usar índice FTS5 + lookup por rowid (+p.active = 1)
     if (!isExact) {
-      const parsed = parseSmartSearchQuery(q, 7);
+      const parsed = parseSmartSearchQuery(effectiveQ, 7);
       const conds: string[] = ['+p.active = 1'];
       const bindParams: any[] = [];
+      if (composite.supplierLegacyCode) {
+        conds.push('(p.supplier_legacy_code = ? OR p.supplier_legacy_code IS NULL)');
+        bindParams.push(composite.supplierLegacyCode);
+      }
       let ftsAvailable = false;
       let matchedIds: number[] = [];
 
@@ -633,12 +837,12 @@ export class ReplenishmentService {
         try {
           const [ftsRows, bRows] = await Promise.all([
             this.ctx.db
-              .prepare(`SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ? LIMIT 250`)
+              .prepare(`SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ? LIMIT 450`)
               .bind(ftsMatch)
               .all<{ id: number }>(),
             this.ctx.db
-              .prepare(`SELECT product_id AS id FROM product_barcodes WHERE active = 1 AND code LIKE ? LIMIT 30`)
-              .bind(`%${q}%`)
+              .prepare(`SELECT product_id AS id FROM product_barcodes WHERE active = 1 AND code LIKE ? LIMIT 40`)
+              .bind(`%${effectiveQ}%`)
               .all<{ id: number }>(),
           ]);
           ftsAvailable = true;
@@ -647,14 +851,16 @@ export class ReplenishmentService {
           );
 
           if (matchedIds.length === 0 && parsed.groups.length === 1 && parsed.groups[0].isCodeLike) {
-            const pref = `${q}%`;
+            const pref = `${effectiveQ}%`;
             const prefRows = await this.ctx.db
               .prepare(
-                `SELECT id FROM products WHERE sku LIKE ? COLLATE NOCASE LIMIT 30
+                `SELECT id FROM products WHERE sku LIKE ? COLLATE NOCASE LIMIT 60
                  UNION
-                 SELECT id FROM products WHERE supplier_code LIKE ? COLLATE NOCASE LIMIT 30`,
+                 SELECT id FROM products WHERE description2 LIKE ? COLLATE NOCASE LIMIT 60
+                 UNION
+                 SELECT id FROM products WHERE supplier_code LIKE ? COLLATE NOCASE LIMIT 60`,
               )
-              .bind(pref, pref)
+              .bind(pref, `${compactQ}%`, pref)
               .all<{ id: number }>();
             matchedIds = (prefRows.results || []).map((r) => r.id);
           }
@@ -675,6 +881,7 @@ export class ReplenishmentService {
             const like = `%${variant}%`;
             subOr.push(
               'p.sku LIKE ?',
+              'p.description2 LIKE ?',
               'p.supplier_code LIKE ?',
               'p.name LIKE ?',
               'p.brand LIKE ?',
@@ -682,7 +889,7 @@ export class ReplenishmentService {
               'p.dimensions LIKE ?',
               'EXISTS (SELECT 1 FROM product_barcodes pb WHERE pb.product_id = p.id AND pb.active = 1 AND pb.code LIKE ?)',
             );
-            bindParams.push(like, like, like, like, like, like, like);
+            bindParams.push(like, like, like, like, like, like, like, like);
             if (grp.isCodeLike) {
               const cv = variant.replace(/[^a-z0-9]/gi, '');
               if (cv.length >= 3) {
@@ -699,24 +906,25 @@ export class ReplenishmentService {
 
       const searchRes = await this.ctx.db
         .prepare(
-          `SELECT p.id, p.sku, p.name, p.brand, p.location, p.dimensions, p.price_cents, p.cost_cents,
-                  p.stock, p.min_stock, p.target_stock, p.supplier_name, p.supplier_code, p.freight_pct,
+          `SELECT p.id, p.sku, p.description2, p.name, p.brand, p.location, p.dimensions, p.price_cents, p.cost_cents,
+                  p.stock, p.min_stock, p.target_stock, p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct,
                   (SELECT pb.code FROM product_barcodes pb WHERE pb.product_id = p.id AND pb.active = 1 ORDER BY pb.is_primary DESC, pb.id ASC LIMIT 1) AS primary_barcode
            FROM products p
            WHERE ${conds.join(' AND ')}
            ORDER BY
              CASE
                WHEN p.sku = ? COLLATE NOCASE THEN 0
-               WHEN p.supplier_code = ? COLLATE NOCASE THEN 1
-               WHEN p.name LIKE ? THEN 2
-               ELSE 3
+               WHEN p.description2 = ? COLLATE NOCASE THEN 1
+               WHEN p.supplier_code = ? COLLATE NOCASE THEN 2
+               WHEN p.name LIKE ? THEN 3
+               ELSE 4
              END,
              p.stock DESC,
              p.price_cents DESC,
              p.id ASC
-           LIMIT 15`,
+           LIMIT 60`,
         )
-        .bind(...bindParams, q, q, `${q}%`)
+        .bind(...bindParams, effectiveQ, compactQ, effectiveQ, `${effectiveQ}%`)
         .all<any>();
 
       const seenIds = new Set(foundRows.map((r) => r.id));
@@ -726,11 +934,12 @@ export class ReplenishmentService {
           foundRows.push(r);
         }
       }
-      foundRows = foundRows.slice(0, 15);
-      if (foundRows.length === 1 && (
-        String(foundRows[0].supplier_code || '').toUpperCase() === q.toUpperCase() ||
-        String(foundRows[0].sku || '').toUpperCase() === q.toUpperCase()
-      )) {
+      foundRows = foundRows.slice(0, 60);
+      if (
+        foundRows.length === 1 &&
+        (String(foundRows[0].supplier_code || '').toUpperCase() === effectiveQ.toUpperCase() ||
+          String(foundRows[0].sku || '').toUpperCase() === effectiveQ.toUpperCase())
+      ) {
         isExact = true;
       }
     }
@@ -747,11 +956,20 @@ export class ReplenishmentService {
       const target = p.target_stock ?? (p.min_stock ? p.min_stock * 2 : 1);
       const suggested = Math.max(1, target - p.stock);
 
+      // Si el usuario buscó un código compuesto (ej. "16265 018"), recomendar ese proveedor ("018")
+      let recSupId = supData.recommendedSupplierId;
+      if (composite.supplierLegacyCode) {
+        const matchedOpt = supData.options.find((o) => o.supplierLegacyCode === composite.supplierLegacyCode);
+        if (matchedOpt) recSupId = matchedOpt.supplierId;
+      }
+
       return {
         key: `prod_${p.id}`,
         productId: p.id,
         depositId: null,
         sku: p.sku,
+        description2: p.description2 ?? null,
+        supplierLegacyCode: p.supplier_legacy_code ?? null,
         primaryBarcode: p.primary_barcode ?? null,
         defaultSupplierName: supData.defaultSupplierName,
         name: p.name,
@@ -772,7 +990,7 @@ export class ReplenishmentService {
         originReasons: ['manual'],
         isAlreadyCoveredByOrder: ordInfo.qty > 0,
         supplierOptions: supData.options,
-        recommendedSupplierId: supData.recommendedSupplierId,
+        recommendedSupplierId: recSupId,
       };
     });
 
@@ -1073,18 +1291,44 @@ export class ReplenishmentService {
     const orderNumber = await this.getNextOrderNumber();
     const orderedByName = input.orderedByName?.trim() || this.ctx.user.displayName;
 
-    let subtotalCents = 0;
-    let totalLandedCents = 0;
-
-    for (const it of input.items) {
-      const fPct = it.freightPct ?? input.freightPct ?? 0;
-      const landedUnit = Math.round(it.unitCostCents * (1 + fPct / 100));
-      subtotalCents += it.unitCostCents * it.quantity;
-      totalLandedCents += landedUnit * it.quantity;
+    // Resolver flete fijo por corredor ($24.000 Bahía Blanca / $18.000 Neuquén) si aplica al proveedor
+    let resolvedFixedFreight = input.freightFixedCents || 0;
+    if (!resolvedFixedFreight && input.supplierId) {
+      const supRow = await this.ctx.db
+        .prepare('SELECT freight_fixed_cents, city FROM suppliers WHERE id = ?')
+        .bind(input.supplierId)
+        .first<{ freight_fixed_cents: number | null; city: string | null }>();
+      if (supRow?.freight_fixed_cents && supRow.freight_fixed_cents > 0) {
+        resolvedFixedFreight = supRow.freight_fixed_cents;
+      } else if (supRow?.city) {
+        const cu = supRow.city.toUpperCase();
+        if (cu.includes('BAHIA BLANCA') || cu.includes('BAHÍA BLANCA')) resolvedFixedFreight = 2400000;
+        else if (cu.includes('NEUQUEN') || cu.includes('NEUQUÉN')) resolvedFixedFreight = 1800000;
+      }
     }
 
-    const freightCents = Math.max(0, totalLandedCents - subtotalCents);
-    const arrivalDate = new Date(Date.now() + (input.leadTimeDays || 3) * 24 * 60 * 60 * 1000)
+    let subtotalCents = 0;
+    let totalLandedCents = 0;
+    const totalUnits = input.items.reduce((acc, it) => acc + it.quantity, 0) || 1;
+
+    for (const it of input.items) {
+      subtotalCents += it.unitCostCents * it.quantity;
+      if (resolvedFixedFreight === 0) {
+        const fPct = it.freightPct ?? input.freightPct ?? 0;
+        const landedUnit = Math.round(it.unitCostCents * (1 + fPct / 100));
+        totalLandedCents += landedUnit * it.quantity;
+      }
+    }
+
+    const freightCents =
+      resolvedFixedFreight > 0 ? resolvedFixedFreight : Math.max(0, totalLandedCents - subtotalCents);
+    if (resolvedFixedFreight > 0) {
+      totalLandedCents = subtotalCents + freightCents;
+    }
+    const effectiveFreightPct =
+      subtotalCents > 0 ? Math.round((freightCents / subtotalCents) * 1000) / 10 : (input.freightPct || 0);
+
+    const arrivalDate = new Date(Date.now() + (input.leadTimeDays || 2) * 24 * 60 * 60 * 1000)
       .toISOString()
       .slice(0, 10);
 
@@ -1102,10 +1346,10 @@ export class ReplenishmentService {
         input.supplierId ?? null,
         input.supplierName.trim(),
         input.supplierPhone?.trim() || null,
-        input.leadTimeDays || 3,
+        input.leadTimeDays || 2,
         arrivalDate,
         subtotalCents,
-        input.freightPct || 0,
+        effectiveFreightPct,
         freightCents,
         totalLandedCents,
         input.items.length,
@@ -1119,10 +1363,14 @@ export class ReplenishmentService {
 
     const orderId = res.meta.last_row_id;
     const stmts: D1PreparedStatement[] = [];
+    const fixedFreightPerUnit = resolvedFixedFreight > 0 ? Math.round(resolvedFixedFreight / totalUnits) : 0;
 
     for (const it of input.items) {
-      const fPct = it.freightPct ?? input.freightPct ?? 0;
-      const landedUnit = Math.round(it.unitCostCents * (1 + fPct / 100));
+      const fPct = resolvedFixedFreight > 0 ? effectiveFreightPct : (it.freightPct ?? input.freightPct ?? 0);
+      const landedUnit =
+        resolvedFixedFreight > 0
+          ? it.unitCostCents + fixedFreightPerUnit
+          : Math.round(it.unitCostCents * (1 + fPct / 100));
       const lineTotal = landedUnit * it.quantity;
 
       stmts.push(

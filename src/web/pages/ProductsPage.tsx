@@ -70,7 +70,7 @@ export const ProductsPage: React.FC = () => {
     try {
       const qParams = new URLSearchParams({
         page: String(p),
-        pageSize: '25',
+        pageSize: '50',
         status: statusFilter,
         missing: missingFilter,
         active: activeFilter,
@@ -292,8 +292,13 @@ export const ProductsPage: React.FC = () => {
                     <tr key={p.id} className={`hover:bg-slate-50/70 transition-colors ${!p.active ? 'opacity-60 bg-slate-50/30' : ''}`}>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <span className="font-mono font-bold text-slate-900 block">{p.sku}</span>
+                        {p.description2 && p.description2.toUpperCase() !== p.sku.toUpperCase() && (
+                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono font-bold text-[10px]" title="Descripción 2 (Código Original aislado para comparar proveedores)">
+                            Orig: {p.description2}
+                          </span>
+                        )}
                         {p.primaryBarcode && (
-                          <span className="text-[10px] text-slate-400 font-mono flex items-center gap-0.5">
+                          <span className="text-[10px] text-slate-400 font-mono flex items-center gap-0.5 mt-0.5">
                             <Barcode className="h-3 w-3" />
                             {p.primaryBarcode}
                           </span>
@@ -327,8 +332,8 @@ export const ProductsPage: React.FC = () => {
                         {p.brand && <span className="font-semibold text-slate-700 block">{p.brand}</span>}
                         {p.categoryName && <span className="text-[10px] block text-slate-400">{p.categoryName}</span>}
                         {p.supplierName && (
-                          <span className="text-[10px] block text-orange-600 font-medium truncate max-w-[130px]" title={`Proveedor: ${p.supplierName}`}>
-                            {p.supplierName} {p.supplierCode ? `(${p.supplierCode})` : ''}
+                          <span className="text-[10px] block text-orange-700 font-semibold truncate max-w-[160px]" title={`Proveedor: ${p.supplierLegacyCode ? `[${p.supplierLegacyCode}] ` : ''}${p.supplierName}`}>
+                            {p.supplierLegacyCode ? `[${p.supplierLegacyCode}] ` : ''}{p.supplierName} {p.supplierCode ? `(${p.supplierCode})` : ''}
                           </span>
                         )}
                       </td>
@@ -573,6 +578,7 @@ const ProductFormModal: React.FC<{
   const isEdit = !!product;
 
   const [sku, setSku] = useState(product?.sku || '');
+  const [description2, setDescription2] = useState(product?.description2 || '');
   const [name, setName] = useState(product?.name || '');
   const [description, setDescription] = useState(product?.description || '');
   const [brand, setBrand] = useState(product?.brand || '');
@@ -661,6 +667,7 @@ const ProductFormModal: React.FC<{
 
     const payload: any = {
       sku: sku.trim(),
+      description2: description2.trim() || null,
       name: name.trim(),
       description: description.trim() || null,
       brand: brand.trim() || null,
@@ -729,7 +736,7 @@ const ProductFormModal: React.FC<{
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">SKU / Código interno *</label>
               <input
@@ -737,8 +744,20 @@ const ProductFormModal: React.FC<{
                 required
                 value={sku}
                 onChange={(e) => setSku(e.target.value)}
-                placeholder="Ej: 6205-2RS"
+                placeholder="Ej: 16265 o 8265"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono font-medium"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-indigo-800 mb-1" title="Se usa primero para comparar este artículo contra todos los proveedores">
+                Descripción 2 (Cód. Original)
+              </label>
+              <input
+                type="text"
+                value={description2}
+                onChange={(e) => setDescription2(e.target.value)}
+                placeholder="Ej: VKBA7535 o DBH9179"
+                className="w-full px-3 py-2 border border-indigo-300 bg-indigo-50/40 rounded-lg text-xs font-mono font-bold text-indigo-950"
               />
             </div>
             <div>
@@ -747,7 +766,7 @@ const ProductFormModal: React.FC<{
                 type="text"
                 value={brand}
                 onChange={(e) => setBrand(e.target.value)}
-                placeholder="Ej: SKF, FAG, Timken"
+                placeholder="Ej: SKF, FAG, DBH"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
               />
             </div>

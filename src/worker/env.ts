@@ -31,6 +31,7 @@ export interface SessionUser {
   username: string;
   displayName: string;
   role: Role;
+  maxDiscountPct?: number;
   allowedModules?: string[] | null;
 }
 

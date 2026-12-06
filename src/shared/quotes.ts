@@ -96,6 +96,7 @@ export interface QuoteItemDetail {
   description: string;
   brand: string | null;
   unitPriceCents: number;
+  unitCostCents?: number | null;
   quantity: number;
   discountPct: number;
   lineTotalCents: number;
@@ -229,8 +230,11 @@ export function buildEmailQuoteSubject(quote: QuoteDetail): string {
   return `Comprobante de Presupuesto ${quote.quoteNumber}${veh ? ` - ${veh}` : ''} | Rodamientos Hugo`;
 }
 
+/**
+ * Cuerpo de correo recortado estrictamente desde "HUGO REPUESTOS" hacia abajo
+ * (sin encabezados ni metadatos internos por encima del comprobante).
+ */
 export function buildEmailQuoteBody(quote: QuoteDetail): string {
-  const segNum = quote.trackingNumber || quote.quoteNumber.replace('COT-', 'SEG-');
   const vehicleParts = [
     quote.vehicleBrand,
     quote.vehicleModel,
@@ -248,21 +252,22 @@ export function buildEmailQuoteBody(quote: QuoteDetail): string {
         : it.availability === 'to_order'
         ? 'A pedido 24/48hs'
         : 'A confirmar';
-    return `${idx + 1}. ${it.quantity} x ${skuStr}${it.description}${brandStr} — Unit: ${formatARS(it.unitPriceCents)} — Subtotal: ${formatARS(it.lineTotalCents)} (${availStr})`;
+    const dtoStr = it.discountPct > 0 ? ` (-${it.discountPct}% dto.)` : '';
+    return `${idx + 1}. ${it.quantity} x ${skuStr}${it.description}${brandStr} — Unit: ${formatARS(it.unitPriceCents)}${dtoStr} — Subtotal: ${formatARS(it.lineTotalCents)} (${availStr})`;
   });
 
   const taxNote = quote.includesTax ? 'IVA incluido' : '+ IVA 21%';
 
   return [
-    `Hola ${quote.customerName},`,
-    '',
-    `Adjuntamos el detalle del Comprobante Interno de Presupuesto emitido en Rodamientos Hugo:`,
-    '',
+    `HUGO REPUESTOS`,
+    `Rodamientos · Rulemanes · Retenes · Repuestos Automotor e Industrial`,
+    `CUIT: 20-29045532-5 · IVA Responsable Inscripto`,
+    `Dirección: Fagnano 1065, San Carlos de Bariloche, Río Negro`,
+    `Teléfono / WhatsApp: (294) 462-9707 · Email: rodamientoshugo@gmail.com`,
     `==========================================================`,
-    `COMPROBANTE INTERNO DE PRESUPUESTO: ${quote.quoteNumber}`,
-    `N° de Seguimiento: ${segNum}`,
-    `Fecha de emisión: ${quote.createdAt.slice(0, 10)} (Válido hasta: ${quote.validUntil})`,
-    `Atendido por: ${quote.userName}`,
+    `COMPROBANTE INTERNO DE PRESUPUESTO N° ${quote.quoteNumber}`,
+    `Fecha: ${quote.createdAt.slice(0, 10)} · Validez: ${quote.validDays} días corridos (hasta ${quote.validUntil})`,
+    `Cliente: ${quote.customerName}${quote.customerCuit ? ` · CUIT/DNI: ${quote.customerCuit}` : ''}`,
     vehicleParts.length > 0 ? `Vehículo / Aplicación: ${vehicleParts.join(' · ')}` : null,
     `==========================================================`,
     '',
@@ -270,17 +275,15 @@ export function buildEmailQuoteBody(quote: QuoteDetail): string {
     ...lines,
     '',
     `----------------------------------------------------------`,
-    `TOTAL PRESUPUESTADO: ${formatARS(quote.totalCents)} (${taxNote})`,
-    `Forma de pago: ${quote.paymentTerms}`,
+    quote.discountCents > 0 ? `Subtotal bruto: ${formatARS(quote.subtotalCents)}` : null,
+    quote.discountCents > 0 ? `Descuentos aplicados: - ${formatARS(quote.discountCents)}` : null,
+    !quote.includesTax && quote.taxCents > 0 ? `IVA (21%): + ${formatARS(quote.taxCents)}` : null,
+    `TOTAL FINAL: ${formatARS(quote.totalCents)} (${taxNote})`,
+    `Condición de pago: ${quote.paymentTerms}`,
     quote.notes ? `Observaciones: ${quote.notes}` : null,
     `----------------------------------------------------------`,
-    '',
-    `Por favor respondé este correo o escribinos al WhatsApp (294) 462-9707 indicando el N° ${quote.quoteNumber} para confirmar la reserva o retiro de los repuestos.`,
-    '',
-    `Saludos cordiales,`,
-    `Rodamientos Hugo / Hugo Repuestos`,
-    `Fagnano 1065 - San Carlos de Bariloche, Río Negro`,
-    `Tel: (294) 462-9707 | rodamientoshugo@gmail.com`,
+    `Comprobante Interno de Presupuesto (No válido como factura fiscal).`,
+    `Hugo Repuestos · Fagnano 1065, San Carlos de Bariloche`,
   ]
     .filter((l) => l !== null)
     .join('\n');

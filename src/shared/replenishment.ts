@@ -20,17 +20,24 @@ export const PURCHASE_ORDER_STATUS_LABELS: Record<PurchaseOrderStatus, string> =
 // 1. Alta / Edición de Proveedor
 export const supplierCreateSchema = z.object({
   name: z.string().trim().min(1, 'El nombre del proveedor es obligatorio').max(120),
+  legacyCode: z.string().trim().max(10).nullish(),
   cuit: z.string().trim().max(25).nullish(),
   phone: z.string().trim().max(40).nullish(),
   email: z.string().trim().max(150).nullish(),
   contactPerson: z.string().trim().max(100).nullish(),
+  address: z.string().trim().max(200).nullish(),
   city: z.string().trim().max(100).default('Buenos Aires'),
-  leadTimeDays: z.number().int().min(1).max(90).default(3),
-  leadTimeAlertDays: z.number().int().min(1).max(90).default(5),
+  leadTimeDays: z.number().int().min(1).max(90).default(2),
+  leadTimeAlertDays: z.number().int().min(1).max(90).default(4),
+  leadTimeLabel: z.string().trim().max(80).nullish(),
   freightPct: z.number().min(0).max(200).default(5.5),
+  freightFixedCents: z.number().int().min(0).default(0),
   paymentTerms: z.string().trim().max(150).default('Cuenta corriente 30 días'),
   brandsSupplied: z.string().trim().max(300).nullish(),
   notes: z.string().trim().max(1000).nullish(),
+  portalUrl: z.string().trim().max(200).nullish(),
+  portalUser: z.string().trim().max(120).nullish(),
+  portalPass: z.string().trim().max(120).nullish(),
 });
 export type SupplierCreateInput = z.infer<typeof supplierCreateSchema>;
 export const supplierUpdateSchema = supplierCreateSchema.partial();
@@ -54,8 +61,9 @@ export const purchaseOrderCreateSchema = z.object({
   supplierId: z.number().int().positive().nullish(),
   supplierName: z.string().trim().min(1, 'Seleccioná un proveedor').max(120),
   supplierPhone: z.string().trim().max(40).nullish(),
-  leadTimeDays: z.number().int().min(1).max(90).default(3),
+  leadTimeDays: z.number().int().min(1).max(90).default(2),
   freightPct: z.number().min(0).max(200).default(5.5),
+  freightFixedCents: z.number().int().min(0).default(0),
   orderedByName: z.string().trim().min(2, 'Indicá quién realiza el pedido').max(100).optional(),
   notes: z.string().trim().max(1000).nullish(),
   items: z
@@ -123,21 +131,29 @@ export function formatEstimatedBarilocheArrival(leadTimeDays: number, baseDate =
 export interface SupplierDetail {
   id: number;
   name: string;
+  legacyCode?: string | null;
   cuit: string | null;
   phone: string | null;
   email: string | null;
   contactPerson: string | null;
+  address?: string | null;
   city: string | null;
   leadTimeDays: number;
   leadTimeAlertDays: number;
+  leadTimeLabel?: string | null;
   leadTimeSource?: LeadTimeEstimationSource;
   completedOrdersCount?: number;
   estimatedArrivalLabel?: string;
   hasDelayAlert: boolean;
   freightPct: number;
+  freightFixedCents?: number;
   paymentTerms: string | null;
   brandsSupplied: string | null;
   notes: string | null;
+  portalUrl?: string | null;
+  portalUser?: string | null;
+  hasPortalCredentials?: boolean;
+  lastPriceSyncAt?: string | null;
   productsCount?: number;
   active: boolean;
   createdAt: string;
@@ -145,17 +161,21 @@ export interface SupplierDetail {
 
 export interface SupplierOptionComparison {
   optionId: number;
+  optionKey?: string;
   supplierId: number;
   supplierName: string;
+  supplierLegacyCode?: string | null;
   supplierCity?: string | null;
   supplierPhone: string | null;
   supplierCode: string | null;
   brandOffered: string | null;
   unitCostCents: number;
   freightPct: number;
+  freightFixedCents?: number;
   landedUnitCostCents: number;
   leadTimeDays: number;
   leadTimeAlertDays: number;
+  leadTimeLabel?: string | null;
   leadTimeSource?: LeadTimeEstimationSource;
   estimatedArrivalLabel?: string;
   hasDelayAlert: boolean;
@@ -169,6 +189,8 @@ export interface ReplenishmentCandidateItem {
   productId: number | null;
   depositId: number | null;
   sku: string;
+  description2?: string | null;
+  supplierLegacyCode?: string | null;
   primaryBarcode?: string | null;
   defaultSupplierName?: string | null;
   name: string;

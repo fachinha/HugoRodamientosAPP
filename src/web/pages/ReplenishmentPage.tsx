@@ -22,11 +22,14 @@ import {
   Barcode,
   UserCheck,
   Trash2,
+  Sparkles,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
-import { formatARS, parseMoneyToCents } from '../../shared/money';
+import { formatARS, parseMoneyToCents, centsToInput } from '../../shared/money';
 import { formatDate } from '../../shared/time';
 import { formatWhatsAppPhone } from '../../shared/quotes';
+import { useAuth } from '../context/AuthContext';
+import { SupplierPriceUpdaterModal } from '../components/SupplierPriceUpdaterModal';
 import {
   type ReplenishmentCandidateItem,
   type SupplierDetail,
@@ -37,6 +40,8 @@ import {
 import { Logo } from '../components/Logo';
 
 export const ReplenishmentPage: React.FC = () => {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState<'board' | 'orders' | 'suppliers'>(() => {
     const t = searchParams.get('tab');
@@ -73,7 +78,7 @@ export const ReplenishmentPage: React.FC = () => {
 
   // Selección de qué pedir y con qué proveedor — TODOS DESELECCIONADOS POR DEFECTO
   const [selectionMap, setSelectionMap] = useState<
-    Record<string, { selected: boolean; quantity: number; supplierId: number }>
+    Record<string, { selected: boolean; quantity: number; supplierId: number; optionKey?: string }>
   >({});
 
   // Quién realiza el pedido (requerido al confirmar)
@@ -93,18 +98,24 @@ export const ReplenishmentPage: React.FC = () => {
   const [receptionNotes, setReceptionNotes] = useState<string>('');
   const [submittingReceive, setSubmittingReceive] = useState<boolean>(false);
 
+  // Modal: Actualizar Precios de Proveedores con IA (Claude) y Portales
+  const [priceUpdaterOpen, setPriceUpdaterOpen] = useState<boolean>(false);
+  const [priceUpdaterSupplierId, setPriceUpdaterSupplierId] = useState<number | null>(null);
+
   // Modal: Agregar / Editar Proveedor
   const [supplierModalOpen, setSupplierModalOpen] = useState<boolean>(false);
   const [editingSupplierId, setEditingSupplierId] = useState<number | null>(null);
   const [supName, setSupName] = useState('');
+  const [supLegacyCode, setSupLegacyCode] = useState('');
   const [supCuit, setSupCuit] = useState('');
   const [supPhone, setSupPhone] = useState('');
   const [supEmail, setSupEmail] = useState('');
   const [supContact, setSupContact] = useState('');
-  const [supCity, setSupCity] = useState('Buenos Aires');
-  const [supLeadDays, setSupLeadDays] = useState<number>(3);
-  const [supAlertDays, setSupAlertDays] = useState<number>(5);
-  const [supFreightPct, setSupFreightPct] = useState<number>(6.0);
+  const [supCity, setSupCity] = useState('Bahía Blanca');
+  const [supLeadDays, setSupLeadDays] = useState<number>(2);
+  const [supAlertDays, setSupAlertDays] = useState<number>(3);
+  const [supFreightPct, setSupFreightPct] = useState<number>(5.0);
+  const [supFreightFixedStr, setSupFreightFixedStr] = useState<string>('24000');
   const [supPaymentTerms, setSupPaymentTerms] = useState('Cuenta corriente 30 días');
   const [supBrands, setSupBrands] = useState('');
   const [supNotes, setSupNotes] = useState('');
@@ -304,13 +315,14 @@ export const ReplenishmentPage: React.FC = () => {
     }
     if (filterSuggestedText.trim()) {
       const q = filterSuggestedText.trim().toLowerCase();
-      return (
-        c.sku.toLowerCase().includes(q) ||
-        c.name.toLowerCase().includes(q) ||
-        (c.brand && c.brand.toLowerCase().includes(q)) ||
-        (c.defaultSupplierName && c.defaultSupplierName.toLowerCase().includes(q)) ||
-        (c.depositCustomerName && c.depositCustomerName.toLowerCase().includes(q))
-      );
+        return (
+          c.sku.toLowerCase().includes(q) ||
+          (c.description2 && c.description2.toLowerCase().includes(q)) ||
+          c.name.toLowerCase().includes(q) ||
+          (c.brand && c.brand.toLowerCase().includes(q)) ||
+          (c.defaultSupplierName && c.defaultSupplierName.toLowerCase().includes(q)) ||
+          (c.depositCustomerName && c.depositCustomerName.toLowerCase().includes(q))
+        );
     }
     return true;
   });
@@ -320,7 +332,7 @@ export const ReplenishmentPage: React.FC = () => {
     [allCombinedCandidates, selectionMap],
   );
 
-  // Agrupar TODOS los ítems seleccionados por proveedor elegido para armar los pedidos
+  // Agrupar TODOS los ítems seleccionados por proveedor elegido (soportando flete fijo $24.000 Bahía / $18.000 Neuquén)
   const groupedOrdersBySupplier = React.useMemo(() => {
     const groups = new Map<
       number,
@@ -330,9 +342,12 @@ export const ReplenishmentPage: React.FC = () => {
           | {
               id: number;
               name: string;
+              legacyCode?: string | null;
               phone: string | null;
               leadTimeDays: number;
+              leadTimeLabel?: string | null;
               freightPct: number;
+              freightFixedCents?: number;
               hasDelayAlert: boolean;
             };
         items: {
@@ -340,6 +355,8 @@ export const ReplenishmentPage: React.FC = () => {
           option: SupplierOptionComparison;
           quantity: number;
         }[];
+        subtotalNetCents: number;
+        freightFixedCents: number;
         totalLandedCents: number;
       }
     >();
@@ -349,24 +366,37 @@ export const ReplenishmentPage: React.FC = () => {
       if (!sel || !sel.selected || sel.quantity <= 0) continue;
 
       const chosenOption =
-        c.supplierOptions.find((o) => o.supplierId === sel.supplierId) || c.supplierOptions[0];
+        (sel.optionKey
+          ? c.supplierOptions.find(
+              (o) => (o.optionKey || `${o.supplierId}-${o.supplierCode}`) === sel.optionKey,
+            )
+          : null) ||
+        c.supplierOptions.find((o) => o.supplierId === sel.supplierId) ||
+        c.supplierOptions[0];
       if (!chosenOption) continue;
 
       const supInfo = suppliers.find((s) => s.id === chosenOption.supplierId) || {
         id: chosenOption.supplierId,
         name: chosenOption.supplierName,
+        legacyCode: chosenOption.supplierLegacyCode ?? null,
         phone: chosenOption.supplierPhone,
         leadTimeDays: chosenOption.leadTimeDays,
+        leadTimeLabel: chosenOption.leadTimeLabel ?? null,
         freightPct: chosenOption.freightPct,
+        freightFixedCents: chosenOption.freightFixedCents ?? 0,
         hasDelayAlert: chosenOption.hasDelayAlert,
       };
+
+      const fixedFreight = supInfo.freightFixedCents || chosenOption.freightFixedCents || 0;
 
       let group = groups.get(chosenOption.supplierId);
       if (!group) {
         group = {
           supplier: supInfo,
           items: [],
-          totalLandedCents: 0,
+          subtotalNetCents: 0,
+          freightFixedCents: fixedFreight,
+          totalLandedCents: fixedFreight,
         };
         groups.set(chosenOption.supplierId, group);
       }
@@ -376,7 +406,13 @@ export const ReplenishmentPage: React.FC = () => {
         option: chosenOption,
         quantity: sel.quantity,
       });
-      group.totalLandedCents += chosenOption.landedUnitCostCents * sel.quantity;
+      const lineNet = chosenOption.unitCostCents * sel.quantity;
+      group.subtotalNetCents += lineNet;
+      if (fixedFreight > 0) {
+        group.totalLandedCents = group.subtotalNetCents + fixedFreight;
+      } else {
+        group.totalLandedCents += chosenOption.landedUnitCostCents * sel.quantity;
+      }
     }
 
     return Array.from(groups.values());
@@ -427,6 +463,7 @@ export const ReplenishmentPage: React.FC = () => {
           supplierPhone: group.supplier.phone,
           leadTimeDays: group.supplier.leadTimeDays,
           freightPct: group.supplier.freightPct,
+          freightFixedCents: group.freightFixedCents || 0,
           orderedByName: whoOrdered,
           notes: orderNotes.trim() || `Pedido solicitado por ${whoOrdered} (${selectedDate})`,
           items: group.items.map((it) => ({
@@ -537,14 +574,16 @@ export const ReplenishmentPage: React.FC = () => {
   const openNewSupplierModal = () => {
     setEditingSupplierId(null);
     setSupName('');
+    setSupLegacyCode('');
     setSupCuit('');
     setSupPhone('');
     setSupEmail('');
     setSupContact('');
-    setSupCity('Buenos Aires');
-    setSupLeadDays(3);
-    setSupAlertDays(5);
-    setSupFreightPct(6.0);
+    setSupCity('Bahía Blanca');
+    setSupLeadDays(2);
+    setSupAlertDays(3);
+    setSupFreightPct(5.0);
+    setSupFreightFixedStr('24000');
     setSupPaymentTerms('Cuenta corriente 30 días');
     setSupBrands('');
     setSupNotes('');
@@ -554,6 +593,7 @@ export const ReplenishmentPage: React.FC = () => {
   const openEditSupplierModal = (s: SupplierDetail) => {
     setEditingSupplierId(s.id);
     setSupName(s.name);
+    setSupLegacyCode(s.legacyCode || '');
     setSupCuit(s.cuit || '');
     setSupPhone(s.phone || '');
     setSupEmail(s.email || '');
@@ -562,6 +602,7 @@ export const ReplenishmentPage: React.FC = () => {
     setSupLeadDays(s.leadTimeDays);
     setSupAlertDays(s.leadTimeAlertDays);
     setSupFreightPct(s.freightPct);
+    setSupFreightFixedStr(s.freightFixedCents ? centsToInput(s.freightFixedCents) : '0');
     setSupPaymentTerms(s.paymentTerms || 'Cuenta corriente 30 días');
     setSupBrands(s.brandsSupplied || '');
     setSupNotes(s.notes || '');
@@ -586,16 +627,19 @@ export const ReplenishmentPage: React.FC = () => {
     e.preventDefault();
     setSavingSupplier(true);
     try {
+      const parsedFixedFreight = parseMoneyToCents(supFreightFixedStr) || 0;
       const payload = {
         name: supName.trim(),
+        legacyCode: supLegacyCode.trim() || null,
         cuit: supCuit.trim() || null,
         phone: supPhone.trim() || null,
         email: supEmail.trim() || null,
         contactPerson: supContact.trim() || null,
         city: supCity.trim() || 'Buenos Aires',
-        leadTimeDays: Number(supLeadDays) || 3,
-        leadTimeAlertDays: Number(supAlertDays) || 5,
+        leadTimeDays: Number(supLeadDays) || 2,
+        leadTimeAlertDays: Number(supAlertDays) || 3,
         freightPct: Number(supFreightPct) || 0,
+        freightFixedCents: parsedFixedFreight,
         paymentTerms: supPaymentTerms.trim(),
         brandsSupplied: supBrands.trim() || null,
         notes: supNotes.trim() || null,
@@ -698,6 +742,20 @@ export const ReplenishmentPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setPriceUpdaterSupplierId(null);
+                setPriceUpdaterOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-orange-600 hover:bg-orange-700 hover:-translate-y-0.5 text-white text-xs font-bold rounded-lg shadow-xs cursor-pointer active:scale-96 transition-all"
+            >
+              <Sparkles className="h-4 w-4" />
+              <span>Actualizar Precios con IA</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={openNewSupplierModal}
@@ -750,19 +808,26 @@ export const ReplenishmentPage: React.FC = () => {
               className="shrink-0 w-52 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-orange-50/60 hover:border-orange-300 text-left transition-all cursor-pointer active:scale-96"
             >
               <div className="flex items-center justify-between gap-1">
-                <span className="font-bold text-xs text-slate-900 truncate">{s.name}</span>
+                <span className="font-bold text-xs text-slate-900 truncate">
+                  {s.legacyCode ? `[${s.legacyCode}] ` : ''}
+                  {s.name}
+                </span>
                 <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 shrink-0">
-                  {s.leadTimeDays}d
+                  {s.leadTimeDays <= 2 ? '24/48hs' : `${s.leadTimeDays}d`}
                 </span>
               </div>
               <p className="text-[10px] text-slate-500 truncate mt-1">
-                {s.brandsSupplied || 'Repuestos y rodamientos'}
+                {s.city} · {s.brandsSupplied || 'Repuestos y rodamientos'}
               </p>
               <div className="flex items-center justify-between mt-1.5 pt-1.5 border-t border-slate-200/80 text-[10px]">
                 <span className="font-semibold text-orange-700">
                   {(s.productsCount || 0).toLocaleString('es-AR')} art.
                 </span>
-                <span className="font-mono text-slate-600">Flete +{s.freightPct}%</span>
+                <span className="font-mono text-slate-600">
+                  {s.freightFixedCents && s.freightFixedCents > 0
+                    ? `Flete ${formatARS(s.freightFixedCents)}`
+                    : `Flete +${s.freightPct}%`}
+                </span>
               </div>
             </button>
           ))}
@@ -1027,6 +1092,7 @@ export const ReplenishmentPage: React.FC = () => {
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-bold text-xs text-white truncate">
+                          {g.supplier.legacyCode ? `[${g.supplier.legacyCode}] ` : ''}
                           {g.supplier.name}
                         </span>
                         {g.supplier.hasDelayAlert ? (
@@ -1035,12 +1101,15 @@ export const ReplenishmentPage: React.FC = () => {
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0">
-                            Llega en {g.supplier.leadTimeDays} días
+                            {g.supplier.leadTimeLabel || (g.supplier.leadTimeDays <= 2 ? '24 a 48 hs' : `${g.supplier.leadTimeDays} días`)}
                           </span>
                         )}
                       </div>
                       <p className="text-[11px] text-slate-300">
-                        <strong>{g.items.length}</strong> producto(s) · Flete +{g.supplier.freightPct}%
+                        <strong>{g.items.length}</strong> producto(s) ·{' '}
+                        {g.freightFixedCents > 0
+                          ? `Flete fijo envío: ${formatARS(g.freightFixedCents)}`
+                          : `Flete +${g.supplier.freightPct}%`}
                       </p>
                       <ul className="text-[10px] text-slate-400 space-y-0.5 max-h-20 overflow-y-auto">
                         {g.items.map((it) => (
@@ -1201,13 +1270,18 @@ export const ReplenishmentPage: React.FC = () => {
                               <span className="font-mono font-black text-xs text-slate-900 bg-slate-100 px-2 py-0.5 rounded">
                                 {item.sku}
                               </span>
+                              {item.description2 && item.description2 !== item.sku && (
+                                <span className="font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200">
+                                  Orig: {item.description2}
+                                </span>
+                              )}
                               {item.brand && (
                                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-white">
                                   {item.brand}
                                 </span>
                               )}
                               <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-orange-100 text-orange-900 border border-orange-200">
-                                Prov. habitual: {titularName}
+                                Prov. habitual: {item.supplierLegacyCode ? `[${item.supplierLegacyCode}] ` : ''}{titularName}
                               </span>
                               {item.location && (
                                 <span className="inline-flex items-center gap-0.5 text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200">
@@ -1297,10 +1371,13 @@ export const ReplenishmentPage: React.FC = () => {
                         {/* Columna 3: Comparador Real con Todos los Proveedores que tienen ese Producto */}
                         <div className="lg:w-6/12 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2">
                           {item.supplierOptions.map((opt) => {
-                            const isChosen = sel.selected && sel.supplierId === opt.supplierId;
+                            const oKey = opt.optionKey || `${opt.supplierId}-${opt.supplierCode}`;
+                            const isChosen =
+                              sel.selected &&
+                              (sel.optionKey ? sel.optionKey === oKey : sel.supplierId === opt.supplierId);
                             return (
                               <button
-                                key={`${opt.supplierId}-${opt.supplierCode}`}
+                                key={oKey}
                                 type="button"
                                 onClick={() =>
                                   setSelectionMap((prev) => ({
@@ -1309,6 +1386,7 @@ export const ReplenishmentPage: React.FC = () => {
                                       ...sel,
                                       selected: true,
                                       supplierId: opt.supplierId,
+                                      optionKey: oKey,
                                     },
                                   }))
                                 }
@@ -1321,6 +1399,7 @@ export const ReplenishmentPage: React.FC = () => {
                                 <div className="space-y-1">
                                   <div className="flex items-center justify-between gap-1">
                                     <span className="font-bold text-[11px] text-slate-900 truncate">
+                                      {opt.supplierLegacyCode ? `[${opt.supplierLegacyCode}] ` : ''}
                                       {opt.supplierName}
                                     </span>
                                     {isChosen && (
@@ -1331,8 +1410,8 @@ export const ReplenishmentPage: React.FC = () => {
                                   </div>
 
                                   {opt.supplierCode && (
-                                    <span className="block text-[10px] font-mono text-slate-500 truncate">
-                                      Cód: {opt.supplierCode} {opt.brandOffered ? `· ${opt.brandOffered}` : ''}
+                                    <span className="block text-[10px] font-mono text-slate-600 truncate">
+                                      Cód: <strong>{opt.supplierCode}</strong> {opt.brandOffered ? `· ${opt.brandOffered}` : ''}
                                     </span>
                                   )}
 
@@ -1345,7 +1424,10 @@ export const ReplenishmentPage: React.FC = () => {
                                     </span>
                                     {opt.unitCostCents > 0 && (
                                       <span className="text-[10px] text-slate-500 block font-mono">
-                                        Costo: {formatARS(opt.unitCostCents)} (+{opt.freightPct}%)
+                                        Costo: {formatARS(opt.unitCostCents)}
+                                        {opt.freightFixedCents && opt.freightFixedCents > 0
+                                          ? ` · Flete envío ${formatARS(opt.freightFixedCents)}`
+                                          : ` (+${opt.freightPct}%)`}
                                       </span>
                                     )}
                                   </div>
@@ -1361,7 +1443,7 @@ export const ReplenishmentPage: React.FC = () => {
                                     </span>
                                   ) : (
                                     <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                      <Clock className="h-2.5 w-2.5" /> {opt.leadTimeDays}d
+                                      <Clock className="h-2.5 w-2.5" /> {opt.leadTimeDays <= 2 ? '24/48hs' : `${opt.leadTimeDays}d`}
                                     </span>
                                   )}
 
@@ -1602,23 +1684,38 @@ export const ReplenishmentPage: React.FC = () => {
       {/* PESTAÑA 3: Directorio Completo de Proveedores */}
       {activeTab === 'suppliers' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden no-print">
-          <div className="p-4 border-b border-slate-200 flex items-center justify-between">
+          <div className="p-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Proveedores Activos, Catálogos, Fletes y Demoras ({suppliers.length})
+                Proveedores Activos, Códigos Oficiales, Fletes y Demoras ({suppliers.length})
               </h3>
               <p className="text-xs text-slate-500">
-                Listado completo de proveedores dados de alta en el sistema con sus marcas, condiciones comerciales y cantidad de artículos asociados.
+                Incluye códigos de proveedor.xlsx (ej. 018 Alfa Rodamientos), fletes fijos ($24.000 Bahía / $18.000 Neuquén) y lector de listas con IA.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={openNewSupplierModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-lg cursor-pointer active:scale-96"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Nuevo Proveedor</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPriceUpdaterSupplierId(null);
+                    setPriceUpdaterOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-lg cursor-pointer active:scale-96"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-orange-400" />
+                  <span>Actualizar Precios con IA</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openNewSupplierModal}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-lg cursor-pointer active:scale-96"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Nuevo Proveedor</span>
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto">
@@ -1639,7 +1736,14 @@ export const ReplenishmentPage: React.FC = () => {
                 {suppliers.map((s) => (
                   <tr key={s.id} className="hover:bg-slate-50">
                     <td className="px-4 py-3">
-                      <p className="font-bold text-slate-900">{s.name}</p>
+                      <p className="font-bold text-slate-900 flex items-center gap-1.5">
+                        {s.legacyCode && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-black">
+                            {s.legacyCode}
+                          </span>
+                        )}
+                        <span>{s.name}</span>
+                      </p>
                       <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
                         <span className="text-[10px] text-slate-500">{s.city}</span>
                         {s.cuit && (
@@ -1667,7 +1771,14 @@ export const ReplenishmentPage: React.FC = () => {
                       </span>
                     </td>
                     <td className="px-4 py-3 text-center font-mono font-bold text-amber-900">
-                      +{s.freightPct}%
+                      {s.freightFixedCents && s.freightFixedCents > 0 ? (
+                        <div>
+                          <span className="block font-black">{formatARS(s.freightFixedCents)}</span>
+                          <span className="text-[10px] text-slate-500 font-sans">Flete fijo</span>
+                        </div>
+                      ) : (
+                        `+${s.freightPct}%`
+                      )}
                     </td>
                     <td className="px-4 py-3 text-center">
                       {s.hasDelayAlert ? (
@@ -1676,7 +1787,7 @@ export const ReplenishmentPage: React.FC = () => {
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                          {s.leadTimeDays} días
+                          {s.leadTimeLabel || (s.leadTimeDays <= 2 ? '24 a 48 hs' : `${s.leadTimeDays} días`)}
                         </span>
                       )}
                     </td>
@@ -1684,15 +1795,31 @@ export const ReplenishmentPage: React.FC = () => {
                       <p className="font-semibold">{s.paymentTerms}</p>
                       {s.notes && <p className="text-[10px] text-slate-400 truncate max-w-xs">{s.notes}</p>}
                     </td>
-                    <td className="px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        onClick={() => openEditSupplierModal(s)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-orange-50 text-slate-700 hover:text-orange-700 border border-slate-200 rounded-lg text-[11px] font-semibold cursor-pointer transition-all active:scale-96"
-                      >
-                        <Edit2 className="h-3 w-3" />
-                        <span>Editar</span>
-                      </button>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPriceUpdaterSupplierId(s.id);
+                              setPriceUpdaterOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 rounded-lg text-[11px] font-bold cursor-pointer transition-all active:scale-96"
+                            title="Actualizar lista de precios con IA / Portal"
+                          >
+                            <Sparkles className="h-3 w-3 text-orange-600" />
+                            <span>Precios IA</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openEditSupplierModal(s)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-orange-50 text-slate-700 hover:text-orange-700 border border-slate-200 rounded-lg text-[11px] font-semibold cursor-pointer transition-all active:scale-96"
+                        >
+                          <Edit2 className="h-3 w-3" />
+                          <span>Editar</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1834,28 +1961,39 @@ export const ReplenishmentPage: React.FC = () => {
             </div>
 
             <form onSubmit={handleCreateSupplier} className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
                   <label className="block font-semibold text-slate-700 mb-1">Nombre del Proveedor *</label>
                   <input
                     type="text"
                     required
                     value={supName}
                     onChange={(e) => setSupName(e.target.value)}
-                    placeholder="Ej: Rodamientos Sur S.A."
+                    placeholder="Ej: Alfa Rodamientos"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg font-medium"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">CUIT</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Cód. Prov (3 díg.)</label>
                   <input
                     type="text"
-                    value={supCuit}
-                    onChange={(e) => setSupCuit(e.target.value)}
-                    placeholder="30-..."
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                    value={supLegacyCode}
+                    onChange={(e) => setSupLegacyCode(e.target.value)}
+                    placeholder="Ej: 018"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono font-bold"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">CUIT</label>
+                <input
+                  type="text"
+                  value={supCuit}
+                  onChange={(e) => setSupCuit(e.target.value)}
+                  placeholder="30-..."
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1904,36 +2042,46 @@ export const ReplenishmentPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3 p-3 bg-amber-50/60 border border-amber-200 rounded-xl">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 bg-amber-50/60 border border-amber-200 rounded-xl">
                 <div>
-                  <label className="block font-bold text-amber-950 mb-1">Flete a Bariloche (%)</label>
+                  <label className="block font-bold text-amber-950 mb-1">Flete Fijo ($)</label>
+                  <input
+                    type="text"
+                    value={supFreightFixedStr}
+                    onChange={(e) => setSupFreightFixedStr(e.target.value)}
+                    placeholder="24000 o 18000"
+                    className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold text-amber-950 mb-1">Flete Unit. (%)</label>
                   <input
                     type="number"
                     step="0.5"
                     min="0"
                     value={supFreightPct}
                     onChange={(e) => setSupFreightPct(parseFloat(e.target.value) || 0)}
-                    className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded font-mono font-bold"
+                    className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded font-mono font-bold"
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-amber-950 mb-1">Demora entrega (días)</label>
+                  <label className="block font-bold text-amber-950 mb-1">Demora (días)</label>
                   <input
                     type="number"
                     min="1"
                     value={supLeadDays}
                     onChange={(e) => setSupLeadDays(parseInt(e.target.value) || 1)}
-                    className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded font-mono font-bold"
+                    className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded font-mono font-bold"
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-amber-950 mb-1">Alerta si supera (días)</label>
+                  <label className="block font-bold text-amber-950 mb-1">Alerta &gt; (días)</label>
                   <input
                     type="number"
                     min="1"
                     value={supAlertDays}
-                    onChange={(e) => setSupAlertDays(parseInt(e.target.value) || 5)}
-                    className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded font-mono font-bold"
+                    onChange={(e) => setSupAlertDays(parseInt(e.target.value) || 4)}
+                    className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded font-mono font-bold"
                   />
                 </div>
               </div>
@@ -2213,6 +2361,18 @@ export const ReplenishmentPage: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {isAdmin && (
+        <SupplierPriceUpdaterModal
+          isOpen={priceUpdaterOpen}
+          onClose={() => setPriceUpdaterOpen(false)}
+          suppliers={suppliers}
+          initialSupplierId={priceUpdaterSupplierId}
+          onPricesUpdated={() => {
+            fetchBoard();
+          }}
+        />
       )}
     </div>
   );

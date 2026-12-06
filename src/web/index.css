@@ -15,11 +15,14 @@
 }
 
 @layer base {
-  /* Estilos para impresión de comprobantes internos */
+  /* Estilos para impresión de comprobantes internos (recortado estrictamente desde HUGO REPUESTOS hacia abajo) */
   @media print {
     body {
       background: white !important;
       color: black !important;
+    }
+    body:has(#quote-voucher-print-portal) > *:not(#quote-voucher-print-portal) {
+      display: none !important;
     }
     .no-print {
       display: none !important;

@@ -1,7 +1,17 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { env } from 'cloudflare:workers';
 import worker from '../src/worker';
-import { buildMailtoQuoteUrl, buildGmailComposeQuoteUrl, type QuoteCreateInput } from '../src/shared/quotes';
+import {
+  buildMailtoQuoteUrl,
+  buildGmailComposeQuoteUrl,
+  buildEmailQuoteBody,
+  type QuoteCreateInput,
+} from '../src/shared/quotes';
+import {
+  parseCompositeSupplierProductCode,
+  isolateCanonicalPartCode,
+  scoreDescriptionCoincidence,
+} from '../src/shared/partCodeUtils';
 
 const baseUrl = 'http://localhost';
 
@@ -462,6 +472,7 @@ describe('Quotes & Presupuestos Integration Tests', () => {
           displayName: 'Pablo (Ventas Empresas)',
           password: 'pablo',
           role: 'seller',
+          maxDiscountPct: 10,
           allowedModules: ['pos', 'current-accounts', 'quotes', 'replenishment', 'catalogs'],
         }),
       }),
@@ -542,5 +553,91 @@ describe('Quotes & Presupuestos Integration Tests', () => {
       env,
     );
     expect(movRes.status).toBe(403);
+
+    // Pablo puede aplicar hasta 10% de descuento, pero NO superar el 10%
+    const okQuoteRes = await worker.fetch(
+      new Request(`${baseUrl}/api/quotes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: pabloCookie },
+        body: JSON.stringify({
+          customerName: 'Taller Patagonia SRL',
+          customerType: 'empresa',
+          includesTax: true,
+          validDays: 5,
+          paymentTerms: 'Contado / Transferencia',
+          items: [
+            {
+              description: 'Maza delantera VKBA 7535',
+              brand: 'SKF',
+              unitPriceCents: 13310000,
+              quantity: 1,
+              discountPct: 10,
+              availability: 'in_stock',
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(okQuoteRes.status).toBe(201);
+    const createdByPablo = (await okQuoteRes.json()) as any;
+    const mailBody = buildEmailQuoteBody(createdByPablo);
+    expect(mailBody.startsWith('HUGO REPUESTOS')).toBe(true);
+    expect(mailBody.includes('Seguimiento:')).toBe(false);
+
+    const blockedQuoteRes = await worker.fetch(
+      new Request(`${baseUrl}/api/quotes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: pabloCookie },
+        body: JSON.stringify({
+          customerName: 'Taller Patagonia SRL',
+          customerType: 'empresa',
+          includesTax: true,
+          validDays: 5,
+          paymentTerms: 'Contado',
+          items: [
+            {
+              description: 'Maza delantera VKBA 7535',
+              brand: 'SKF',
+              unitPriceCents: 13310000,
+              quantity: 1,
+              discountPct: 15,
+              availability: 'in_stock',
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(blockedQuoteRes.status).toBe(403);
+
+    // Verificación de códigos compuestos ("16265 018") y aislamiento de Descripción 2 (DBH9179 / VKBA7535)
+    expect(parseCompositeSupplierProductCode('16265 018')).toEqual({
+      productCode: '16265',
+      supplierLegacyCode: '018',
+    });
+    expect(
+      isolateCanonicalPartCode({
+        sku: '8265',
+        name: 'DBH9179 -48x68x8.50',
+        brand: 'DBH',
+      }),
+    ).toBe('DBH9179');
+    expect(
+      isolateCanonicalPartCode({
+        sku: '9179',
+        name: '9179 DBH MEDIDA 48X68X8.50 DISEÑO LX',
+        brand: 'DBH',
+        supplierCode: '9179-DBH',
+      }),
+    ).toBe('DBH9179');
+    expect(
+      scoreDescriptionCoincidence(
+        'DBH9179 -48x68x8.50',
+        '48x68x8.5 mm',
+        '9179 DBH MEDIDA 48X68X8.50 DISEÑO LX',
+        null,
+      ),
+    ).toBeGreaterThan(40);
   });
 });

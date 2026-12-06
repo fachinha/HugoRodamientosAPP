@@ -66,7 +66,7 @@ export const sessionMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
 
     const row = await db.prepare(
       `SELECT s.id AS session_id, s.expires_at, s.last_seen_at,
-              u.id AS user_id, u.username, u.display_name, u.role, u.active, u.allowed_modules
+              u.id AS user_id, u.username, u.display_name, u.role, u.active, u.max_discount_pct, u.allowed_modules
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.id = ?`,
@@ -81,6 +81,7 @@ export const sessionMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
         display_name: string;
         role: 'admin' | 'seller';
         active: number;
+        max_discount_pct: number | null;
         allowed_modules: string | null;
       }>();
 
@@ -94,6 +95,7 @@ export const sessionMiddleware: MiddlewareHandler<AppEnv> = async (c, next) => {
           username: row.username,
           displayName: row.display_name,
           role: row.role,
+          maxDiscountPct: row.role === 'admin' ? 100 : (row.max_discount_pct ?? 10),
           allowedModules: parseAllowedModules(row.allowed_modules),
         };
         c.set('user', user);

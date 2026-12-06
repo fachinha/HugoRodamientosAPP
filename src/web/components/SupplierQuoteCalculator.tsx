@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatARS, parseMoneyToCents } from '../../shared/money';
+import { useAuth } from '../context/AuthContext';
 import {
   type ReplenishmentCandidateItem,
   type SupplierDetail,
@@ -33,13 +34,17 @@ export interface PreloadedCalculatedItem {
   availability: ItemAvailability;
   quantity: number;
   unitPriceCents: number;
+  unitCostCents?: number | null;
+  discountPct?: number;
 }
 
 interface QuotedLineState {
   item: ReplenishmentCandidateItem;
   quantity: number;
   selectedSupplierId: number;
+  selectedOptionKey?: string;
   marginPct: number;
+  discountPct: number;
   customLandedCostCents: number | null;
   customSupplierLabel: string | null;
 }
@@ -49,10 +54,17 @@ interface SupplierQuoteCalculatorProps {
 }
 
 const QUICK_MARGINS = [25, 35, 45, 55, 65];
+const QUICK_SELLER_DISCOUNTS = [0, 3, 5, 8, 10];
+const FIXED_COMPANY_MARGIN_PCT = 40;
 
 export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = ({
   onPassToFormalQuote,
 }) => {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
+  const isRestrictedSeller = !isAdmin;
+  const maxAllowedDiscountPct = isAdmin ? 100 : (user?.maxDiscountPct ?? 10);
+
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<ReplenishmentCandidateItem[]>([]);
   const [searching, setSearching] = useState(false);
@@ -60,7 +72,8 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
   const inputRef = useRef<HTMLInputElement>(null);
 
   const [suppliers, setSuppliers] = useState<SupplierDetail[]>([]);
-  const [globalMarginPct, setGlobalMarginPct] = useState<number>(40);
+  const [globalMarginPct, setGlobalMarginPct] = useState<number>(FIXED_COMPANY_MARGIN_PCT);
+  const [globalDiscountPct, setGlobalDiscountPct] = useState<number>(0);
   const [addVat21, setAddVat21] = useState<boolean>(false);
   const [lines, setLines] = useState<QuotedLineState[]>([]);
   const [copiedSummary, setCopiedSummary] = useState(false);
@@ -119,8 +132,12 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
   }, [query]);
 
   const addCandidateToQuoter = (cand: ReplenishmentCandidateItem, incrementIfPresent = false) => {
-    const defaultSupId =
-      cand.recommendedSupplierId || cand.supplierOptions[0]?.supplierId || suppliers[0]?.id || 1;
+    const defaultOpt =
+      cand.supplierOptions.find((o) => o.supplierId === cand.recommendedSupplierId) ||
+      cand.supplierOptions[0];
+    const defaultSupId = defaultOpt?.supplierId || suppliers[0]?.id || 1;
+    const defaultOptKey =
+      defaultOpt?.optionKey || (defaultOpt ? `${defaultOpt.supplierId}_${defaultOpt.optionId}` : undefined);
 
     setLines((prev) => {
       const idx = prev.findIndex((l) => l.item.key === cand.key);
@@ -140,7 +157,9 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
           item: cand,
           quantity: 1,
           selectedSupplierId: defaultSupId,
-          marginPct: globalMarginPct,
+          selectedOptionKey: defaultOptKey,
+          marginPct: isRestrictedSeller ? FIXED_COMPANY_MARGIN_PCT : globalMarginPct,
+          discountPct: isRestrictedSeller ? globalDiscountPct : 0,
           customLandedCostCents: null,
           customSupplierLabel: null,
         },
@@ -180,8 +199,15 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
   };
 
   const applyGlobalMarginToAll = (pct: number) => {
+    if (isRestrictedSeller) return;
     setGlobalMarginPct(pct);
     setLines((prev) => prev.map((l) => ({ ...l, marginPct: pct })));
+  };
+
+  const applyGlobalDiscountToAll = (pct: number) => {
+    const clamped = Math.max(0, Math.min(maxAllowedDiscountPct, pct));
+    setGlobalDiscountPct(clamped);
+    setLines((prev) => prev.map((l) => ({ ...l, discountPct: clamped })));
   };
 
   const selectAllByCriterion = (mode: 'cheapest' | 'fastest') => {
@@ -196,6 +222,7 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
         return {
           ...l,
           selectedSupplierId: chosen.supplierId,
+          selectedOptionKey: chosen.optionKey || `${chosen.supplierId}_${chosen.optionId}`,
           customLandedCostCents: null,
           customSupplierLabel: null,
         };
@@ -205,6 +232,11 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
 
   const computeLineNumbers = (line: QuotedLineState) => {
     const selectedOpt =
+      (line.selectedOptionKey
+        ? line.item.supplierOptions.find(
+            (o) => (o.optionKey || `${o.supplierId}_${o.optionId}`) === line.selectedOptionKey,
+          )
+        : null) ||
       line.item.supplierOptions.find((o) => o.supplierId === line.selectedSupplierId) ||
       line.item.supplierOptions[0] ||
       null;
@@ -222,8 +254,15 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
 
     const brandOffered = selectedOpt?.brandOffered || line.item.brand || 'Estándar';
 
-    const netSaleUnitCents = Math.round(landedUnitCostCents * (1 + line.marginPct / 100));
+    const effectiveMargin = isRestrictedSeller ? FIXED_COMPANY_MARGIN_PCT : line.marginPct;
+    const effectiveDiscPct = Math.max(0, Math.min(maxAllowedDiscountPct, line.discountPct || 0));
+
+    const listNetSaleUnitCents = Math.round(landedUnitCostCents * (1 + effectiveMargin / 100));
+    const netSaleUnitCents = Math.round(listNetSaleUnitCents * (1 - effectiveDiscPct / 100));
     const finalSaleUnitCents = addVat21 ? Math.round(netSaleUnitCents * 1.21) : netSaleUnitCents;
+    const listFinalSaleUnitCents = addVat21
+      ? Math.round(listNetSaleUnitCents * 1.21)
+      : listNetSaleUnitCents;
     const unitProfitCents = netSaleUnitCents - landedUnitCostCents;
 
     const lineCostTotalCents = landedUnitCostCents * line.quantity;
@@ -235,6 +274,9 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
       landedUnitCostCents,
       supplierLabel,
       brandOffered,
+      effectiveMargin,
+      effectiveDiscPct,
+      listFinalSaleUnitCents,
       netSaleUnitCents,
       finalSaleUnitCents,
       unitProfitCents,
@@ -296,7 +338,9 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
         brand: calc.brandOffered,
         availability: hasStock ? 'in_stock' : 'to_order',
         quantity: line.quantity,
-        unitPriceCents: calc.finalSaleUnitCents,
+        unitPriceCents: isRestrictedSeller ? calc.listFinalSaleUnitCents : calc.finalSaleUnitCents,
+        unitCostCents: calc.landedUnitCostCents,
+        discountPct: isRestrictedSeller ? calc.effectiveDiscPct : 0,
       };
     });
     onPassToFormalQuote(prepared, addVat21);
@@ -442,7 +486,9 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
         item: fakeCandidate,
         quantity: 1,
         selectedSupplierId: -99,
-        marginPct: globalMarginPct,
+        selectedOptionKey: '-99_-99',
+        marginPct: isRestrictedSeller ? FIXED_COMPANY_MARGIN_PCT : globalMarginPct,
+        discountPct: isRestrictedSeller ? globalDiscountPct : 0,
         customLandedCostCents: null,
         customSupplierLabel: null,
       },
@@ -581,51 +627,103 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
         )}
       </div>
 
-      {/* 2. Barra de Control de Rentabilidad Comercial */}
+      {/* 2. Barra de Control Comercial (Rentabilidad para Admin / Descuento hasta 10% para Pablo) */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <div className="p-2 bg-orange-50 text-orange-600 rounded-lg">
-              <TrendingUp className="h-4 w-4" />
+        {isRestrictedSeller ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <div className="p-2 bg-orange-50 text-orange-600 rounded-lg">
+                <TrendingUp className="h-4 w-4" />
+              </div>
+              <div>
+                <p className="text-xs font-bold text-slate-900">
+                  Descuento Comercial Habilitado (máx. {maxAllowedDiscountPct}%)
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  La rentabilidad base es fija ({FIXED_COMPANY_MARGIN_PCT}%). Tu perfil permite bonificar hasta un {maxAllowedDiscountPct}%.
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="text-xs font-bold text-slate-900">Rentabilidad a Aplicar (%)</p>
-              <p className="text-[11px] text-slate-500">
-                Calculada sobre el costo del proveedor elegido puesto en Bariloche
-              </p>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={0}
+                max={maxAllowedDiscountPct}
+                step={1}
+                value={globalDiscountPct}
+                onChange={(e) =>
+                  applyGlobalDiscountToAll(
+                    Math.max(0, Math.min(maxAllowedDiscountPct, Number(e.target.value) || 0)),
+                  )
+                }
+                className="w-20 px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono text-xs font-black text-slate-900 focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
+              />
+              <span className="text-xs font-bold text-slate-600">% dto.</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              {QUICK_SELLER_DISCOUNTS.filter((d) => d <= maxAllowedDiscountPct).map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => applyGlobalDiscountToAll(pct)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer active:scale-96 transition-all ${
+                    globalDiscountPct === pct
+                      ? 'bg-orange-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {pct === 0 ? 'Sin dto.' : `-${pct}%`}
+                </button>
+              ))}
             </div>
           </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <div className="p-2 bg-orange-50 text-orange-600 rounded-lg">
+                <TrendingUp className="h-4 w-4" />
+              </div>
+              <div>
+                <p className="text-xs font-bold text-slate-900">Rentabilidad a Aplicar (%)</p>
+                <p className="text-[11px] text-slate-500">
+                  Calculada sobre el costo del proveedor elegido puesto en Bariloche
+                </p>
+              </div>
+            </div>
 
-          <div className="flex items-center gap-1.5">
-            <input
-              type="number"
-              min={0}
-              max={500}
-              step={1}
-              value={globalMarginPct}
-              onChange={(e) => applyGlobalMarginToAll(Math.max(0, Number(e.target.value) || 0))}
-              className="w-20 px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono text-xs font-black text-slate-900 focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
-            />
-            <span className="text-xs font-bold text-slate-600">%</span>
-          </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={0}
+                max={500}
+                step={1}
+                value={globalMarginPct}
+                onChange={(e) => applyGlobalMarginToAll(Math.max(0, Number(e.target.value) || 0))}
+                className="w-20 px-2.5 py-1.5 border border-slate-300 rounded-lg font-mono text-xs font-black text-slate-900 focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
+              />
+              <span className="text-xs font-bold text-slate-600">%</span>
+            </div>
 
-          <div className="flex flex-wrap items-center gap-1">
-            {QUICK_MARGINS.map((pct) => (
-              <button
-                key={pct}
-                type="button"
-                onClick={() => applyGlobalMarginToAll(pct)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer active:scale-96 transition-all ${
-                  globalMarginPct === pct
-                    ? 'bg-orange-600 text-white shadow-2xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                +{pct}%
-              </button>
-            ))}
+            <div className="flex flex-wrap items-center gap-1">
+              {QUICK_MARGINS.map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  onClick={() => applyGlobalMarginToAll(pct)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer active:scale-96 transition-all ${
+                    globalMarginPct === pct
+                      ? 'bg-orange-600 text-white shadow-2xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  +{pct}%
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2.5">
           {lines.length > 0 && (
@@ -701,6 +799,11 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
                       <span className="font-mono text-xs font-black text-slate-900 bg-slate-100 px-2 py-0.5 rounded">
                         {line.item.sku}
                       </span>
+                      {line.item.description2 && line.item.description2 !== line.item.sku && (
+                        <span className="font-mono text-[11px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                          Orig: {line.item.description2}
+                        </span>
+                      )}
                       {line.item.brand && (
                         <span className="text-[11px] font-bold text-orange-700 bg-orange-50 border border-orange-200 px-2 py-0.5 rounded">
                           {line.item.brand}
@@ -757,42 +860,74 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
                       />
                     </div>
 
-                    <div>
-                      <label className="block text-[10px] font-bold text-orange-700 uppercase">
-                        Rentab. %
-                      </label>
-                      <div className="flex items-center gap-1 mt-0.5">
-                        <input
-                          type="number"
-                          min={0}
-                          max={500}
-                          step={1}
-                          value={line.marginPct}
-                          onChange={(e) => {
-                            const m = Math.max(0, Number(e.target.value) || 0);
-                            setLines((prev) =>
-                              prev.map((l) =>
-                                l.item.key === line.item.key ? { ...l, marginPct: m } : l,
-                              ),
-                            );
-                          }}
-                          className="w-18 px-2 py-1 bg-white border border-orange-300 rounded-lg font-mono text-xs font-black text-orange-700 text-center"
-                        />
-                        <span className="text-xs font-bold text-orange-700">%</span>
+                    {isRestrictedSeller ? (
+                      <div>
+                        <label className="block text-[10px] font-bold text-orange-700 uppercase">
+                          Dto. (máx {maxAllowedDiscountPct}%)
+                        </label>
+                        <div className="flex items-center gap-1 mt-0.5">
+                          <input
+                            type="number"
+                            min={0}
+                            max={maxAllowedDiscountPct}
+                            step={1}
+                            value={line.discountPct || 0}
+                            onChange={(e) => {
+                              const d = Math.max(
+                                0,
+                                Math.min(maxAllowedDiscountPct, Number(e.target.value) || 0),
+                              );
+                              setLines((prev) =>
+                                prev.map((l) =>
+                                  l.item.key === line.item.key ? { ...l, discountPct: d } : l,
+                                ),
+                              );
+                            }}
+                            className="w-16 px-2 py-1 bg-white border border-orange-300 rounded-lg font-mono text-xs font-black text-orange-700 text-center"
+                          />
+                          <span className="text-xs font-bold text-orange-700">%</span>
+                        </div>
                       </div>
-                    </div>
+                    ) : (
+                      <>
+                        <div>
+                          <label className="block text-[10px] font-bold text-orange-700 uppercase">
+                            Rentab. %
+                          </label>
+                          <div className="flex items-center gap-1 mt-0.5">
+                            <input
+                              type="number"
+                              min={0}
+                              max={500}
+                              step={1}
+                              value={line.marginPct}
+                              onChange={(e) => {
+                                const m = Math.max(0, Number(e.target.value) || 0);
+                                setLines((prev) =>
+                                  prev.map((l) =>
+                                    l.item.key === line.item.key ? { ...l, marginPct: m } : l,
+                                  ),
+                                );
+                              }}
+                              className="w-18 px-2 py-1 bg-white border border-orange-300 rounded-lg font-mono text-xs font-black text-orange-700 text-center"
+                            />
+                            <span className="text-xs font-bold text-orange-700">%</span>
+                          </div>
+                        </div>
 
-                    <div className="pl-2 border-l border-slate-200">
-                      <p className="text-[10px] font-bold text-emerald-700 uppercase">
-                        Ganancia Renglón
-                      </p>
-                      <p className="font-mono text-xs font-black text-emerald-700 mt-0.5">
-                        +{formatARS(calc.lineProfitTotalCents)}
-                      </p>
-                      <p className="text-[10px] text-slate-500 font-mono">
-                        (+{formatARS(calc.unitProfitCents)} c/u)
-                      </p>
-                    </div>
+                        <div className="pl-2 border-l border-slate-200">
+                          <p className="text-[10px] font-bold text-emerald-700 uppercase">
+                            Ganancia Renglón
+                          </p>
+                          <p className="font-mono text-xs font-black text-emerald-700 mt-0.5">
+                            +{formatARS(calc.lineProfitTotalCents)}
+                          </p>
+                          <p className="text-[10px] text-slate-500 font-mono">
+                            (+{formatARS(calc.unitProfitCents)} c/u)
+                          </p>
+                        </div>
+                      </>
+                    )}
 
                     <div className="pl-2 border-l border-slate-200">
                       <p className="text-[10px] font-bold text-slate-700 uppercase">
@@ -840,22 +975,28 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                     {line.item.supplierOptions.map((opt) => {
+                      const optKey = opt.optionKey || `${opt.supplierId}_${opt.optionId}`;
                       const isSelected =
                         line.customLandedCostCents === null &&
-                        opt.supplierId === line.selectedSupplierId;
+                        (line.selectedOptionKey
+                          ? line.selectedOptionKey === optKey
+                          : opt.supplierId === line.selectedSupplierId);
+                      const effMargin = isRestrictedSeller ? FIXED_COMPANY_MARGIN_PCT : line.marginPct;
+                      const effDisc = Math.max(0, Math.min(maxAllowedDiscountPct, line.discountPct || 0));
                       const previewSaleUnit = Math.round(
                         opt.landedUnitCostCents *
-                          (1 + line.marginPct / 100) *
+                          (1 + effMargin / 100) *
+                          (1 - effDisc / 100) *
                           (addVat21 ? 1.21 : 1),
                       );
 
                       const arrivalText =
                         opt.estimatedArrivalLabel ||
-                        formatEstimatedBarilocheArrival(opt.leadTimeDays || 3).fullLabel;
+                        formatEstimatedBarilocheArrival(opt.leadTimeDays || 2).fullLabel;
 
                       return (
                         <button
-                          key={`${opt.supplierId}_${opt.optionId}`}
+                          key={optKey}
                           type="button"
                           onClick={() =>
                             setLines((prev) =>
@@ -864,6 +1005,7 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
                                   ? {
                                       ...l,
                                       selectedSupplierId: opt.supplierId,
+                                      selectedOptionKey: optKey,
                                       customLandedCostCents: null,
                                       customSupplierLabel: null,
                                     }
@@ -879,6 +1021,7 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
                         >
                           <div className="flex items-center justify-between gap-1.5">
                             <span className="text-xs font-bold text-slate-900 truncate">
+                              {opt.supplierLegacyCode ? `[${opt.supplierLegacyCode}] ` : ''}
                               {opt.supplierName}
                             </span>
                             <div className="flex items-center gap-1 shrink-0">
@@ -898,7 +1041,9 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
 
                           <p className="text-[10px] text-slate-500 truncate mt-0.5">
                             Marca: <strong>{opt.brandOffered || line.item.brand || '-'}</strong> · Cód:{' '}
-                            <span className="font-mono">{opt.supplierCode || line.item.sku}</span>
+                            <span className="font-mono font-semibold text-slate-700">
+                              {opt.supplierCode || line.item.sku}
+                            </span>
                           </p>
 
                           <div className="mt-1 flex items-center justify-between gap-1 text-[10px]">
@@ -915,26 +1060,43 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
                               <span>{arrivalText}</span>
                             </span>
                             {opt.supplierCity && (
-                              <span className="text-slate-400 truncate">{opt.supplierCity}</span>
+                              <span className="text-slate-500 truncate">
+                                {opt.supplierCity}
+                                {opt.freightFixedCents && opt.freightFixedCents > 0
+                                  ? ` · Flete ${formatARS(opt.freightFixedCents)}`
+                                  : ''}
+                              </span>
                             )}
                           </div>
 
                           <div className="mt-1.5 pt-1.5 border-t border-slate-200/80 flex items-baseline justify-between gap-2">
-                            <div>
-                              <span className="text-[10px] text-slate-500 block">
-                                Costo c/flete (+{opt.freightPct}%)
-                              </span>
-                              <span className="font-mono text-xs font-black text-slate-900">
-                                {opt.landedUnitCostCents > 0
-                                  ? formatARS(opt.landedUnitCostCents)
-                                  : 'Sin costo cargado'}
-                              </span>
-                            </div>
+                            {!isRestrictedSeller ? (
+                              <div>
+                                <span className="text-[10px] text-slate-500 block">
+                                  Costo c/flete (+{opt.freightPct}%)
+                                </span>
+                                <span className="font-mono text-xs font-black text-slate-900">
+                                  {opt.landedUnitCostCents > 0
+                                    ? formatARS(opt.landedUnitCostCents)
+                                    : 'Sin costo cargado'}
+                                </span>
+                              </div>
+                            ) : (
+                              <div>
+                                <span className="text-[10px] text-slate-500 block">
+                                  Precio venta sugerido
+                                </span>
+                              </div>
+                            )}
 
                             {opt.landedUnitCostCents > 0 && (
                               <div className="text-right">
                                 <span className="text-[10px] text-orange-700 block">
-                                  Venta (+{line.marginPct}%)
+                                  {isRestrictedSeller
+                                    ? effDisc > 0
+                                      ? `Con -${effDisc}% dto.`
+                                      : 'Precio lista'
+                                    : `Venta (+${line.marginPct}%)`}
                                 </span>
                                 <span className="font-mono text-xs font-bold text-orange-700">
                                   {formatARS(previewSaleUnit)}
@@ -953,24 +1115,28 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
 
           {/* 4. Resumen Final de Rentabilidad y Conversión a Presupuesto Formal */}
           <div className="bg-slate-900 text-white rounded-xl p-4 shadow-lg border border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="grid grid-cols-3 gap-4 sm:gap-8">
-              <div>
-                <p className="text-[10px] text-slate-400 uppercase font-semibold">
-                  Costo Total Proveedor
-                </p>
-                <p className="font-mono text-sm sm:text-base font-bold text-slate-200 mt-0.5">
-                  {formatARS(totals.costCents)}
-                </p>
-              </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-8">
+              {!isRestrictedSeller && (
+                <>
+                  <div>
+                    <p className="text-[10px] text-slate-400 uppercase font-semibold">
+                      Costo Total Proveedor
+                    </p>
+                    <p className="font-mono text-sm sm:text-base font-bold text-slate-200 mt-0.5">
+                      {formatARS(totals.costCents)}
+                    </p>
+                  </div>
 
-              <div>
-                <p className="text-[10px] text-emerald-400 uppercase font-semibold">
-                  Ganancia Neta (+{avgMarginPct}%)
-                </p>
-                <p className="font-mono text-sm sm:text-base font-black text-emerald-400 mt-0.5">
-                  +{formatARS(totals.profitCents)}
-                </p>
-              </div>
+                  <div>
+                    <p className="text-[10px] text-emerald-400 uppercase font-semibold">
+                      Ganancia Neta (+{avgMarginPct}%)
+                    </p>
+                    <p className="font-mono text-sm sm:text-base font-black text-emerald-400 mt-0.5">
+                      +{formatARS(totals.profitCents)}
+                    </p>
+                  </div>
+                </>
+              )}
 
               <div>
                 <p className="text-[10px] text-orange-300 uppercase font-semibold">

@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Printer,
   X,
@@ -19,6 +20,7 @@ import {
   type QuoteDetail,
   formatWhatsAppPhone,
   buildWhatsAppQuoteMessage,
+  buildEmailQuoteBody,
   buildMailtoQuoteUrl,
   buildGmailComposeQuoteUrl,
 } from '../../shared/quotes';
@@ -37,8 +39,10 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
   onQuoteSent,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [copiedMailVoucher, setCopiedMailVoucher] = useState(false);
   const [recipientEmail, setRecipientEmail] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
+  const voucherRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (quote && isOpen) {
@@ -88,14 +92,39 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
+  const handleCopyEmailVoucher = async () => {
+    const plain = buildEmailQuoteBody(quote);
+    try {
+      if (voucherRef.current && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        const htmlContent = `<div style="font-family: Arial, sans-serif; color: #0f172a; max-width: 780px;">${voucherRef.current.innerHTML}</div>`;
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/html': new Blob([htmlContent], { type: 'text/html' }),
+            'text/plain': new Blob([plain], { type: 'text/plain' }),
+          }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(plain);
+      }
+      setCopiedMailVoucher(true);
+      setTimeout(() => setCopiedMailVoucher(false), 2600);
+    } catch {
+      await navigator.clipboard.writeText(plain).catch(() => {});
+      setCopiedMailVoucher(true);
+      setTimeout(() => setCopiedMailVoucher(false), 2600);
+    }
+  };
+
   const handleSendMailto = () => {
     markAsSentIfNeeded();
+    handleCopyEmailVoucher();
     const url = buildMailtoQuoteUrl(quote, recipientEmail);
     window.location.href = url;
   };
 
   const handleOpenGmailWeb = () => {
     markAsSentIfNeeded();
+    handleCopyEmailVoucher();
     const url = buildGmailComposeQuoteUrl(quote, recipientEmail);
     window.open(url, '_blank', 'noopener,noreferrer');
   };
@@ -112,10 +141,13 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
 
   const segNum = quote.trackingNumber || quote.quoteNumber.replace('COT-', 'SEG-');
 
-  return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 print:p-0 print:static print:bg-white print:overflow-visible">
+  const modalNode = (
+    <div
+      id="quote-voucher-print-portal"
+      className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 print:p-0 print:static print:bg-white print:overflow-visible"
+    >
       <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-4xl flex flex-col overflow-hidden max-h-[96vh] print:max-h-none print:shadow-none print:border-none print:w-full print:rounded-none">
-        {/* Barra superior de envío rápido de Comprobante Interno (no-print) */}
+        {/* Barra superior interna (NUNCA se imprime ni se envía por mail; el envío corta desde HUGO REPUESTOS hacia abajo) */}
         <div className="bg-slate-900 text-white px-5 py-3.5 space-y-3 no-print border-b border-slate-800">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -124,10 +156,10 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
               </div>
               <div>
                 <h3 className="text-sm font-bold">
-                  Comprobante Interno de Presupuesto {quote.quoteNumber}
+                  Vista Interna · Presupuesto {quote.quoteNumber}
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Cliente: {quote.customerName} · Seguimiento: {segNum}
+                  Seguimiento interno: {segNum} · Al enviar por Mail o imprimir se recorta desde HUGO REPUESTOS hacia abajo
                 </p>
               </div>
             </div>
@@ -140,14 +172,14 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
                 title="Enviar comprobante interno por WhatsApp"
               >
                 <MessageCircle className="h-4 w-4" />
-                <span>Enviar por WhatsApp</span>
+                <span>WhatsApp</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleSendMailto}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold rounded-lg shadow-xs transition-all active:scale-96 cursor-pointer"
-                title="Enviar comprobante interno por Correo Electrónico"
+                title="Enviar comprobante recortado desde HUGO REPUESTOS hacia abajo por Mail"
               >
                 <Mail className="h-4 w-4" />
                 <span>Enviar por Mail</span>
@@ -157,7 +189,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
                 type="button"
                 onClick={handleOpenGmailWeb}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold rounded-lg transition-all active:scale-96 cursor-pointer"
-                title="Abrir redacción directa en Gmail Web con el comprobante cargado"
+                title="Abrir Gmail Web con el comprobante recortado desde HUGO REPUESTOS hacia abajo"
               >
                 <Send className="h-3.5 w-3.5 text-sky-400" />
                 <span>Gmail Web</span>
@@ -165,9 +197,28 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
 
               <button
                 type="button"
+                onClick={handleCopyEmailVoucher}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold rounded-lg transition-all active:scale-96 cursor-pointer"
+                title="Copia únicamente desde HUGO REPUESTOS hacia abajo listo para pegar en el cuerpo del mail"
+              >
+                {copiedMailVoucher ? (
+                  <>
+                    <Check className="h-4 w-4 text-emerald-400" />
+                    <span className="text-emerald-400">Comprobante copiado</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-4 w-4 text-sky-400" />
+                    <span>Copiar p/ Mail</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={handleCopyWhatsApp}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium rounded-lg transition-all active:scale-96 cursor-pointer"
-                title="Copiar comprobante formateado"
+                title="Copiar texto para WhatsApp"
               >
                 {copied ? (
                   <>
@@ -177,7 +228,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
                 ) : (
                   <>
                     <Copy className="h-4 w-4" />
-                    <span>Copiar</span>
+                    <span>Copiar WA</span>
                   </>
                 )}
               </button>
@@ -228,8 +279,12 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
           </div>
         </div>
 
-        {/* Hoja oficial de Comprobante Interno de Presupuesto imprimible */}
-        <div className="flex-1 overflow-y-auto p-6 md:p-8 space-y-6 text-slate-900 print:p-4 print:space-y-4 print:overflow-visible">
+        {/* Hoja oficial de Comprobante Interno recortada estrictamente desde HUGO REPUESTOS hacia abajo */}
+        <div
+          ref={voucherRef}
+          id="quote-internal-voucher"
+          className="flex-1 overflow-y-auto p-6 md:p-8 space-y-6 text-slate-900 print:p-4 print:space-y-4 print:overflow-visible"
+        >
           <div className="flex flex-col sm:flex-row justify-between items-start gap-4 pb-6 border-b-2 border-slate-800 print:pb-3">
             <div className="flex items-start gap-4">
               <Logo theme="light" className="h-14 w-auto object-contain" />
@@ -256,13 +311,10 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
 
             <div className="sm:text-right bg-slate-50 border border-slate-200 rounded-lg p-3 min-w-[225px] print:bg-transparent print:border-slate-300">
               <div className="inline-block bg-orange-600 text-white font-mono font-bold text-[11px] px-2.5 py-0.5 rounded tracking-wider uppercase mb-1">
-                COMPROBANTE INTERNO
+                PRESUPUESTO
               </div>
               <p className="text-2xl font-black text-slate-900 font-mono tracking-tight">
                 {quote.quoteNumber}
-              </p>
-              <p className="text-[11px] font-mono font-bold text-slate-600">
-                Seguimiento: {segNum}
               </p>
               <div className="text-[11px] text-slate-600 space-y-0.5 mt-1 font-sans">
                 <p>
@@ -270,9 +322,6 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
                 </p>
                 <p>
                   <span className="font-semibold">Validez:</span> {quote.validDays} días corridos (hasta {formatDate(quote.validUntil)})
-                </p>
-                <p>
-                  <span className="font-semibold">Asesor:</span> {quote.userName}
                 </p>
               </div>
             </div>
@@ -473,4 +522,6 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 };

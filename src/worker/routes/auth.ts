@@ -61,7 +61,7 @@ authRoutes.post('/login', async (c) => {
   const ip = getClientIp(c);
 
   const user = await db.prepare(
-    `SELECT id, username, display_name, password_hash, role, active, failed_attempts, locked_until, allowed_modules
+    `SELECT id, username, display_name, password_hash, role, active, failed_attempts, locked_until, max_discount_pct, allowed_modules
      FROM users
      WHERE username = ?`,
   )
@@ -75,6 +75,7 @@ authRoutes.post('/login', async (c) => {
       active: number;
       failed_attempts: number;
       locked_until: string | null;
+      max_discount_pct: number | null;
       allowed_modules: string | null;
     }>();
 
@@ -146,6 +147,7 @@ authRoutes.post('/login', async (c) => {
       username: user.username,
       displayName: user.display_name,
       role: user.role,
+      maxDiscountPct: user.role === 'admin' ? 100 : (user.max_discount_pct ?? 10),
       allowedModules: parseAllowedModules(user.allowed_modules),
     },
     token, // También se entrega en JSON por si el cliente necesita enviarlo como Bearer

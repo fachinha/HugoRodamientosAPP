@@ -43,8 +43,22 @@ export class StockService {
     quantity: number;
     kind: 'purchase' | 'initial';
     reason?: string | null;
+    supplierId?: number | null;
+    supplierName?: string | null;
+    supplierCode?: string | null;
+    unitCostCents?: number | null;
   }): Promise<{ movement: MovementListItem; currentStock: number }> {
-    const { idempotencyKey, productId, quantity, kind, reason } = params;
+    const {
+      idempotencyKey,
+      productId,
+      quantity,
+      kind,
+      reason,
+      supplierId,
+      supplierName,
+      supplierCode,
+      unitCostCents,
+    } = params;
     if (quantity <= 0) throw Errors.badRequest('La cantidad debe ser mayor a 0');
 
     // 1. Verificar idempotencia
@@ -64,22 +78,87 @@ export class StockService {
 
     // 2. Obtener producto actual
     const product = await this.ctx.db
-      .prepare('SELECT id, sku, name, stock, active FROM products WHERE id = ?')
+      .prepare('SELECT id, sku, name, brand, stock, cost_cents, supplier_code, active FROM products WHERE id = ?')
       .bind(productId)
-      .first<{ id: number; sku: string; name: string; stock: number; active: number }>();
+      .first<{
+        id: number;
+        sku: string;
+        name: string;
+        brand: string | null;
+        stock: number;
+        cost_cents: number | null;
+        supplier_code: string | null;
+        active: number;
+      }>();
 
     if (!product) throw Errors.notFound('El producto');
     if (product.active !== 1) throw Errors.badRequest('No se puede modificar el stock de un producto inactivo.');
 
+    // Resolver proveedor si se indicó para diferenciar el ingreso
+    let resolvedSup: {
+      id: number;
+      name: string;
+      legacy_code: string | null;
+      freight_pct: number;
+      lead_time_days: number;
+    } | null = null;
+    if (supplierId) {
+      resolvedSup = await this.ctx.db
+        .prepare('SELECT id, name, legacy_code, freight_pct, lead_time_days FROM suppliers WHERE id = ?')
+        .bind(supplierId)
+        .first<any>();
+    } else if (supplierName?.trim()) {
+      resolvedSup = await this.ctx.db
+        .prepare('SELECT id, name, legacy_code, freight_pct, lead_time_days FROM suppliers WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1')
+        .bind(supplierName.trim())
+        .first<any>();
+    }
+
+    const supTagParts: string[] = [];
+    if (resolvedSup) {
+      supTagParts.push(
+        resolvedSup.legacy_code
+          ? `Prov. ${resolvedSup.legacy_code} - ${resolvedSup.name}`
+          : `Prov. ${resolvedSup.name}`,
+      );
+    } else if (supplierName?.trim()) {
+      supTagParts.push(`Prov. ${supplierName.trim()}`);
+    }
+    if (supplierCode?.trim()) {
+      supTagParts.push(`Cód: ${supplierCode.trim()}`);
+    }
+    const supPrefix = supTagParts.length > 0 ? `[${supTagParts.join(' · ')}] ` : '';
+    const finalReason = `${supPrefix}${reason?.trim() || (kind === 'purchase' ? 'Entrada de mercadería' : 'Stock inicial')}`.slice(0, 500);
+
     const now = nowIso();
     const stockBefore = product.stock;
     const stockAfter = stockBefore + quantity;
+    const effectiveCost = unitCostCents && unitCostCents > 0 ? unitCostCents : product.cost_cents;
 
-    // 3. Ejecutar batch atómico
-    const batch = [
+    // 3. Ejecutar batch atómico (incluyendo actualización de opción del proveedor si aplica)
+    const batch: D1PreparedStatement[] = [
       this.ctx.db
-        .prepare('UPDATE products SET stock = stock + ?, last_movement_at = ?, last_purchase_at = ?, updated_at = ? WHERE id = ?')
-        .bind(quantity, now, now, now, productId),
+        .prepare(
+          `UPDATE products
+           SET stock = stock + ?,
+               cost_cents = COALESCE(?, cost_cents),
+               supplier_name = COALESCE(?, supplier_name),
+               supplier_legacy_code = COALESCE(?, supplier_legacy_code),
+               last_movement_at = ?,
+               last_purchase_at = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          quantity,
+          unitCostCents && unitCostCents > 0 ? unitCostCents : null,
+          resolvedSup?.name || (supplierName?.trim() || null),
+          resolvedSup?.legacy_code || null,
+          now,
+          now,
+          now,
+          productId,
+        ),
       this.ctx.db
         .prepare(
           `INSERT INTO stock_movements (
@@ -93,18 +172,52 @@ export class StockService {
           stockBefore,
           stockAfter,
           this.ctx.user.id,
-          reason || (kind === 'purchase' ? 'Entrada de mercadería' : 'Stock inicial'),
+          finalReason,
           idempotencyKey,
           now,
         ),
+    ];
+
+    if (resolvedSup) {
+      batch.push(
+        this.ctx.db
+          .prepare(
+            `INSERT INTO product_supplier_options (
+              product_id, supplier_id, supplier_name, supplier_code, brand_offered,
+              unit_cost_cents, freight_pct, lead_time_days, is_preferred, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            ON CONFLICT(product_id, supplier_id) DO UPDATE SET
+              supplier_code = COALESCE(excluded.supplier_code, product_supplier_options.supplier_code),
+              unit_cost_cents = CASE WHEN excluded.unit_cost_cents > 0 THEN excluded.unit_cost_cents ELSE product_supplier_options.unit_cost_cents END,
+              updated_at = excluded.updated_at`,
+          )
+          .bind(
+            productId,
+            resolvedSup.id,
+            resolvedSup.name,
+            supplierCode?.trim() || product.supplier_code || product.sku,
+            product.brand || null,
+            effectiveCost || 0,
+            resolvedSup.freight_pct ?? 5.5,
+            resolvedSup.lead_time_days ?? 2,
+            now,
+          ),
+      );
+    }
+
+    batch.push(
       auditStmt(this.ctx, `stock.entry_${kind}`, 'products', productId, {
         quantity,
         stockBefore,
         stockAfter,
-        reason,
+        supplierId: resolvedSup?.id ?? null,
+        supplierName: resolvedSup?.name ?? supplierName ?? null,
+        supplierCode: supplierCode ?? null,
+        unitCostCents: unitCostCents ?? null,
+        reason: finalReason,
         idempotencyKey,
       }),
-    ];
+    );
 
     try {
       const results = await this.ctx.db.batch(batch);

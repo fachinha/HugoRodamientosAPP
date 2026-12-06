@@ -133,6 +133,7 @@ export type OfficialAccountInput = z.infer<typeof officialAccountSchema>;
 // ---------------------------------------------------------------------------
 const productBase = {
   sku: trimmed(1, 64, 'El SKU / código interno').regex(CODE_PATTERN, 'SKU con caracteres inválidos'),
+  description2: optionalText(80, 'La Descripción 2 / código original'),
   name: trimmed(1, 200, 'El nombre'),
   description: optionalText(2000, 'La descripción'),
   brand: optionalText(80, 'La marca'),
@@ -216,6 +217,10 @@ export const stockEntrySchema = z.object({
   quantity: qty('La cantidad', 1),
   kind: z.enum(['purchase', 'initial']).default('purchase'),
   reason: optionalText(500, 'La observación'),
+  supplierId: z.number().int().positive().nullish(),
+  supplierName: optionalText(120, 'El proveedor'),
+  supplierCode: optionalText(80, 'El código en el proveedor'),
+  unitCostCents: cents('El costo unitario').nullish().transform((v) => (v === undefined ? null : v)),
 });
 
 export const stockAdjustmentSchema = z.object({

@@ -1,0 +1,581 @@
+import React, { useState, useEffect } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  X,
+  Sparkles,
+  Upload,
+  ExternalLink,
+  Copy,
+  Check,
+  RefreshCw,
+  Loader2,
+  Building2,
+  KeyRound,
+  FileSpreadsheet,
+  CheckCircle2,
+  AlertTriangle,
+} from 'lucide-react';
+import { apiFetch } from '../api/client';
+import { formatARS } from '../../shared/money';
+import type { SupplierDetail } from '../../shared/replenishment';
+import type { ParsedSupplierPricePreviewItem } from '../../worker/services/supplier-prices.service';
+
+interface SupplierPriceUpdaterModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  suppliers: SupplierDetail[];
+  initialSupplierId?: number | null;
+  onPricesUpdated: () => void;
+}
+
+export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps> = ({
+  isOpen,
+  onClose,
+  suppliers,
+  initialSupplierId,
+  onPricesUpdated,
+}) => {
+  const [selectedSupplierId, setSelectedSupplierId] = useState<number>(
+    initialSupplierId || suppliers[0]?.id || 1,
+  );
+  const [portalInfo, setPortalInfo] = useState<{
+    portalUrl: string | null;
+    portalUser: string | null;
+    portalPass: string | null;
+    hasCredentials: boolean;
+    lastPriceSyncAt: string | null;
+  } | null>(null);
+  const [loadingPortal, setLoadingPortal] = useState(false);
+  const [portalSyncMsg, setPortalSyncMsg] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<'user' | 'pass' | null>(null);
+
+  const [supplierDiscountPct, setSupplierDiscountPct] = useState<number>(0);
+  const [targetMarginPct, setTargetMarginPct] = useState<number>(45);
+  const [updateCounterPrices, setUpdateCounterPrices] = useState<boolean>(true);
+  const [pastedText, setPastedText] = useState<string>('');
+  const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
+
+  const [parsing, setParsing] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const [previewResult, setPreviewResult] = useState<{
+    aiEngineUsed: string;
+    totalExtracted: number;
+    matchedCount: number;
+    unmatchedCount: number;
+    items: ParsedSupplierPricePreviewItem[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const defaultSup =
+      initialSupplierId ||
+      suppliers.find((s) => s.hasPortalCredentials)?.id ||
+      suppliers[0]?.id ||
+      1;
+    setSelectedSupplierId(defaultSup);
+    setPreviewResult(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setPortalSyncMsg(null);
+    setSelectedFileName(null);
+    setPastedText('');
+  }, [isOpen, initialSupplierId, suppliers]);
+
+  useEffect(() => {
+    if (!isOpen || !selectedSupplierId) return;
+    setLoadingPortal(true);
+    setPortalSyncMsg(null);
+    apiFetch<any>(`/suppliers/${selectedSupplierId}/portal-info`)
+      .then((res) => setPortalInfo(res))
+      .catch(() => setPortalInfo(null))
+      .finally(() => setLoadingPortal(false));
+  }, [isOpen, selectedSupplierId]);
+
+  if (!isOpen) return null;
+
+  const selectedSupplier = suppliers.find((s) => s.id === selectedSupplierId) || null;
+
+  const handleCopyCredential = async (field: 'user' | 'pass', value: string | null) => {
+    if (!value) return;
+    await navigator.clipboard.writeText(value).catch(() => {});
+    setCopiedField(field);
+    window.setTimeout(() => setCopiedField(null), 2000);
+  };
+
+  const handleTestPortalConnection = async () => {
+    setLoadingPortal(true);
+    setPortalSyncMsg(null);
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch<{ message: string; portalUrl: string | null }>(
+        `/suppliers/${selectedSupplierId}/portal-sync`,
+        { method: 'POST' },
+      );
+      setPortalSyncMsg(res.message);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Error al verificar el portal del proveedor.');
+    } finally {
+      setLoadingPortal(false);
+    }
+  };
+
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setSelectedFileName(file.name);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setPreviewResult(null);
+    setParsing(true);
+
+    try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.pdf')) {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = '';
+        for (let i = 0; i < bytes.byteLength; i++) {
+          binary += String.fromCharCode(bytes[i]);
+        }
+        const pdfBase64 = btoa(binary);
+        const res = await apiFetch<any>(`/suppliers/${selectedSupplierId}/ai-price-parse`, {
+          method: 'POST',
+          body: JSON.stringify({
+            pdfBase64,
+            supplierDiscountPct,
+            targetMarginPct,
+          }),
+        });
+        setPreviewResult(res);
+      } else {
+        // Excel (.xlsx, .xls) o CSV leído directamente y mapeado con Claude IA
+        const buf = await file.arrayBuffer();
+        const wb = XLSX.read(buf, { type: 'array' });
+        const firstSheet = wb.Sheets[wb.SheetNames[0]];
+        const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, {
+          defval: '',
+        });
+
+        if (!rawRows || rawRows.length === 0) {
+          throw new Error('La planilla seleccionada no contiene filas legibles.');
+        }
+
+        const res = await apiFetch<any>(`/suppliers/${selectedSupplierId}/ai-price-parse`, {
+          method: 'POST',
+          body: JSON.stringify({
+            rawRows: rawRows.slice(0, 3000),
+            supplierDiscountPct,
+            targetMarginPct,
+          }),
+        });
+        setPreviewResult(res);
+      }
+    } catch (err: any) {
+      setErrorMsg(err.message || 'No se pudo leer la lista de precios.');
+    } finally {
+      setParsing(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleParsePastedText = async () => {
+    if (!pastedText.trim()) return;
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setPreviewResult(null);
+    setParsing(true);
+    try {
+      const res = await apiFetch<any>(`/suppliers/${selectedSupplierId}/ai-price-parse`, {
+        method: 'POST',
+        body: JSON.stringify({
+          rawText: pastedText,
+          supplierDiscountPct,
+          targetMarginPct,
+        }),
+      });
+      setPreviewResult(res);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'No se pudo analizar el texto con Claude IA.');
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  const handleApplyMatchedUpdates = async () => {
+    if (!previewResult) return;
+    const matchedItems = previewResult.items
+      .filter((it) => it.matchedProductId && it.newCostCents > 0)
+      .map((it) => ({
+        productId: it.matchedProductId as number,
+        supplierCode: it.supplierCode,
+        brand: it.brand,
+        newCostCents: it.newCostCents,
+        newSalePriceCents: it.suggestedPriceCents,
+      }));
+
+    if (matchedItems.length === 0) {
+      setErrorMsg('No hay artículos coincidentes en el catálogo para actualizar.');
+      return;
+    }
+
+    setApplying(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch<{
+        updatedOptionsCount: number;
+        updatedProductsCount: number;
+      }>(`/suppliers/${selectedSupplierId}/ai-price-apply`, {
+        method: 'POST',
+        body: JSON.stringify({
+          updateCounterPrices,
+          items: matchedItems,
+        }),
+      });
+      setSuccessMsg(
+        `Precios actualizados correctamente en ${selectedSupplier?.name}: ${res.updatedOptionsCount} costos de proveedor puestos al día.`,
+      );
+      setPreviewResult(null);
+      onPricesUpdated();
+    } catch (err: any) {
+      setErrorMsg(err.message || 'Error al aplicar la actualización de precios.');
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-4xl w-full max-h-[94vh] flex flex-col overflow-hidden">
+        {/* Encabezado */}
+        <div className="p-5 bg-slate-900 text-white flex items-start justify-between gap-4 border-b border-slate-800">
+          <div>
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Sparkles className="h-5 w-5 text-orange-400 shrink-0" />
+              <span>Actualizador de Precios de Proveedores con IA (Claude)</span>
+            </h3>
+            <p className="text-xs text-slate-300 mt-1">
+              Conectá con los portales de tus proveedores o subí su lista Excel, CSV, PDF o correo para poner al día costos y precios automáticamente.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="p-5 overflow-y-auto space-y-5 text-xs">
+          {/* 1. Selector de proveedor y acceso rápido a su portal */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 p-4 bg-slate-50 border border-slate-200 rounded-xl">
+            <div className="md:col-span-6 space-y-2">
+              <label className="block font-bold text-slate-800 flex items-center gap-1.5">
+                <Building2 className="h-4 w-4 text-orange-600" />
+                <span>Proveedor a actualizar</span>
+              </label>
+              <select
+                value={selectedSupplierId}
+                onChange={(e) => {
+                  setSelectedSupplierId(Number(e.target.value));
+                  setPreviewResult(null);
+                  setSuccessMsg(null);
+                  setErrorMsg(null);
+                }}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg font-bold text-slate-900"
+              >
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.legacyCode ? `[${s.legacyCode}] ` : ''}
+                    {s.name} ({s.city})
+                    {s.hasPortalCredentials ? ' · Portal conectado' : ''}
+                  </option>
+                ))}
+              </select>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                    Bonificación s/lista (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={90}
+                    step={0.5}
+                    value={supplierDiscountPct}
+                    onChange={(e) => setSupplierDiscountPct(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                    Rentabilidad sugerida (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={300}
+                    step={1}
+                    value={targetMarginPct}
+                    onChange={(e) => setTargetMarginPct(Math.max(5, Number(e.target.value) || 45))}
+                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Tarjeta de credenciales de portal configuradas */}
+            <div className="md:col-span-6 bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col justify-between space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5 text-orange-600" />
+                  <span>Cuenta del Portal del Proveedor</span>
+                </span>
+                {portalInfo?.lastPriceSyncAt && (
+                  <span className="text-[10px] text-emerald-700 font-semibold">
+                    Últ. act.: {new Date(portalInfo.lastPriceSyncAt).toLocaleDateString('es-AR')}
+                  </span>
+                )}
+              </div>
+
+              {loadingPortal ? (
+                <div className="py-3 text-slate-400 flex items-center gap-2">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>Consultando cuenta configurada...</span>
+                </div>
+              ) : portalInfo?.hasCredentials ? (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 bg-slate-50 px-2.5 py-1.5 rounded border border-slate-200">
+                    <span className="text-[11px] text-slate-600 truncate">
+                      Usuario: <strong className="font-mono text-slate-900">{portalInfo.portalUser}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCredential('user', portalInfo.portalUser)}
+                      className="text-[10px] font-bold text-orange-600 hover:text-orange-700 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {copiedField === 'user' ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                      <span>{copiedField === 'user' ? 'Copiado' : 'Copiar usuario'}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 bg-slate-50 px-2.5 py-1.5 rounded border border-slate-200">
+                    <span className="text-[11px] text-slate-600">
+                      Clave guardada: <strong className="font-mono text-slate-900">••••••••</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCredential('pass', portalInfo.portalPass)}
+                      className="text-[10px] font-bold text-orange-600 hover:text-orange-700 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {copiedField === 'pass' ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                      <span>{copiedField === 'pass' ? 'Clave copiada' : 'Copiar clave'}</span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleTestPortalConnection}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold text-[11px] cursor-pointer active:scale-96 transition-all"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5 text-orange-400" />
+                      <span>Verificar Portal / Sincronizar</span>
+                    </button>
+                    {portalInfo.portalUrl && (
+                      <a
+                        href={portalInfo.portalUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 rounded-lg font-bold text-[11px] active:scale-96 transition-all"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>Abrir Web de Precios</span>
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500">
+                  Este proveedor se actualiza por archivo Excel, CSV, PDF o texto de lista recibido por correo. Podés configurar usuario/clave en Editar Proveedor.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {portalSyncMsg && (
+            <div className="p-3 bg-sky-50 border border-sky-200 text-sky-900 rounded-xl text-xs leading-relaxed">
+              {portalSyncMsg}
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="p-3 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl text-xs flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {successMsg && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl text-xs font-semibold flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              <span>{successMsg}</span>
+            </div>
+          )}
+
+          {/* 2. Subida de Lista Excel / CSV / PDF o Pegado Rápido para Lectura con IA */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <label className="border-2 border-dashed border-orange-300 hover:border-orange-500 bg-orange-50/40 hover:bg-orange-50/70 rounded-xl p-5 flex flex-col items-center justify-center text-center cursor-pointer transition-all space-y-2">
+              <FileSpreadsheet className="h-8 w-8 text-orange-600" />
+              <div>
+                <p className="font-bold text-slate-900 text-sm">
+                  Subir Lista de Precios (.xlsx, .xls, .csv o .pdf)
+                </p>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Claude IA detecta automáticamente las columnas de código, código original y precios del proveedor.
+                </p>
+                {selectedFileName && (
+                  <p className="text-[11px] font-mono font-bold text-orange-700 mt-1">
+                    Archivo: {selectedFileName}
+                  </p>
+                )}
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-orange-600 text-white rounded-lg font-bold text-xs shadow-xs">
+                {parsing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                <span>{parsing ? 'Leyendo lista con Claude IA...' : 'Seleccionar Archivo'}</span>
+              </span>
+              <input
+                type="file"
+                accept=".xlsx,.xls,.csv,.pdf"
+                onChange={handleFileSelected}
+                disabled={parsing}
+                className="hidden"
+              />
+            </label>
+
+            <div className="border border-slate-200 rounded-xl p-4 space-y-2 flex flex-col justify-between bg-white">
+              <div>
+                <p className="font-bold text-slate-900">
+                  O pegá renglones copiados del portal web / mail del proveedor
+                </p>
+                <textarea
+                  rows={4}
+                  value={pastedText}
+                  onChange={(e) => setPastedText(e.target.value)}
+                  placeholder="Pegá acá filas copiadas del portal o correo (ej: VKBA 7535 SKF $ 92.400)..."
+                  className="w-full mt-1.5 px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={parsing || !pastedText.trim()}
+                onClick={handleParsePastedText}
+                className="self-end inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white rounded-lg font-bold text-xs cursor-pointer active:scale-96 transition-all"
+              >
+                {parsing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5 text-orange-400" />}
+                <span>Leer Precios con IA</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 3. Vista previa de precios leídos y botón de confirmación */}
+          {previewResult && (
+            <div className="border border-slate-200 rounded-xl overflow-hidden space-y-0">
+              <div className="p-3.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="font-bold text-xs">
+                    {previewResult.aiEngineUsed} · {previewResult.totalExtracted} renglones leídos
+                  </p>
+                  <p className="text-[11px] text-slate-300">
+                    Coincidentes en catálogo: <strong className="text-emerald-400">{previewResult.matchedCount}</strong> · Nuevos / sin match: {previewResult.unmatchedCount}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={updateCounterPrices}
+                      onChange={(e) => setUpdateCounterPrices(e.target.checked)}
+                      className="rounded text-orange-500"
+                    />
+                    <span>Actualizar también precio de venta sugerido (+{targetMarginPct}%)</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={applying || previewResult.matchedCount === 0}
+                    onClick={handleApplyMatchedUpdates}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-lg font-bold text-xs cursor-pointer active:scale-96 transition-all"
+                  >
+                    {applying ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+                    <span>Aplicar {previewResult.matchedCount} Actualizaciones</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="max-h-64 overflow-y-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-100 text-slate-600 uppercase text-[10px] font-bold sticky top-0">
+                    <tr>
+                      <th className="px-3 py-2">Cód. Prov / Orig</th>
+                      <th className="px-3 py-2">Artículo Vinculado</th>
+                      <th className="px-3 py-2 text-right">Costo Anterior</th>
+                      <th className="px-3 py-2 text-right">Nuevo Costo</th>
+                      <th className="px-3 py-2 text-right">Variación</th>
+                      <th className="px-3 py-2 text-right">Venta Sugerida</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {previewResult.items.slice(0, 150).map((it) => (
+                      <tr key={it.rowKey} className={it.matchedProductId ? 'bg-white' : 'bg-slate-50/70 text-slate-400'}>
+                        <td className="px-3 py-2 font-mono font-bold">
+                          {it.supplierCode}
+                          {it.originalCode && it.originalCode !== it.supplierCode && (
+                            <span className="block text-[10px] text-indigo-700">Orig: {it.originalCode}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 max-w-xs truncate">
+                          {it.matchedProductId ? (
+                            <span className="font-semibold text-slate-900">
+                              [{it.matchedSku}] {it.matchedName}
+                            </span>
+                          ) : (
+                            <span>Sin vincular: {it.description}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-slate-500">
+                          {it.currentCostCents ? formatARS(it.currentCostCents) : '—'}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-bold text-slate-900">
+                          {formatARS(it.newCostCents)}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-bold">
+                          {it.costDiffPct !== null ? (
+                            <span className={it.costDiffPct > 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                              {it.costDiffPct > 0 ? `+${it.costDiffPct}%` : `${it.costDiffPct}%`}
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-semibold text-orange-700">
+                          {it.suggestedPriceCents ? formatARS(it.suggestedPriceCents) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

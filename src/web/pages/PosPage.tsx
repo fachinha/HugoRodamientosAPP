@@ -143,7 +143,7 @@ export const PosPage: React.FC = () => {
     });
 
     apiFetch<any>('/settings').then((s) => {
-      setMaxSellerDiscount(s.maxSellerDiscountPct ?? 5);
+      setMaxSellerDiscount(user?.maxDiscountPct ?? s.maxSellerDiscountPct ?? 10);
     });
 
     apiFetch<{ rate: number; buyRate?: number; mode?: 'auto' | 'manual' }>('/settings/exchange-rate')
@@ -219,7 +219,7 @@ export const PosPage: React.FC = () => {
       setPredictiveLoading(true);
       try {
         const res = await apiFetch<any>(
-          `/products?q=${encodeURIComponent(predictiveQuery.trim())}&pageSize=8&active=1`
+          `/products?q=${encodeURIComponent(predictiveQuery.trim())}&pageSize=25&active=1`
         );
         setPredictiveResults(res.items || []);
         setShowPredictiveDropdown(true);
@@ -891,15 +891,21 @@ export const PosPage: React.FC = () => {
               <input
                 type="number"
                 min="0"
-                max="100"
+                max={user?.role === 'admin' ? 100 : (user?.maxDiscountPct ?? maxSellerDiscount ?? 10)}
                 value={discountPct}
-                onChange={(e) => setDiscountPct(Math.max(0, Math.min(100, Number(e.target.value))))}
+                onChange={(e) => {
+                  const limit =
+                    user?.role === 'admin' || supervisorAuthorized
+                      ? 100
+                      : (user?.maxDiscountPct ?? maxSellerDiscount ?? 10);
+                  setDiscountPct(Math.max(0, Math.min(limit, Number(e.target.value))));
+                }}
                 placeholder="0"
                 className="w-20 px-2 py-1.5 border border-slate-300 rounded-md text-xs text-center font-bold text-slate-900"
               />
               <span className="text-xs text-slate-500 font-medium">%</span>
               <span className="text-[10px] text-slate-500 leading-tight">
-                (Tope vendedor: {maxSellerDiscount || 5}%)
+                (Tope habilitado: {user?.role === 'admin' ? '100' : (user?.maxDiscountPct ?? maxSellerDiscount ?? 10)}%)
               </span>
             </div>
 

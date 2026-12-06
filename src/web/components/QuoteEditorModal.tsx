@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS, parseMoneyToCents, centsToInput } from '../../shared/money';
+import { useAuth } from '../context/AuthContext';
 import type {
   QuoteDetail,
   QuoteItemInput,
@@ -35,6 +36,7 @@ interface EditableQuoteItem {
   availability: ItemAvailability;
   quantity: number;
   unitPriceStr: string; // texto para edición en pantalla
+  unitCostCents?: number | null;
   discountPct: number;
 }
 
@@ -66,6 +68,8 @@ interface QuoteEditorModalProps {
     availability: ItemAvailability;
     quantity: number;
     unitPriceCents: number;
+    unitCostCents?: number | null;
+    discountPct?: number;
   }[] | null;
   initialIncludesTax?: boolean;
   onSaved: (savedQuote: QuoteDetail) => void;
@@ -80,6 +84,10 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
   initialIncludesTax,
   onSaved,
 }) => {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
+  const isRestrictedSeller = !isAdmin;
+  const maxAllowedDiscountPct = isAdmin ? 100 : (user?.maxDiscountPct ?? 10);
   // Cliente
   const [customerId, setCustomerId] = useState<number | null>(null);
   const [customerName, setCustomerName] = useState('');
@@ -166,6 +174,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
           availability: it.availability,
           quantity: it.quantity,
           unitPriceStr: centsToInput(it.unitPriceCents),
+          unitCostCents: it.unitCostCents ?? null,
           discountPct: it.discountPct || 0,
         })),
       );
@@ -210,7 +219,8 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
             availability: it.availability,
             quantity: it.quantity,
             unitPriceStr: centsToInput(it.unitPriceCents),
-            discountPct: 0,
+            unitCostCents: it.unitCostCents ?? null,
+            discountPct: Math.min(maxAllowedDiscountPct, Math.max(0, it.discountPct || 0)),
           })),
         );
       } else {
@@ -304,6 +314,13 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
   };
 
   const handleSelectCatalogProduct = (prod: any) => {
+    const rawPrice = prod.priceCents ?? prod.price_cents ?? 0;
+    const rawCost = prod.costCents ?? prod.cost_cents ?? null;
+    const landedCost =
+      rawCost && rawCost > 0
+        ? Math.round(rawCost * (1 + ((prod.freightPct ?? prod.freight_pct ?? 0) / 100)))
+        : null;
+
     const newItem: EditableQuoteItem = {
       productId: prod.id,
       sku: prod.sku || '',
@@ -311,7 +328,8 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
       brand: prod.brand || '',
       availability: prod.stock > 0 ? 'in_stock' : 'to_order',
       quantity: 1,
-      unitPriceStr: centsToInput(prod.price_cents || 0),
+      unitPriceStr: centsToInput(rawPrice),
+      unitCostCents: landedCost,
       discountPct: 0,
     };
 
@@ -374,18 +392,27 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
     );
   };
 
-  // Cálculos de totales
+  // Cálculos de totales y rentabilidad
   const calculatedItems = items.map((it) => {
     const unitPriceCents = parseMoneyToCents(it.unitPriceStr) || 0;
     const qty = Math.max(1, it.quantity || 1);
-    const discPct = Math.max(0, Math.min(100, it.discountPct || 0));
+    const discPct = Math.max(0, Math.min(maxAllowedDiscountPct, it.discountPct || 0));
     const gross = unitPriceCents * qty;
     const discount = Math.round((gross * discPct) / 100);
     const net = gross - discount;
+    const lineCost = it.unitCostCents && it.unitCostCents > 0 ? it.unitCostCents * qty : 0;
+    // Ingreso neto comparable sin IVA cuando los precios incluyen IVA, o neto directo cuando el IVA va desglosado
+    const netExTax = includesTax ? Math.round(net / 1.21) : net;
+    const lineProfit = lineCost > 0 ? net - lineCost : 0;
+    const lineProfitExTax = lineCost > 0 ? netExTax - lineCost : 0;
     return {
       gross,
       discount,
       net,
+      lineCost,
+      lineProfit,
+      lineProfitExTax,
+      hasCost: Boolean(it.unitCostCents && it.unitCostCents > 0),
     };
   });
 
@@ -397,6 +424,17 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
   const netSubtotalCents = subtotalCents - totalDiscountCents;
   const taxCents = includesTax ? 0 : Math.round(netSubtotalCents * 0.21);
   const totalCents = netSubtotalCents + taxCents;
+
+  const totalCostCents = calculatedItems.reduce((acc, it) => acc + it.lineCost, 0);
+  const costedNetSalesCents = calculatedItems.reduce(
+    (acc, it) => acc + (it.hasCost ? it.net : 0),
+    0,
+  );
+  const estimatedProfitCents = costedNetSalesCents - totalCostCents;
+  const estimatedMarkupPct =
+    totalCostCents > 0 ? Math.round((estimatedProfitCents / totalCostCents) * 1000) / 10 : 0;
+  const estimatedMarginOnSalePct =
+    costedNetSalesCents > 0 ? Math.round((estimatedProfitCents / costedNetSalesCents) * 1000) / 10 : 0;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -435,7 +473,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
         brand: it.brand.trim() || null,
         unitPriceCents: unitCents,
         quantity: Math.max(1, Number(it.quantity) || 1),
-        discountPct: Math.max(0, Math.min(100, Number(it.discountPct) || 0)),
+        discountPct: Math.max(0, Math.min(maxAllowedDiscountPct, Number(it.discountPct) || 0)),
         availability: it.availability,
       });
     }
@@ -912,22 +950,40 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                             type="text"
                             placeholder="0,00"
                             value={item.unitPriceStr}
+                            readOnly={isRestrictedSeller && Boolean(item.productId)}
+                            title={
+                              isRestrictedSeller && item.productId
+                                ? 'Tu perfil no permite modificar la rentabilidad del artículo; aplicá hasta 10% en la columna Dto %'
+                                : undefined
+                            }
                             onChange={(e) =>
                               handleUpdateItem(idx, { unitPriceStr: e.target.value })
                             }
-                            className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs text-right font-mono"
+                            className={`w-full px-2 py-1 border rounded text-xs text-right font-mono ${
+                              isRestrictedSeller && item.productId
+                                ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                                : 'bg-white border-slate-200'
+                            }`}
                           />
                         </td>
                         <td className="px-2 py-1.5">
                           <input
                             type="number"
                             min="0"
-                            max="100"
+                            max={maxAllowedDiscountPct}
                             placeholder="0"
                             value={item.discountPct || ''}
+                            title={
+                              isRestrictedSeller
+                                ? `Descuento comercial máximo permitido: ${maxAllowedDiscountPct}%`
+                                : undefined
+                            }
                             onChange={(e) =>
                               handleUpdateItem(idx, {
-                                discountPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                discountPct: Math.max(
+                                  0,
+                                  Math.min(maxAllowedDiscountPct, Number(e.target.value) || 0),
+                                ),
                               })
                             }
                             className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs text-right font-mono"
@@ -1037,11 +1093,18 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
               </div>
             </div>
 
-            {/* Cuadro de Totales (5 cols) */}
+            {/* Cuadro de Totales y Rentabilidad (5 cols) */}
             <div className="lg:col-span-5 bg-slate-900 text-white rounded-lg p-5 flex flex-col justify-between space-y-3 font-mono">
-              <h4 className="font-bold text-orange-400 uppercase tracking-wider text-xs font-sans">
-                Resumen de Cotización
-              </h4>
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="font-bold text-orange-400 uppercase tracking-wider text-xs font-sans">
+                  Resumen de Cotización
+                </h4>
+                {isRestrictedSeller && (
+                  <span className="text-[10px] font-sans font-semibold px-2 py-0.5 rounded bg-slate-800 text-amber-300 border border-slate-700">
+                    Dto. máx: {maxAllowedDiscountPct}%
+                  </span>
+                )}
+              </div>
 
               <div className="space-y-2 text-xs text-slate-300">
                 <div className="flex justify-between">
@@ -1051,7 +1114,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
 
                 {totalDiscountCents > 0 && (
                   <div className="flex justify-between text-emerald-400">
-                    <span>Descuentos:</span>
+                    <span>Descuentos aplicados:</span>
                     <span>- {formatARS(totalDiscountCents)}</span>
                   </div>
                 )}
@@ -1060,6 +1123,30 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                   <div className="flex justify-between text-slate-400">
                     <span>IVA (21%):</span>
                     <span>+ {formatARS(taxCents)}</span>
+                  </div>
+                )}
+
+                {isAdmin && totalCostCents > 0 && (
+                  <div className="mt-2 pt-2 border-t border-slate-800 space-y-1.5 bg-slate-950/70 p-2.5 rounded-lg border border-slate-800">
+                    <div className="flex justify-between text-[11px] text-slate-400">
+                      <span>Costo mercadería c/flete:</span>
+                      <span>{formatARS(totalCostCents)}</span>
+                    </div>
+                    <div className="flex justify-between items-center text-xs font-bold">
+                      <span className="text-emerald-400 font-sans">Rentabilidad obtenida:</span>
+                      <span
+                        className={
+                          estimatedProfitCents >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }
+                      >
+                        {estimatedProfitCents >= 0 ? '+' : ''}
+                        {formatARS(estimatedProfitCents)} ({estimatedMarkupPct >= 0 ? '+' : ''}
+                        {estimatedMarkupPct}%)
+                      </span>
+                    </div>
+                    <p className="text-[10px] text-slate-500 font-sans text-right">
+                      Margen s/venta: {estimatedMarginOnSalePct}%
+                    </p>
                   </div>
                 )}
               </div>

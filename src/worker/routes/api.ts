@@ -45,6 +45,7 @@ import { CopilotService } from '../services/copilot.service';
 import { CatalogsService } from '../services/catalogs.service';
 import { CurrentAccountsService } from '../services/current-accounts.service';
 import { ReplenishmentService } from '../services/replenishment.service';
+import { SupplierPricesService } from '../services/supplier-prices.service';
 import { FinanceAndPadronService } from '../services/finance-and-padron.service';
 import {
   customerCreateSchema,
@@ -958,6 +959,36 @@ apiRoutes.post('/suppliers/product-option', async (c) => {
   const service = new ReplenishmentService(createCtx(c));
   await service.upsertProductSupplierOption(body);
   return c.json({ ok: true });
+});
+
+apiRoutes.get('/suppliers/:id/portal-info', requireAdmin, async (c) => {
+  const id = Number(c.req.param('id'));
+  const service = new SupplierPricesService(createCtx(c));
+  const info = await service.getPortalInfoForAdmin(id);
+  return c.json(info);
+});
+
+apiRoutes.post('/suppliers/:id/portal-sync', requireAdmin, async (c) => {
+  const id = Number(c.req.param('id'));
+  const service = new SupplierPricesService(createCtx(c));
+  const res = await service.testAndSyncPortal(id);
+  return c.json(res);
+});
+
+apiRoutes.post('/suppliers/:id/ai-price-parse', requireAdmin, async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = (await c.req.json().catch(() => ({}))) as any;
+  const service = new SupplierPricesService(createCtx(c));
+  const res = await service.parsePriceListWithAi(id, body);
+  return c.json(res);
+});
+
+apiRoutes.post('/suppliers/:id/ai-price-apply', requireAdmin, async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = (await c.req.json().catch(() => ({}))) as any;
+  const service = new SupplierPricesService(createCtx(c));
+  const res = await service.applyPriceUpdates(id, body);
+  return c.json(res);
 });
 
 apiRoutes.get('/purchase-orders', async (c) => {

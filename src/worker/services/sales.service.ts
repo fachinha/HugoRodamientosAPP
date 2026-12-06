@@ -214,17 +214,20 @@ export class SalesService {
       throw Errors.badRequest('El descuento no puede superar el subtotal de la venta.');
     }
 
-    // Validar permisos sobre descuento (tope de vendedor: 5% por defecto, salvo autorización de supervisor)
+    // Validar permisos sobre descuento (usa max_discount_pct del usuario — ej. 10% para Pablo — o el tope general de configuración)
     if (discountCents > 0 && this.ctx.user.role !== 'admin' && !supervisorAuthorized) {
-      const maxDiscountRow = await this.ctx.db
-        .prepare('SELECT value FROM settings WHERE key = ?')
-        .bind('max_seller_discount_pct')
-        .first<{ value: string }>();
-      const maxPct = maxDiscountRow ? Number(JSON.parse(maxDiscountRow.value)) : 5;
+      let maxPct = this.ctx.user.maxDiscountPct;
+      if (maxPct === undefined || maxPct === null) {
+        const maxDiscountRow = await this.ctx.db
+          .prepare('SELECT value FROM settings WHERE key = ?')
+          .bind('max_seller_discount_pct')
+          .first<{ value: string }>();
+        maxPct = maxDiscountRow ? Number(JSON.parse(maxDiscountRow.value)) : 5;
+      }
       const appliedPct = (discountCents / calculatedSubtotal) * 100;
       if (appliedPct > maxPct + 0.01) {
         throw Errors.forbidden(
-          `Los vendedores pueden autorizar hasta un ${maxPct}% de descuento. Descuento solicitado: ${appliedPct.toFixed(1)}%. Pedile autorización al Supervisor de Ventas.`,
+          `Tu usuario puede aplicar hasta un ${maxPct}% de descuento. Descuento solicitado: ${appliedPct.toFixed(1)}%.`,
         );
       }
     }

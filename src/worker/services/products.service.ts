@@ -4,6 +4,7 @@ import { Errors, isConstraintError } from '../lib/errors';
 import { auditStmt, nowIso, bool } from '../lib/db';
 import { normalizeCode } from '../../shared/barcode';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
+import { isolateCanonicalPartCode, parseCompositeSupplierProductCode } from '../../shared/partCodeUtils';
 import { getCatalogStaticAuditStats, buildFtsMatchQuery } from '../lib/cache';
 import { resolveOpenAiConfig, callOpenAiJson } from '../lib/openai';
 import { resolveAnthropicConfig, callAnthropicStructured, ANTHROPIC_FAST_MODELS } from '../lib/anthropic';
@@ -11,6 +12,7 @@ import { resolveAnthropicConfig, callAnthropicStructured, ANTHROPIC_FAST_MODELS 
 export interface ProductListItem {
   id: number;
   sku: string;
+  description2: string | null;
   name: string;
   description: string | null;
   brand: string | null;
@@ -36,6 +38,7 @@ export interface ProductListItem {
   dimensions: string | null;
   supplierName: string | null;
   supplierCode: string | null;
+  supplierLegacyCode: string | null;
   freightPct: number;
   lastPurchaseAt: string | null;
   lastSaleAt: string | null;
@@ -166,17 +169,24 @@ export class ProductsService {
     // Búsqueda libre multi-término usando índice FTS5 + lookup por clave primaria (+p.active evita que SQLite escanee 128k filas de active=1)
     let usingRowIdSubset = false;
     if (filter.q && filter.q.trim()) {
-      const parsed = parseSmartSearchQuery(filter.q, 7);
+      const composite = parseCompositeSupplierProductCode(filter.q);
+      const effectiveSearchText = composite.supplierLegacyCode ? composite.productCode : filter.q;
+      if (composite.supplierLegacyCode) {
+        conditions.push('(p.supplier_legacy_code = ? OR p.supplier_legacy_code IS NULL)');
+        params.push(composite.supplierLegacyCode);
+      }
+
+      const parsed = parseSmartSearchQuery(effectiveSearchText, 7);
       let ftsAvailable = false;
       let matchedIds: number[] = [];
       const ftsMatch = buildFtsMatchQuery(parsed);
 
       if (ftsMatch) {
         try {
-          const cleanRaw = filter.q.trim();
+          const cleanRaw = effectiveSearchText.trim();
           const [ftsRows, barcodeRows] = await Promise.all([
             this.ctx.db
-              .prepare(`SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ? LIMIT 400`)
+              .prepare(`SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ? LIMIT 500`)
               .bind(ftsMatch)
               .all<{ id: number }>(),
             this.ctx.db
@@ -193,16 +203,18 @@ export class ProductsService {
             ]),
           );
 
-          // Si el usuario escribió un único código alfanumérico y FTS5 no trajo resultados, probar prefijo indexado (SKU / supplier_code) sin escanear toda la tabla
+          // Si el usuario escribió un único código alfanumérico y FTS5 no trajo resultados, probar prefijo indexado (SKU / description2 / supplier_code)
           if (matchedIds.length === 0 && parsed.groups.length === 1 && parsed.groups[0].isCodeLike) {
             const pref = `${cleanRaw}%`;
             const prefRows = await this.ctx.db
               .prepare(
-                `SELECT id FROM products WHERE sku LIKE ? COLLATE NOCASE LIMIT 50
+                `SELECT id FROM products WHERE sku LIKE ? COLLATE NOCASE LIMIT 60
                  UNION
-                 SELECT id FROM products WHERE supplier_code LIKE ? COLLATE NOCASE LIMIT 50`,
+                 SELECT id FROM products WHERE description2 LIKE ? COLLATE NOCASE LIMIT 60
+                 UNION
+                 SELECT id FROM products WHERE supplier_code LIKE ? COLLATE NOCASE LIMIT 60`,
               )
-              .bind(pref, pref)
+              .bind(pref, pref, pref)
               .all<{ id: number }>();
             matchedIds = (prefRows.results || []).map((r) => r.id);
           }
@@ -306,12 +318,12 @@ export class ProductsService {
 
     // Items
     const itemsSql = `
-      SELECT p.id, p.sku, p.name, p.description, p.brand, p.category_id,
+      SELECT p.id, p.sku, p.description2, p.name, p.description, p.brand, p.category_id,
              c.name AS category_name, p.unit, p.price_cents, p.cost_cents,
              p.stock, p.min_stock, p.target_stock, p.active, p.last_movement_at,
              p.shelf_number, p.shelf_level, p.compartment, p.location,
              p.inner_diameter_mm, p.outer_diameter_mm, p.width_mm, p.dimensions,
-             p.supplier_name, p.supplier_code, p.freight_pct, p.last_purchase_at, p.last_sale_at,
+             p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct, p.last_purchase_at, p.last_sale_at,
              p.created_at, p.updated_at
       FROM products p
       LEFT JOIN categories c ON c.id = p.category_id
@@ -357,6 +369,7 @@ export class ProductsService {
       return {
         id: r.id,
         sku: r.sku,
+        description2: r.description2 ?? null,
         name: r.name,
         description: r.description,
         brand: r.brand,
@@ -382,6 +395,7 @@ export class ProductsService {
         dimensions: r.dimensions ?? null,
         supplierName: r.supplier_name ?? null,
         supplierCode: r.supplier_code ?? null,
+        supplierLegacyCode: r.supplier_legacy_code ?? null,
         freightPct: r.freight_pct ?? 0,
         lastPurchaseAt: r.last_purchase_at ?? null,
         lastSaleAt: r.last_sale_at ?? null,
@@ -402,12 +416,12 @@ export class ProductsService {
   async getById(id: number): Promise<ProductListItem> {
     const r = await this.ctx.db
       .prepare(
-        `SELECT p.id, p.sku, p.name, p.description, p.brand, p.category_id,
+        `SELECT p.id, p.sku, p.description2, p.name, p.description, p.brand, p.category_id,
                 c.name AS category_name, p.unit, p.price_cents, p.cost_cents,
                 p.stock, p.min_stock, p.target_stock, p.active, p.last_movement_at,
                 p.shelf_number, p.shelf_level, p.compartment, p.location,
                 p.inner_diameter_mm, p.outer_diameter_mm, p.width_mm, p.dimensions,
-                p.supplier_name, p.supplier_code, p.freight_pct, p.last_purchase_at, p.last_sale_at,
+                p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct, p.last_purchase_at, p.last_sale_at,
                 p.created_at, p.updated_at
          FROM products p
          LEFT JOIN categories c ON c.id = p.category_id
@@ -433,6 +447,7 @@ export class ProductsService {
     return {
       id: r.id,
       sku: r.sku,
+      description2: r.description2 ?? null,
       name: r.name,
       description: r.description,
       brand: r.brand,
@@ -458,6 +473,7 @@ export class ProductsService {
       dimensions: r.dimensions ?? null,
       supplierName: r.supplier_name ?? null,
       supplierCode: r.supplier_code ?? null,
+      supplierLegacyCode: r.supplier_legacy_code ?? null,
       freightPct: r.freight_pct ?? 0,
       lastPurchaseAt: r.last_purchase_at ?? null,
       lastSaleAt: r.last_sale_at ?? null,
@@ -467,9 +483,27 @@ export class ProductsService {
   }
 
   /**
-   * Búsqueda precisa por código de barras, SKU o código de proveedor.
+   * Búsqueda precisa por código de barras, SKU, Descripción 2 (código original) o código compuesto "16265 018".
    */
   async getByCode(codeRaw: string): Promise<ProductListItem | null> {
+    const composite = parseCompositeSupplierProductCode(codeRaw);
+    if (composite.supplierLegacyCode) {
+      const pCode = composite.productCode;
+      const byComposite = await this.ctx.db
+        .prepare(
+          `SELECT id FROM products
+           WHERE +active = 1
+             AND (sku = ? COLLATE NOCASE OR supplier_code = ? COLLATE NOCASE OR description2 = ? COLLATE NOCASE)
+           ORDER BY CASE WHEN supplier_legacy_code = ? THEN 0 ELSE 1 END, id ASC
+           LIMIT 1`,
+        )
+        .bind(pCode, pCode, pCode.replace(/[\s-]+/g, ''), composite.supplierLegacyCode)
+        .first<{ id: number }>();
+      if (byComposite) {
+        return this.getById(byComposite.id);
+      }
+    }
+
     const code = normalizeCode(codeRaw);
     if (!code) return null;
 
@@ -505,6 +539,22 @@ export class ProductsService {
 
     if (bySupplierCode) {
       return this.getById(bySupplierCode.id);
+    }
+
+    // 4. Buscar por Descripción 2 (código original aislado, ej. VKBA7535 o DBH9179) para productos sin código de barras
+    const compactCode = code.replace(/[\s-]+/g, '');
+    const byDesc2 = await this.ctx.db
+      .prepare(
+        `SELECT id FROM products
+         WHERE description2 = ? COLLATE NOCASE AND +active = 1
+         ORDER BY stock DESC, price_cents DESC, id ASC
+         LIMIT 1`,
+      )
+      .bind(compactCode)
+      .first<{ id: number }>();
+
+    if (byDesc2) {
+      return this.getById(byDesc2.id);
     }
 
     return null;
@@ -559,21 +609,38 @@ export class ProductsService {
     // Usar batch atómico para producto + barcodes + movimiento inicial
     const stmts: D1PreparedStatement[] = [];
 
+    const computedDesc2 = isolateCanonicalPartCode({
+      sku: data.sku,
+      name: data.name,
+      brand: data.brand,
+      supplierCode: data.supplierCode,
+      description2: data.description2,
+    });
+    let supLegacyCode: string | null = null;
+    if (data.supplierName?.trim()) {
+      const supRow = await this.ctx.db
+        .prepare('SELECT legacy_code FROM suppliers WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1')
+        .bind(data.supplierName.trim())
+        .first<{ legacy_code: string | null }>();
+      supLegacyCode = supRow?.legacy_code ?? null;
+    }
+
     // 1. Insert product
     stmts.push(
       this.ctx.db
         .prepare(
           `INSERT INTO products (
-            sku, name, description, brand, category_id, unit, price_cents, cost_cents,
+            sku, description2, name, description, brand, category_id, unit, price_cents, cost_cents,
             stock, min_stock, target_stock, active, last_movement_at,
             shelf_number, shelf_level, compartment, location,
             inner_diameter_mm, outer_diameter_mm, width_mm, dimensions,
-            supplier_name, supplier_code, freight_pct, last_purchase_at, last_sale_at,
+            supplier_name, supplier_code, supplier_legacy_code, freight_pct, last_purchase_at, last_sale_at,
             created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           data.sku,
+          computedDesc2 || null,
           data.name,
           data.description ?? null,
           data.brand ?? null,
@@ -595,6 +662,7 @@ export class ProductsService {
           computedDimensions,
           data.supplierName?.trim() || null,
           data.supplierCode?.trim() || null,
+          supLegacyCode,
           data.freightPct ?? 0,
           data.lastPurchaseAt?.trim() || (initialStock > 0 ? now : null),
           data.lastSaleAt?.trim() || null,
@@ -711,16 +779,34 @@ export class ProductsService {
 
     const batch: D1PreparedStatement[] = [];
 
+    const computedDesc2 = isolateCanonicalPartCode({
+      sku: data.sku,
+      name: data.name,
+      brand: data.brand,
+      supplierCode: data.supplierCode,
+      description2: data.description2 !== undefined ? data.description2 : existing.description2,
+    });
+    let supLegacyCode: string | null = existing.supplierLegacyCode;
+    if (data.supplierName?.trim()) {
+      const supRow = await this.ctx.db
+        .prepare('SELECT legacy_code FROM suppliers WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1')
+        .bind(data.supplierName.trim())
+        .first<{ legacy_code: string | null }>();
+      supLegacyCode = supRow?.legacy_code ?? null;
+    } else if (!data.supplierName) {
+      supLegacyCode = null;
+    }
+
     // 1. Actualizar producto (STOCK NO SE TOCA AQUÍ)
     batch.push(
       this.ctx.db
         .prepare(
           `UPDATE products SET
-            sku = ?, name = ?, description = ?, brand = ?, category_id = ?,
+            sku = ?, description2 = ?, name = ?, description = ?, brand = ?, category_id = ?,
             unit = ?, price_cents = ?, cost_cents = ?, min_stock = ?, target_stock = ?,
             shelf_number = ?, shelf_level = ?, compartment = ?, location = ?,
             inner_diameter_mm = ?, outer_diameter_mm = ?, width_mm = ?, dimensions = ?,
-            supplier_name = ?, supplier_code = ?, freight_pct = ?,
+            supplier_name = ?, supplier_code = ?, supplier_legacy_code = ?, freight_pct = ?,
             last_purchase_at = COALESCE(?, last_purchase_at),
             last_sale_at = COALESCE(?, last_sale_at),
             updated_at = ?
@@ -728,6 +814,7 @@ export class ProductsService {
         )
         .bind(
           data.sku,
+          computedDesc2 || null,
           data.name,
           data.description ?? null,
           data.brand ?? null,
@@ -747,6 +834,7 @@ export class ProductsService {
           computedDimensions,
           data.supplierName?.trim() || null,
           data.supplierCode?.trim() || null,
+          supLegacyCode,
           data.freightPct ?? 0,
           data.lastPurchaseAt?.trim() || null,
           data.lastSaleAt?.trim() || null,

@@ -28,31 +28,48 @@ export class QuotesService {
     return formatQuoteNumber(nextId);
   }
 
+  private enforceUserDiscountLimit(items: { discountPct?: number }[]) {
+    if (this.ctx.user.role === 'admin') return;
+    const isPablo = this.ctx.user.username?.toLowerCase() === 'pablo';
+    const maxAllowed = isPablo
+      ? Math.min(10, this.ctx.user.maxDiscountPct ?? 10)
+      : Math.max(10, this.ctx.user.maxDiscountPct ?? 10);
+    for (const it of items) {
+      if ((it.discountPct || 0) > maxAllowed) {
+        throw Errors.forbidden(
+          `Tu perfil solo permite aplicar un descuento comercial de hasta el ${maxAllowed}%.`,
+        );
+      }
+    }
+  }
+
   /**
-   * Calcula importes financieros (subtotal, impuestos y total).
+   * Calcula importes financieros (subtotal bruto, descuentos, impuestos y total).
    */
   private calculateTotals(items: { unitPriceCents: number; quantity: number; discountPct?: number }[], includesTax: boolean) {
-    let subtotalCents = 0;
+    let grossSubtotalCents = 0;
+    let netItemsCents = 0;
     for (const it of items) {
       const disc = Math.min(100, Math.max(0, it.discountPct || 0));
-      const lineTotal = Math.round(it.unitPriceCents * it.quantity * (1 - disc / 100));
-      subtotalCents += lineTotal;
+      const grossLine = it.unitPriceCents * it.quantity;
+      const lineTotal = Math.round(grossLine * (1 - disc / 100));
+      grossSubtotalCents += grossLine;
+      netItemsCents += lineTotal;
     }
 
+    const discountCents = Math.max(0, grossSubtotalCents - netItemsCents);
     let taxCents = 0;
-    let totalCents = subtotalCents;
+    let totalCents = netItemsCents;
 
     if (includesTax) {
-      // Precios finales con IVA incluido: desglosamos el 21% correspondiente para fines informativos
-      taxCents = Math.round(subtotalCents - subtotalCents / 1.21);
-      totalCents = subtotalCents;
+      taxCents = Math.round(netItemsCents - netItemsCents / 1.21);
+      totalCents = netItemsCents;
     } else {
-      // Precios netos: se suma el 21% de IVA
-      taxCents = Math.round(subtotalCents * 0.21);
-      totalCents = subtotalCents + taxCents;
+      taxCents = Math.round(netItemsCents * 0.21);
+      totalCents = netItemsCents + taxCents;
     }
 
-    return { subtotalCents, taxCents, totalCents };
+    return { subtotalCents: grossSubtotalCents, discountCents, taxCents, totalCents };
   }
 
   private async resolveOrCreateCustomer(input: QuoteCreateInput, now: string): Promise<number | null> {
@@ -163,11 +180,12 @@ export class QuotesService {
    * Crea una nueva cotización / presupuesto.
    */
   async createQuote(input: QuoteCreateInput): Promise<QuoteDetail> {
+    this.enforceUserDiscountLimit(input.items);
     const now = nowIso();
     const quoteNumber = await this.getNextQuoteNumber();
     const resolvedCustomerId = await this.resolveOrCreateCustomer(input, now);
 
-    const { subtotalCents, taxCents, totalCents } = this.calculateTotals(input.items, input.includesTax);
+    const { subtotalCents, discountCents, taxCents, totalCents } = this.calculateTotals(input.items, input.includesTax);
 
     // Fecha límite de validez
     const validUntilDate = new Date(Date.now() + input.validDays * 24 * 60 * 60 * 1000);
@@ -190,7 +208,7 @@ export class QuotesService {
           valid_days, valid_until, payment_terms, notes,
           seller_number, tracking_number, follow_up_status, loss_reason, follow_up_notes,
           status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)`,
       )
       .bind(
         quoteNumber,
@@ -207,6 +225,7 @@ export class QuotesService {
         input.vehicleEngine?.trim() || null,
         input.vehiclePlate?.trim() ? input.vehiclePlate.trim().toUpperCase() : null,
         subtotalCents,
+        discountCents,
         taxCents,
         totalCents,
         input.includesTax ? 1 : 0,
@@ -284,9 +303,11 @@ export class QuotesService {
       throw Errors.badRequest('No se puede modificar una cotización que ya fue convertida a venta.');
     }
 
+    this.enforceUserDiscountLimit(input.items);
+
     const now = nowIso();
     const resolvedCustomerId = await this.resolveOrCreateCustomer(input, now);
-    const { subtotalCents, taxCents, totalCents } = this.calculateTotals(input.items, input.includesTax);
+    const { subtotalCents, discountCents, taxCents, totalCents } = this.calculateTotals(input.items, input.includesTax);
 
     const validUntilDate = new Date(Date.now() + input.validDays * 24 * 60 * 60 * 1000);
     const validUntil = validUntilDate.toISOString().slice(0, 10);
@@ -298,7 +319,7 @@ export class QuotesService {
           customer_id = COALESCE(?, customer_id),
           customer_name = ?, customer_phone = ?, customer_cuit = ?, customer_email = ?,
           customer_type = ?, vehicle_brand = ?, vehicle_model = ?, vehicle_year = ?,
-          vehicle_engine = ?, vehicle_plate = ?, subtotal_cents = ?, tax_cents = ?,
+          vehicle_engine = ?, vehicle_plate = ?, subtotal_cents = ?, discount_cents = ?, tax_cents = ?,
           total_cents = ?, includes_tax = ?, valid_days = ?, valid_until = ?,
           payment_terms = ?, notes = ?,
           seller_number = COALESCE(?, seller_number),
@@ -322,6 +343,7 @@ export class QuotesService {
         input.vehicleEngine?.trim() || null,
         input.vehiclePlate?.trim() ? input.vehiclePlate.trim().toUpperCase() : null,
         subtotalCents,
+        discountCents,
         taxCents,
         totalCents,
         input.includesTax ? 1 : 0,
@@ -405,11 +427,14 @@ export class QuotesService {
 
     if (!q) return null;
 
+    const isAdmin = this.ctx.user.role === 'admin';
     const itemsRows = await this.ctx.db
       .prepare(
-        `SELECT * FROM quote_items
-         WHERE quote_id = ?
-         ORDER BY sort_order ASC, id ASC`,
+        `SELECT qi.*, p.cost_cents AS prod_cost_cents, p.freight_pct AS prod_freight_pct
+         FROM quote_items qi
+         LEFT JOIN products p ON p.id = qi.product_id
+         WHERE qi.quote_id = ?
+         ORDER BY qi.sort_order ASC, qi.id ASC`,
       )
       .bind(id)
       .all<any>();
@@ -422,6 +447,10 @@ export class QuotesService {
       description: r.description,
       brand: r.brand,
       unitPriceCents: r.unit_price_cents,
+      unitCostCents:
+        isAdmin && r.prod_cost_cents > 0
+          ? Math.round(r.prod_cost_cents * (1 + (r.prod_freight_pct || 0) / 100))
+          : null,
       quantity: r.quantity,
       discountPct: r.discount_pct,
       lineTotalCents: r.line_total_cents,
@@ -666,12 +695,15 @@ export class QuotesService {
     const itemsByQuote = new Map<number, QuoteItemDetail[]>();
 
     if (quoteIds.length > 0) {
+      const isAdmin = this.ctx.user.role === 'admin';
       const placeholders = quoteIds.map(() => '?').join(',');
       const itemRows = await this.ctx.db
         .prepare(
-          `SELECT * FROM quote_items
-           WHERE quote_id IN (${placeholders})
-           ORDER BY sort_order ASC, id ASC`,
+          `SELECT qi.*, p.cost_cents AS prod_cost_cents, p.freight_pct AS prod_freight_pct
+           FROM quote_items qi
+           LEFT JOIN products p ON p.id = qi.product_id
+           WHERE qi.quote_id IN (${placeholders})
+           ORDER BY qi.sort_order ASC, qi.id ASC`,
         )
         .bind(...quoteIds)
         .all<any>();
@@ -686,6 +718,10 @@ export class QuotesService {
           description: r.description,
           brand: r.brand,
           unitPriceCents: r.unit_price_cents,
+          unitCostCents:
+            isAdmin && r.prod_cost_cents > 0
+              ? Math.round(r.prod_cost_cents * (1 + (r.prod_freight_pct || 0) / 100))
+              : null,
           quantity: r.quantity,
           discountPct: r.discount_pct,
           lineTotalCents: r.line_total_cents,
