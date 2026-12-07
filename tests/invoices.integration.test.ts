@@ -2,7 +2,12 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { env } from 'cloudflare:workers';
 import worker from '../src/worker';
 import type { InvoiceParsedHeader } from '../src/shared/schemas';
-import { detectInvoiceMediaType } from '../src/worker/services/gemini.service';
+import {
+  detectInvoiceMediaType,
+  parseInvoiceArsNumber,
+  computeEffectiveDiscountPercent,
+  reconcileInvoiceAmounts,
+} from '../src/worker/services/gemini.service';
 
 const baseUrl = 'http://localhost';
 
@@ -567,5 +572,109 @@ describe('Supplier Invoices & AI Intake Integration Tests', () => {
     );
     expect(badRes.status).toBe(400);
   });
+
+  it('reconciles Argentine supplier invoice costs accurately (thousands dots, cascading discounts, line subtotals, VAT & global footer discounts)', () => {
+    // 1. Parseo de formatos numéricos argentinos y de ERP (3 decimales)
+    expect(parseInvoiceArsNumber('18.450,00')).toBe(18450);
+    expect(parseInvoiceArsNumber('18.450,000')).toBe(18450);
+    expect(parseInvoiceArsNumber('18.450')).toBe(18450);
+    expect(parseInvoiceArsNumber('$ 1.245,75')).toBe(1245.75);
+    expect(computeEffectiveDiscountPercent('40+10', 50)).toBe(46);
+
+    // 2. Conciliación cuando la IA confunde P. Lista, Subtotal de varias unidades o punto de miles + descuento global al pie
+    const reconciled = reconcileInvoiceAmounts({
+      supplierName: 'Alfa Rodamientos S.A.',
+      supplierCuit: '30-58912345-9',
+      invoiceType: 'A',
+      invoiceNumber: '0004-00188990',
+      invoiceDate: '07/12/2026',
+      subtotalNetArs: 52380, // (21.600 + 36.600) * 0.90 = 58.200 * 0.90 = 52.380
+      globalDiscountExpression: '10%',
+      globalDiscountPercent: 10,
+      taxArs: 10999.8,
+      totalArs: 63379.8,
+      pricesIncludeVat: false,
+      items: [
+        {
+          // Caso A: La IA puso erróneamente el Precio Lista (10.000) como netUnitCostArs e informó "50%" en vez de "40+10" (46%)
+          supplierCode: 'VKBA 7535',
+          description: 'KIT RUEDA VKBA 7535 SKF',
+          brand: 'SKF',
+          quantity: 4,
+          listUnitPriceArs: '10.000,000',
+          discountExpression: '40+10',
+          discountPercent: 50,
+          netUnitCostArs: 10000, // Error típico IA (tomó lista)
+          lineSubtotalNetArs: '21.600,00', // 4 * 5.400 = 21.600
+          lineType: 'product',
+        },
+        {
+          // Caso B: La IA puso el Subtotal de las 2 unidades (36.600) en netUnitCostArs y leyó listUnitPriceArs con error x1000 (18.3)
+          supplierCode: 'DBH 9179',
+          description: 'RETEN DISTRIBUCION DBH 9179',
+          brand: 'DBH',
+          quantity: 2,
+          listUnitPriceArs: 18.3, // 18.300 mal leído como 18.3
+          discountPercent: 0,
+          netUnitCostArs: 36600, // Error típico IA (puso total de 2 unidades)
+          lineSubtotalNetArs: 36600,
+          lineType: 'product',
+        },
+      ],
+    });
+
+    expect(reconciled.invoiceDate).toBe('2026-12-07');
+    expect(reconciled.subtotalNetCents).toBe(5238000);
+    // Ítem 1: 10.000 * (1 - 0.46) = 5.400 ARS; menos 10% dto global al pie => 4.860,00 ARS = 486.000 centavos
+    expect(reconciled.items[0].discountPercent).toBe(46);
+    expect(reconciled.items[0].netUnitCostCents).toBe(486000);
+    // Ítem 2: 36.600 / 2 = 18.300 ARS; menos 10% dto global al pie => 16.470,00 ARS = 1.647.000 centavos
+    expect(reconciled.items[1].netUnitCostCents).toBe(1647000);
+  });
+
+  it('allows confirming manually edited invoice fields even when CUIT is empty or short', async () => {
+    const confirmRes = await worker.fetch(
+      new Request(`${baseUrl}/api/invoices/confirm`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: adminCookie,
+        },
+        body: JSON.stringify({
+          idempotencyKey: `inv_manual_edit_${Date.now()}`,
+          supplierName: 'Alfa Rodamientos',
+          supplierCuit: '', // Editado / vacío en un remito fotográfico
+          invoiceNumber: '99', // Corto, el backend lo normaliza sin romper CHECK >= 3
+          invoiceDate: '2026-12-07',
+          subtotalCents: 1550000,
+          taxCents: 0,
+          totalCents: 1550000,
+          notes: 'Costo corregido manualmente en revisión',
+          items: [
+            {
+              action: 'update_stock',
+              supplierCode: 'COD-MANUAL-6204',
+              productId: testProductId,
+              quantity: 2,
+              netUnitCostCents: 775000, // $ 7.750,00 editado manualmente
+              updatePrice: false,
+              saveAlias: true,
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+
+    expect(confirmRes.status).toBe(201);
+    const body = (await confirmRes.json()) as any;
+    expect(body.success).toBe(true);
+
+    const updatedProd = await env.DB.prepare('SELECT cost_cents FROM products WHERE id = ?')
+      .bind(testProductId)
+      .first<{ cost_cents: number }>();
+    expect(updatedProd?.cost_cents).toBe(775000);
+  });
 });
+
 
