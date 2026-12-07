@@ -129,6 +129,24 @@ export async function callAnthropicStructured<T = any>(params: {
   for (const model of models) {
     let res: Response;
     try {
+      const requestBody: Record<string, any> = {
+        model,
+        max_tokens: params.maxTokens || 8192,
+        system: params.systemPrompt || undefined,
+        messages: [{ role: 'user', content: userContent }],
+        tools: [
+          {
+            name: params.toolName,
+            description: params.toolDescription,
+            input_schema: params.inputSchema,
+          },
+        ],
+        tool_choice: { type: 'auto' },
+      };
+      if (model === 'claude-sonnet-5-5') {
+        requestBody.thinking = { type: 'between_tools' };
+      }
+
       res = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: {
@@ -136,21 +154,7 @@ export async function callAnthropicStructured<T = any>(params: {
           'x-api-key': params.apiKey,
           'anthropic-version': '2023-06-01',
         },
-        body: JSON.stringify({
-          model,
-          max_tokens: params.maxTokens || 8192,
-          thinking: { type: 'between_tools' },
-          system: params.systemPrompt || undefined,
-          messages: [{ role: 'user', content: userContent }],
-          tools: [
-            {
-              name: params.toolName,
-              description: params.toolDescription,
-              input_schema: params.inputSchema,
-            },
-          ],
-          tool_choice: { type: 'auto' },
-        }),
+        body: JSON.stringify(requestBody),
         signal: AbortSignal.timeout(params.timeoutMs || 35000),
       });
     } catch (err: any) {

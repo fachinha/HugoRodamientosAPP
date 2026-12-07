@@ -417,7 +417,13 @@ export function reconcileInvoiceAmounts(raw: RawExtractedInvoiceArs): InvoicePar
     }
   }
 
-  // 3c. Descuento global al pie (ej. "Bonificación Comercial 15%" o "Dto. Pronto Pago 10%")
+  // 3c. Descuento global al pie (ej. "Descuento -25%" en Alfa o "Descuento 15.00%" en Bramco)
+  // Guardamos el unitario impreso en el renglón (antes del descuento del pie) para mostrar el desglose transparente en UI
+  const preFooterUnitsArs = rows.map((r) => r.unitNetArs);
+  const grossLinesSubtotalArs = sumLinesArs;
+  let appliedFooterDiscountPct = 0;
+  let appliedFooterDiscountArs = 0;
+
   if (sumLinesArs > 0) {
     let explicitFooterFactor = 1;
     if (globalDiscPct > 0 && globalDiscPct < 80) {
@@ -433,11 +439,20 @@ export function reconcileInvoiceAmounts(raw: RawExtractedInvoiceArs): InvoicePar
           Math.abs(sumLinesArs - subtotalNetArs) * 0.5;
 
       if (shouldApply) {
+        appliedFooterDiscountPct = Math.round((1 - explicitFooterFactor) * 10000) / 100;
+        appliedFooterDiscountArs = sumLinesArs * (1 - explicitFooterFactor);
         for (const r of rows) {
           r.unitNetArs *= explicitFooterFactor;
           r.lineNetArs = r.unitNetArs * r.qty;
         }
         sumLinesArs = rows.reduce((acc, r) => acc + r.lineNetArs, 0);
+      } else if (globalDiscPct > 0 || globalDiscountArs > 0) {
+        // El descuento al pie ya venía descontado en cada renglón: reconstruimos el bruto previo para transparencia
+        appliedFooterDiscountPct = Math.round((1 - explicitFooterFactor) * 10000) / 100;
+        appliedFooterDiscountArs =
+          globalDiscountArs > 0
+            ? globalDiscountArs
+            : sumLinesArs / explicitFooterFactor - sumLinesArs;
       }
     } else if (
       subtotalNetArs > 0 &&
@@ -449,6 +464,8 @@ export function reconcileInvoiceAmounts(raw: RawExtractedInvoiceArs): InvoicePar
       // El pie neto gravado + impuestos cierra exacto con el total, y es menor a la suma bruta de líneas:
       // significa que hay un descuento general al pie que no fue restado en cada línea
       const implicitFactor = subtotalNetArs / sumLinesArs;
+      appliedFooterDiscountPct = Math.round((1 - implicitFactor) * 10000) / 100;
+      appliedFooterDiscountArs = sumLinesArs - subtotalNetArs;
       for (const r of rows) {
         r.unitNetArs *= implicitFactor;
         r.lineNetArs = r.unitNetArs * r.qty;
@@ -464,14 +481,21 @@ export function reconcileInvoiceAmounts(raw: RawExtractedInvoiceArs): InvoicePar
     totalArs = subtotalNetArs + taxArs;
   }
 
-  const finalItems: InvoiceParsedItem[] = rows.map((r) => ({
+  // Factor real de impuestos (IVA + Percepciones IIBB) sobre el Neto Gravado para calcular el costo unitario final c/IVA
+  // que multiplicado por las cantidades cierra al centavo con el TOTAL del comprobante.
+  const taxMultiplier =
+    subtotalNetArs > 0 && totalArs >= subtotalNetArs ? totalArs / subtotalNetArs : 1;
+
+  const finalItems: InvoiceParsedItem[] = rows.map((r, idx) => ({
     supplierCode: r.supplierCode,
     description: r.description,
     brand: r.brand,
     quantity: r.qty,
     listPriceCents: Math.max(0, Math.round(r.listArs * 100)),
+    printedUnitPriceCents: Math.max(0, Math.round((preFooterUnitsArs[idx] ?? r.unitNetArs) * 100)),
     discountPercent: Math.max(0, Math.min(100, Math.round(r.discPct * 100) / 100)),
     netUnitCostCents: Math.max(0, Math.round(r.unitNetArs * 100)),
+    unitCostWithTaxCents: Math.max(0, Math.round(r.unitNetArs * taxMultiplier * 100)),
     totalNetCents: Math.max(0, Math.round(r.lineNetArs * 100)),
     lineType: r.lineType,
   }));
@@ -482,11 +506,27 @@ export function reconcileInvoiceAmounts(raw: RawExtractedInvoiceArs): InvoicePar
     invoiceType,
     invoiceNumber: String(raw.invoiceNumber || '0001-00000001').trim() || '0001-00000001',
     invoiceDate: normalizeInvoiceDateString(raw.invoiceDate),
+    grossSubtotalCents: Math.max(
+      0,
+      Math.round(Math.max(grossLinesSubtotalArs, subtotalNetArs + appliedFooterDiscountArs) * 100),
+    ),
+    invoiceDiscountPercent: Math.max(0, Math.min(100, appliedFooterDiscountPct)),
+    invoiceDiscountCents: Math.max(0, Math.round(appliedFooterDiscountArs * 100)),
     subtotalNetCents: Math.max(0, Math.round(subtotalNetArs * 100)),
     taxCents: Math.max(0, Math.round(taxArs * 100)),
     totalCents: Math.max(0, Math.round(totalArs * 100)),
     items: finalItems,
   };
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
 }
 
 export class GeminiService {
@@ -561,7 +601,7 @@ REGLAS CRÍTICAS DE MONEDA Y COSTOS UNITARIOS (¡MUY IMPORTANTE!):
    - "lineSubtotalNetArs": El Subtotal / Importe Neto impreso al final del renglón para TODAS las unidades (quantity) SIN IVA. (Si la factura tiene "Subtotal" y "Subtotal c/IVA", tomá SIEMPRE "Subtotal" SIN IVA).
    - "netUnitCostArs": El COSTO UNITARIO NETO REAL de 1 SOLA UNIDAD SIN IVA luego del descuento de la línea (debe cumplirse: netUnitCostArs = lineSubtotalNetArs / quantity). ¡NUNCA pongas el subtotal de varias unidades ni el precio de lista sin descontar dentro de netUnitCostArs!
 3. DESCUENTOS AL PIE E IVA:
-   - Si al pie de la factura hay un Descuento / Bonificación General o Pronto Pago adicional que reduce la suma de renglones antes del Neto Gravado, informalo en "globalDiscountExpression", "globalDiscountPercent" y/o "globalDiscountArs".
+   - Si en el cuadro de totales al pie de la factura hay un Descuento / Bonificación General YA APLICADO antes del Sub Total Neto Gravado (ej: "Descuento -25% $-31.761,64" o "Descuento 15.00% $226.615,54"), informalo en "globalDiscountExpression", "globalDiscountPercent" y "globalDiscountArs". NO incluyas aquí descuentos condicionales futuros por pronto pago que estén fuera del Total facturado (como "si paga a 10 días tiene 20% dto.").
    - En Factura A, "pricesIncludeVat" es false salvo que los precios impresos en cada renglón ya tengan el 21% de IVA incluido.
 4. METADATOS Y CÓDIGOS:
    - "invoiceDate": Formato ISO YYYY-MM-DD (si dice 07/12/2026 -> "2026-12-07").
@@ -569,7 +609,7 @@ REGLAS CRÍTICAS DE MONEDA Y COSTOS UNITARIOS (¡MUY IMPORTANTE!):
    - "lineType": "product" para repuestos/mercadería inventariable; "charge" para fletes, seguros, embalajes o recargos financieros.
    - "supplierCode": Código exacto del artículo (ej: "VKBA 7535", "DBH 9179", "6204-2RSH/C3", "6PK1820", "16265"). "brand": Marca si figura (ej: "SKF", "DBH", "SAV", "DAYCO", "INA").`;
 
-    const fullBase64 = Buffer.from(bytesCopy).toString('base64');
+    const fullBase64 = uint8ArrayToBase64(bytesCopy);
 
     // 1. Prioridad máxima: Claude (Anthropic) enviando SIEMPRE el documento PDF visual o la imagen JPEG/PNG
     // para que lea las columnas reales de la tabla sin perder alineación.
