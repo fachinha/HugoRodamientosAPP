@@ -12,6 +12,51 @@ const CANDIDATE_MODELS = [
   'gemini-3.6-flash',
 ];
 
+export type SupportedInvoiceMediaType = 'application/pdf' | 'image/jpeg' | 'image/png' | 'image/webp';
+
+/**
+ * Detecta el tipo real del archivo por sus magic bytes (evita errores si un PNG fue renombrado a .jpg o viceversa).
+ */
+export function detectInvoiceMediaType(
+  bytes: Uint8Array,
+  hintedMime?: string,
+): SupportedInvoiceMediaType {
+  if (bytes.length >= 4) {
+    // %PDF
+    if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
+      return 'application/pdf';
+    }
+    // JPEG (FF D8 FF)
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    // PNG (89 50 4E 47)
+    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+      return 'image/png';
+    }
+    // WEBP (RIFF....WEBP)
+    if (
+      bytes.length >= 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    ) {
+      return 'image/webp';
+    }
+  }
+
+  const h = (hintedMime || '').toLowerCase().trim();
+  if (h === 'image/png') return 'image/png';
+  if (h === 'image/jpeg' || h === 'image/jpg') return 'image/jpeg';
+  if (h === 'image/webp') return 'image/webp';
+  return 'application/pdf';
+}
+
 export class GeminiService {
   private customModel?: string;
   private openaiApiKey?: string;
@@ -33,9 +78,12 @@ export class GeminiService {
   }
 
   /**
-   * Procesa un archivo PDF de factura comercial priorizando Claude (Anthropic), luego OpenAI o Gemini.
+   * Procesa un archivo PDF o imagen (JPEG / JPG / PNG) de factura comercial priorizando Claude (Anthropic), luego OpenAI o Gemini.
    */
-  async extractInvoiceFromPdf(pdfBytes: Uint8Array | ArrayBuffer): Promise<InvoiceParsedHeader> {
+  async extractInvoiceFromPdf(
+    pdfBytes: Uint8Array | ArrayBuffer,
+    hintedMimeType?: string,
+  ): Promise<InvoiceParsedHeader> {
     const hasAnthropic = Boolean(this.anthropicApiKey && this.anthropicApiKey.startsWith('sk-ant-'));
     const hasOpenAi = Boolean(this.openaiApiKey && this.openaiApiKey.startsWith('sk-'));
     const hasGemini = Boolean(this.apiKey && this.apiKey.trim() !== '' && this.apiKey !== 'tu-gemini-api-key-aqui');
@@ -51,14 +99,19 @@ export class GeminiService {
       ? new Uint8Array(pdfBytes)
       : new Uint8Array(pdfBytes.slice(0));
 
-    // 1. Intentar extracción de texto directo para evitar saturación de clusters visuales
+    const mediaType = detectInvoiceMediaType(bytesCopy, hintedMimeType);
+    const isImage = mediaType !== 'application/pdf';
+
+    // 1. Si es PDF vectorial, intentar extracción de texto directo para velocidad y ahorro de tokens
     let extractedText = '';
-    try {
-      const bufferForUnpdf = bytesCopy.buffer.slice(0);
-      const { text } = await extractText(new Uint8Array(bufferForUnpdf));
-      extractedText = (Array.isArray(text) ? text.join('\n') : text || '').trim();
-    } catch {
-      extractedText = '';
+    if (!isImage) {
+      try {
+        const bufferForUnpdf = bytesCopy.buffer.slice(0);
+        const { text } = await extractText(new Uint8Array(bufferForUnpdf));
+        extractedText = (Array.isArray(text) ? text.join('\n') : text || '').trim();
+      } catch {
+        extractedText = '';
+      }
     }
 
     const promptInstructions = `Sos un sistema experto en auditoría contable y compras de repuestos, retenes y rodamientos para el comercio 'Rodamientos Hugo' (San Carlos de Bariloche, Argentina).
@@ -72,7 +125,9 @@ Reglas críticas de cálculo financiero y moneda:
 5. Clasificá "lineType" como "product" para rulemanes, retenes, correas, crucetas y piezas mecánicas; o "charge" para conceptos no inventariables (flete, transporte, recargos o seguros).
 6. Identificación de código y marca: El 'supplierCode' es el código o número de catálogo de parte/pieza (ej: '6711', 'CR1163', '6204-2RSH/C3', 'TR1100', '8399POL /7942.5', '6PK1820', 'VKM 31041'). La 'brand' es el fabricante o marca (ej: 'DBH', 'SKF', 'ETM', 'MICHELIN'). Si en el texto el código aparece pegado a un importe precedente (ej: '16.531,486711 DBH' -> el importe es 16.531,48 y el código de pieza es '6711'), separalo correctamente sin incluir el número monetario en el código.`;
 
-    // 1. Prioridad máxima: Claude (Anthropic) con esquema estructurado garantizado + soporte nativo de PDF escaneado
+    const base64Payload = !isImage && extractedText.length > 80 ? undefined : Buffer.from(bytesCopy).toString('base64');
+
+    // 1. Prioridad máxima: Claude (Anthropic) con esquema estructurado garantizado + soporte nativo de PDF escaneado e imágenes JPEG/JPG/PNG
     if (hasAnthropic && this.anthropicApiKey) {
       const candidateModels = this.anthropicModel
         ? [this.anthropicModel, ...ANTHROPIC_INVOICE_MODELS.filter((m) => m !== this.anthropicModel)]
@@ -82,11 +137,14 @@ Reglas críticas de cálculo financiero y moneda:
         const res = await callAnthropicStructured<InvoiceParsedHeader>({
           apiKey: this.anthropicApiKey,
           candidateModels,
-          userPrompt:
-            extractedText.length > 80
+          userPrompt: isImage
+            ? `${promptInstructions}\n\nAnalizá visualmente la imagen o fotografía de la factura adjunta (prestá especial atención a códigos, cantidades, descuentos y costos unitarios netos) y extraé todos los datos del comprobante y sus renglones.`
+            : extractedText.length > 80
               ? `${promptInstructions}\n\nCONTENIDO TEXTUAL DE LA FACTURA:\n${extractedText}`
               : `${promptInstructions}\n\nAnalizá visualmente el documento PDF adjunto y extraé todos los datos del comprobante y sus renglones.`,
-          pdfBase64: extractedText.length > 80 ? undefined : Buffer.from(bytesCopy).toString('base64'),
+          pdfBase64: !isImage ? base64Payload : undefined,
+          imageBase64: isImage ? base64Payload : undefined,
+          imageMediaType: isImage ? (mediaType as 'image/jpeg' | 'image/png' | 'image/webp') : undefined,
           toolName: 'registrar_factura_proveedor',
           toolDescription: 'Devuelve el encabezado e ítems estructurados de la factura comercial del proveedor.',
           inputSchema: {
@@ -176,15 +234,19 @@ Reglas críticas de cálculo financiero y moneda:
   ]
 }`;
       try {
+        const openAiBase64 =
+          !isImage && extractedText.length > 50 ? undefined : Buffer.from(bytesCopy).toString('base64');
         const res = await callOpenAiJson<InvoiceParsedHeader>({
           apiKey: this.openaiApiKey,
           model: this.openaiModel || 'gpt-4o-mini',
           userPrompt:
-            extractedText.length > 50
+            !isImage && extractedText.length > 50
               ? `${promptInstructions}\n\n${jsonSchemaHint}\n\nCONTENIDO TEXTUAL DE LA FACTURA:\n${extractedText}`
               : `${promptInstructions}\n\n${jsonSchemaHint}`,
-          pdfBase64: extractedText.length > 50 ? undefined : Buffer.from(bytesCopy).toString('base64'),
-          timeoutMs: 25000,
+          pdfBase64: !isImage ? openAiBase64 : undefined,
+          imageBase64: isImage ? openAiBase64 : undefined,
+          imageMediaType: isImage ? mediaType : undefined,
+          timeoutMs: 30000,
         });
         const parsed = res.data;
         parsed.invoiceType = parsed.invoiceType || 'A';
@@ -212,7 +274,7 @@ Reglas críticas de cálculo financiero y moneda:
 
     // Si pudimos extraer el texto digital (vector PDF), enviamos texto que consume pocos tokens y evita 503
     let parts: any[];
-    if (extractedText.length > 50) {
+    if (!isImage && extractedText.length > 50) {
       parts = [
         {
           text: `${promptInstructions}\n\nCONTENIDO TEXTUAL DE LA FACTURA:\n${extractedText}`,
@@ -224,7 +286,7 @@ Reglas críticas de cálculo financiero y moneda:
         { text: promptInstructions },
         {
           inlineData: {
-            mimeType: 'application/pdf',
+            mimeType: mediaType,
             data: base64Data,
           },
         },

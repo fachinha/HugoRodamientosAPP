@@ -315,7 +315,7 @@ export const InventoryPage: React.FC = () => {
               className="inline-flex items-center gap-2 px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
             >
               <Sparkles className="h-4 w-4" />
-              <span>Cargar Factura (PDF / IA)</span>
+              <span>Cargar Factura (PDF / Foto IA)</span>
             </button>
             <button
               type="button"

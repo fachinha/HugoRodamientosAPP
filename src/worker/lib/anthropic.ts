@@ -86,6 +86,8 @@ export async function callAnthropicStructured<T = any>(params: {
   systemPrompt?: string;
   userPrompt: string;
   pdfBase64?: string;
+  imageBase64?: string;
+  imageMediaType?: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
   toolName: string;
   toolDescription: string;
   inputSchema: Record<string, any>;
@@ -104,6 +106,16 @@ export async function callAnthropicStructured<T = any>(params: {
         type: 'base64',
         media_type: 'application/pdf',
         data: params.pdfBase64,
+      },
+    });
+  }
+  if (params.imageBase64) {
+    userContent.push({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: params.imageMediaType || 'image/jpeg',
+        data: params.imageBase64,
       },
     });
   }

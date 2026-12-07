@@ -139,6 +139,8 @@ export class SupplierPricesService {
       rawRows?: Record<string, unknown>[];
       rawText?: string;
       pdfBase64?: string;
+      imageBase64?: string;
+      imageMediaType?: 'image/jpeg' | 'image/png' | 'image/webp';
       supplierDiscountPct?: number;
       targetMarginPct?: number;
     },
@@ -259,11 +261,15 @@ export class SupplierPricesService {
         });
       }
     }
-    // CASO 2: Documento PDF o texto libre / cuerpo de mail leído directamente por Claude Sonnet 5.5
-    else if (payload.pdfBase64 || (payload.rawText && payload.rawText.trim().length > 0)) {
+    // CASO 2: Documento PDF, Imagen (JPG/JPEG/PNG) o texto libre leído directamente por Claude Sonnet 5.5
+    else if (
+      payload.pdfBase64 ||
+      payload.imageBase64 ||
+      (payload.rawText && payload.rawText.trim().length > 0)
+    ) {
       if (!claudeCfg) {
         throw Errors.badRequest(
-          'Se requiere la clave de Claude configurada para leer listas de precios en PDF o texto libre.',
+          'Se requiere la clave de Claude configurada para leer listas de precios en PDF, imagen o texto libre.',
         );
       }
 
@@ -277,8 +283,11 @@ export class SupplierPricesService {
         }[];
       }>({
         apiKey: claudeCfg.apiKey,
-        candidateModels: payload.pdfBase64 ? ANTHROPIC_INVOICE_MODELS : ANTHROPIC_FAST_MODELS,
+        candidateModels:
+          payload.pdfBase64 || payload.imageBase64 ? ANTHROPIC_INVOICE_MODELS : ANTHROPIC_FAST_MODELS,
         pdfBase64: payload.pdfBase64 || undefined,
+        imageBase64: payload.imageBase64 || undefined,
+        imageMediaType: payload.imageMediaType || undefined,
         systemPrompt:
           'Sos un especialista en lectura de listas de precios de proveedores de rodamientos y repuestos automotores en Argentina. Extraé todos los artículos con su código de proveedor, código original (ej. VKBA7535, VKMA05012, DBH9179, 6204-2RSH si aparece), descripción, marca y precio unitario en pesos argentinos.',
         userPrompt: payload.rawText

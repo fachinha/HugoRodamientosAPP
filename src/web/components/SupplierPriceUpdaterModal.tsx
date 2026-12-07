@@ -134,18 +134,22 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
 
     try {
       const lower = file.name.toLowerCase();
-      if (lower.endsWith('.pdf')) {
+      if (lower.endsWith('.pdf') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.png')) {
         const buf = await file.arrayBuffer();
         const bytes = new Uint8Array(buf);
         let binary = '';
         for (let i = 0; i < bytes.byteLength; i++) {
           binary += String.fromCharCode(bytes[i]);
         }
-        const pdfBase64 = btoa(binary);
+        const b64 = btoa(binary);
+        const isPdf = lower.endsWith('.pdf');
+        const imgMime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
         const res = await apiFetch<any>(`/suppliers/${selectedSupplierId}/ai-price-parse`, {
           method: 'POST',
           body: JSON.stringify({
-            pdfBase64,
+            pdfBase64: isPdf ? b64 : undefined,
+            imageBase64: !isPdf ? b64 : undefined,
+            imageMediaType: !isPdf ? imgMime : undefined,
             supplierDiscountPct,
             targetMarginPct,
           }),
@@ -451,7 +455,7 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
               </span>
               <input
                 type="file"
-                accept=".xlsx,.xls,.csv,.pdf"
+                accept=".xlsx,.xls,.csv,.pdf,.jpg,.jpeg,.png"
                 onChange={handleFileSelected}
                 disabled={parsing}
                 className="hidden"

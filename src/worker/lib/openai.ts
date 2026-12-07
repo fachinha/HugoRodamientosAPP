@@ -75,6 +75,8 @@ export async function callOpenAiJson<T = any>(params: {
   systemPrompt?: string;
   userPrompt: string;
   pdfBase64?: string;
+  imageBase64?: string;
+  imageMediaType?: string;
   timeoutMs?: number;
 }): Promise<{ data: T; modelUsed: string }> {
   const model = params.model || 'gpt-4o-mini';
@@ -84,7 +86,20 @@ export async function callOpenAiJson<T = any>(params: {
     messages.push({ role: 'system', content: params.systemPrompt });
   }
 
-  if (params.pdfBase64) {
+  if (params.imageBase64) {
+    messages.push({
+      role: 'user',
+      content: [
+        { type: 'text', text: params.userPrompt },
+        {
+          type: 'image_url',
+          image_url: {
+            url: `data:${params.imageMediaType || 'image/jpeg'};base64,${params.imageBase64}`,
+          },
+        },
+      ],
+    });
+  } else if (params.pdfBase64) {
     messages.push({
       role: 'user',
       content: [

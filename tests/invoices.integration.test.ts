@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { env } from 'cloudflare:workers';
 import worker from '../src/worker';
 import type { InvoiceParsedHeader } from '../src/shared/schemas';
+import { detectInvoiceMediaType } from '../src/worker/services/gemini.service';
 
 const baseUrl = 'http://localhost';
 
@@ -496,6 +497,75 @@ describe('Supplier Invoices & AI Intake Integration Tests', () => {
     // Segundo movimiento: 2 -> 5 (+3)
     expect(movs.results[1].stock_before).toBe(2);
     expect(movs.results[1].stock_after).toBe(5);
+  });
+
+  it('accepts JPG, JPEG, and PNG invoice images and detects true binary media type via magic bytes', async () => {
+    // 1. Magic byte detection (even if extension/hint mismatches)
+    expect(detectInvoiceMediaType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), 'image/png')).toBe('image/jpeg');
+    expect(detectInvoiceMediaType(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), 'image/jpeg')).toBe('image/png');
+    expect(detectInvoiceMediaType(new Uint8Array([0x25, 0x50, 0x44, 0x46]), 'image/jpeg')).toBe('application/pdf');
+
+    const mockImgInvoice: InvoiceParsedHeader = {
+      supplierName: 'ALFA RODAMIENTOS S.R.L.',
+      supplierCuit: '30-71509602-8',
+      invoiceType: 'A',
+      invoiceNumber: '0005-00091234',
+      invoiceDate: '2026-12-07',
+      subtotalNetCents: 1400000,
+      taxCents: 294000,
+      totalCents: 1694000,
+      items: [
+        {
+          supplierCode: '6204-2RS-SKF',
+          description: '6204-2RSH/C3 SKF',
+          brand: 'SKF',
+          quantity: 2,
+          listPriceCents: 700000,
+          discountPercent: 0,
+          netUnitCostCents: 700000,
+          totalNetCents: 1400000,
+          lineType: 'product',
+        },
+      ],
+    };
+
+    for (const [filename, mime, magic] of [
+      ['factura-foto.jpg', 'image/jpeg', new Uint8Array([0xff, 0xd8, 0xff, 0xe0])],
+      ['factura-foto.jpeg', 'image/jpeg', new Uint8Array([0xff, 0xd8, 0xff, 0xe1])],
+      ['factura-captura.png', 'image/png', new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+    ] as const) {
+      const fd = new FormData();
+      fd.append('file', new Blob([magic], { type: mime }), filename);
+      const res = await worker.fetch(
+        new Request(`${baseUrl}/api/invoices/parse`, {
+          method: 'POST',
+          headers: {
+            Cookie: adminCookie,
+            'x-test-invoice-data': JSON.stringify(mockImgInvoice),
+          },
+          body: fd,
+        }),
+        env,
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as any;
+      expect(body.invoice.supplierName).toBe('ALFA RODAMIENTOS S.R.L.');
+      expect(body.items.length).toBe(1);
+      expect(body.items[0].matchedProductId).toBe(testProductId);
+    }
+
+    // Reject unsupported extension (.txt)
+    const badFd = new FormData();
+    badFd.append('file', new Blob(['texto'], { type: 'text/plain' }), 'nota.txt');
+    const badRes = await worker.fetch(
+      new Request(`${baseUrl}/api/invoices/parse`, {
+        method: 'POST',
+        headers: { Cookie: adminCookie },
+        body: badFd,
+      }),
+      env,
+    );
+    expect(badRes.status).toBe(400);
   });
 });
 

@@ -571,18 +571,31 @@ apiRoutes.get('/exports/movements.csv', requireAdmin, async (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// Facturas de proveedores (Ingreso inteligente con IA)
+// Facturas de proveedores (Ingreso inteligente con IA: PDF, JPEG, JPG y PNG)
 // ---------------------------------------------------------------------------
 apiRoutes.post('/invoices/parse', requireAdmin, async (c) => {
   const formData = await c.req.formData();
   const file = formData.get('file');
 
   if (!file || !(file instanceof File)) {
-    throw Errors.badRequest('Debes subir un archivo PDF de factura (campo "file").');
+    throw Errors.badRequest('Debés subir un archivo PDF o imagen (JPG, JPEG, PNG) de la factura (campo "file").');
   }
 
-  if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
-    throw Errors.badRequest('El archivo debe ser un documento PDF (.pdf).');
+  const lowerName = file.name.toLowerCase();
+  const lowerType = (file.type || '').toLowerCase();
+  const isPdf = lowerType === 'application/pdf' || lowerName.endsWith('.pdf');
+  const isImage =
+    lowerType === 'image/jpeg' ||
+    lowerType === 'image/jpg' ||
+    lowerType === 'image/png' ||
+    lowerType === 'image/webp' ||
+    lowerName.endsWith('.jpg') ||
+    lowerName.endsWith('.jpeg') ||
+    lowerName.endsWith('.png') ||
+    lowerName.endsWith('.webp');
+
+  if (!isPdf && !isImage) {
+    throw Errors.badRequest('Formato no compatible. Subí un archivo PDF, JPG, JPEG o PNG.');
   }
 
   const bytes = await file.arrayBuffer();
@@ -598,8 +611,18 @@ apiRoutes.post('/invoices/parse', requireAdmin, async (c) => {
     }
   }
 
+  const resolvedMime =
+    lowerType ||
+    (lowerName.endsWith('.png')
+      ? 'image/png'
+      : lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg')
+        ? 'image/jpeg'
+        : lowerName.endsWith('.webp')
+          ? 'image/webp'
+          : 'application/pdf');
+
   const service = new InvoicesService(createCtx(c));
-  const result = await service.parseAndMatch(bytes, mockHeader);
+  const result = await service.parseAndMatch(bytes, mockHeader, resolvedMime);
   return c.json(result);
 });
 

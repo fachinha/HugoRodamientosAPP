@@ -20,6 +20,7 @@ export class InvoicesService {
   async parseAndMatch(
     pdfBytes: Uint8Array | ArrayBuffer,
     injectedHeader?: InvoiceParsedHeader, // Permite inyectar datos en tests sin llamar a la API externa
+    mimeType?: string,
   ): Promise<{
     invoice: InvoiceParsedHeader;
     items: InvoiceMatchedItem[];
@@ -34,7 +35,7 @@ export class InvoicesService {
         resolveOpenAiConfig(this.ctx),
       ]);
       const gemini = new GeminiService(this.ctx.geminiApiKey, this.ctx.geminiModel, openAiCfg, claudeCfg);
-      parsed = await gemini.extractInvoiceFromPdf(pdfBytes);
+      parsed = await gemini.extractInvoiceFromPdf(pdfBytes, mimeType);
     }
 
     const cleanCuit = (parsed.supplierCuit || '').replace(/\D/g, '');
