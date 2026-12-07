@@ -17,6 +17,8 @@ import {
   Percent,
   Unlink,
   Trash2,
+  Pencil,
+  Tag,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatARS, parseMoneyToCents } from '../../shared/money';
@@ -37,15 +39,12 @@ interface InvoiceReviewModalProps {
   onConfirmed: (result: any) => void;
 }
 
-interface EditableHeaderState {
+interface EditableHeaderMeta {
   supplierName: string;
   supplierCuit: string;
   invoiceType: string;
   invoiceNumber: string;
   invoiceDate: string;
-  subtotalNetCents: number;
-  taxCents: number;
-  totalCents: number;
 }
 
 function formatCentsForEditableInput(cents: number): string {
@@ -57,8 +56,8 @@ function formatCentsForEditableInput(cents: number): string {
 }
 
 /**
- * Input monetario en pesos argentinos (ARS) sin saltos de cursor mientras el usuario escribe.
- * Acepta "18450", "18.450", "18450,50", "18450.50", "18.450,50".
+ * Input monetario en pesos argentinos (ARS) sin saltos de cursor mientras se edita.
+ * Soporta "18450", "18.450", "18450,50", "18450.50", "18.450,50".
  */
 const MoneyInputArs: React.FC<{
   cents: number;
@@ -67,7 +66,16 @@ const MoneyInputArs: React.FC<{
   className?: string;
   placeholder?: string;
   ariaLabel?: string;
-}> = ({ cents, onChangeCents, disabled, className = '', placeholder = '0,00', ariaLabel }) => {
+  showEditIcon?: boolean;
+}> = ({
+  cents,
+  onChangeCents,
+  disabled,
+  className = '',
+  placeholder = '0,00',
+  ariaLabel,
+  showEditIcon = false,
+}) => {
   const [focused, setFocused] = useState(false);
   const [draft, setDraft] = useState(() => formatCentsForEditableInput(cents));
 
@@ -79,7 +87,7 @@ const MoneyInputArs: React.FC<{
 
   return (
     <div className="relative inline-flex items-center">
-      <span className="absolute left-2 text-[11px] font-semibold text-slate-400 pointer-events-none select-none">
+      <span className="absolute left-2.5 text-[11px] font-bold text-slate-400 pointer-events-none select-none">
         $
       </span>
       <input
@@ -89,9 +97,10 @@ const MoneyInputArs: React.FC<{
         aria-label={ariaLabel}
         value={focused ? draft : formatCentsForEditableInput(cents)}
         placeholder={placeholder}
-        onFocus={() => {
+        onFocus={(e) => {
           setDraft(formatCentsForEditableInput(cents));
           setFocused(true);
+          requestAnimationFrame(() => e.target.select());
         }}
         onChange={(e) => {
           const raw = e.target.value;
@@ -118,8 +127,11 @@ const MoneyInputArs: React.FC<{
             setDraft(formatCentsForEditableInput(cents));
           }
         }}
-        className={`pl-5 pr-2 py-1 font-mono font-bold text-right text-slate-900 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 disabled:bg-slate-100 disabled:text-slate-400 ${className}`}
+        className={`pl-5 ${showEditIcon ? 'pr-6' : 'pr-2.5'} py-1 font-mono font-bold text-right text-slate-900 border rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 disabled:bg-slate-100 disabled:text-slate-400 ${className}`}
       />
+      {showEditIcon && !disabled && (
+        <Pencil className="h-3 w-3 text-orange-400 absolute right-2 pointer-events-none" />
+      )}
     </div>
   );
 };
@@ -134,11 +146,11 @@ function parseCascadingDiscountInput(expr: string): number {
       .filter((n) => Number.isFinite(n) && n > 0 && n < 100);
     if (parts.length >= 2) {
       const factor = parts.reduce((acc, d) => acc * (1 - d / 100), 1);
-      return (1 - factor) * 100;
+      return Math.round((1 - factor) * 10000) / 100;
     }
   }
   const val = Math.abs(Number.parseFloat(clean));
-  return Number.isFinite(val) && val > 0 && val < 100 ? val : 0;
+  return Number.isFinite(val) && val > 0 && val < 100 ? Math.round(val * 100) / 100 : 0;
 }
 
 function recalculatePricingForCost(
@@ -183,53 +195,87 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
   parsedData,
   onConfirmed,
 }) => {
-  const [header, setHeader] = useState<EditableHeaderState>({
+  const [headerMeta, setHeaderMeta] = useState<EditableHeaderMeta>({
     supplierName: '',
     supplierCuit: '',
     invoiceType: 'A',
     invoiceNumber: '',
     invoiceDate: new Date().toISOString().slice(0, 10),
-    subtotalNetCents: 0,
-    taxCents: 0,
-    totalCents: 0,
   });
-  const [items, setItems] = useState<InvoiceMatchedItem[]>([]);
-  const [initialCostMap, setInitialCostMap] = useState<Record<string, number>>({});
-  const [knownSuppliers, setKnownSuppliers] = useState<Array<{ id: number; name: string; cuit?: string | null }>>([]);
 
+  // Totales y Descuento al Total del Comprobante
+  const [baseTotalCents, setBaseTotalCents] = useState(0);
+  const [baseSubtotalNetCents, setBaseSubtotalNetCents] = useState(0);
+  const [discountMode, setDiscountMode] = useState<'percent' | 'amount'>('percent');
+  const [discountPercentInput, setDiscountPercentInput] = useState('');
+  const [discountFixedCents, setDiscountFixedCents] = useState(0);
+  const [prorateDiscountToCosts, setProrateDiscountToCosts] = useState(true);
+
+  // Ítems y mapas de costos base (para poder restaurar o recalcular descuentos sin perder ediciones manuales)
+  const [items, setItems] = useState<InvoiceMatchedItem[]>([]);
+  const [initialAiCostMap, setInitialAiCostMap] = useState<Record<string, number>>({});
+  const [rowBaseCostMap, setRowBaseCostMap] = useState<Record<string, number>>({});
+  const [initialAiTotalCents, setInitialAiTotalCents] = useState(0);
+  const [initialAiSubtotalCents, setInitialAiSubtotalCents] = useState(0);
+
+  const [knownSuppliers, setKnownSuppliers] = useState<
+    Array<{ id: number; name: string; cuit?: string | null }>
+  >([]);
   const [notes, setNotes] = useState('');
-  const [extraDiscountExpr, setExtraDiscountExpr] = useState('');
   const [filter, setFilter] = useState<'all' | 'matched' | 'new' | 'skipped'>('all');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Estados para búsqueda de asignación manual en el catálogo
+  // Búsqueda para reasignación manual de catálogo
   const [searchingRowId, setSearchingRowId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
 
-  // Sincronizar estado cada vez que se escanea una factura nueva
+  // Sincronizar estado al abrir una nueva factura escaneada
   useEffect(() => {
     if (!parsedData) return;
     const inv = parsedData.invoice;
-    setHeader({
+    const rows = parsedData.items || [];
+    const linesSum = rows
+      .filter((r) => r.action !== 'skip')
+      .reduce((acc, r) => acc + (r.netUnitCostCents || 0) * (r.quantity || 1), 0);
+
+    const invType = inv.invoiceType || 'A';
+    const isA = invType === 'A' || invType === 'M';
+    const initSubtotal = inv.subtotalNetCents > 0 ? inv.subtotalNetCents : linesSum;
+    const initTotal =
+      inv.totalCents > 0
+        ? inv.totalCents
+        : isA
+          ? Math.round(initSubtotal * 1.21)
+          : initSubtotal;
+
+    setHeaderMeta({
       supplierName: inv.supplierName || '',
       supplierCuit: inv.supplierCuit || '',
-      invoiceType: inv.invoiceType || 'A',
+      invoiceType: invType,
       invoiceNumber: inv.invoiceNumber || '',
       invoiceDate: inv.invoiceDate || new Date().toISOString().slice(0, 10),
-      subtotalNetCents: inv.subtotalNetCents || 0,
-      taxCents: inv.taxCents || 0,
-      totalCents: inv.totalCents || 0,
     });
-    setItems(parsedData.items || []);
-    const map: Record<string, number> = {};
-    for (const it of parsedData.items || []) {
-      map[it.id] = it.netUnitCostCents;
+
+    setBaseSubtotalNetCents(initSubtotal);
+    setBaseTotalCents(initTotal);
+    setInitialAiSubtotalCents(initSubtotal);
+    setInitialAiTotalCents(initTotal);
+    setDiscountMode('percent');
+    setDiscountPercentInput('');
+    setDiscountFixedCents(0);
+    setProrateDiscountToCosts(true);
+
+    setItems(rows);
+    const costSnapshot: Record<string, number> = {};
+    for (const it of rows) {
+      costSnapshot[it.id] = it.netUnitCostCents;
     }
-    setInitialCostMap(map);
+    setInitialAiCostMap(costSnapshot);
+    setRowBaseCostMap(costSnapshot);
+
     setNotes('');
-    setExtraDiscountExpr('');
     setFilter('all');
     setErrorMsg(null);
     setSearchingRowId(null);
@@ -237,7 +283,6 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
     setSearchResults([]);
   }, [parsedData]);
 
-  // Cargar proveedores registrados para autocompletar nombre y CUIT
   useEffect(() => {
     if (!isOpen) return;
     apiFetch<any>('/suppliers')
@@ -250,6 +295,37 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
       });
   }, [isOpen]);
 
+  // Cálculo reactivo del descuento sobre el Total del Comprobante
+  const { effectiveDiscountPct, discountAmountCents, finalTotalCents, finalSubtotalNetCents, finalTaxCents } =
+    useMemo(() => {
+      let discCents = 0;
+      let effPct = 0;
+
+      if (discountMode === 'percent') {
+        effPct = parseCascadingDiscountInput(discountPercentInput);
+        discCents = Math.round(baseTotalCents * (effPct / 100));
+      } else {
+        discCents = Math.min(baseTotalCents, Math.max(0, discountFixedCents));
+        effPct = baseTotalCents > 0 ? Math.round((discCents / baseTotalCents) * 10000) / 100 : 0;
+      }
+
+      const fTotal = Math.max(0, baseTotalCents - discCents);
+      const mult = Math.max(0, 1 - effPct / 100);
+      const fSub =
+        baseSubtotalNetCents > 0
+          ? Math.min(fTotal, Math.max(0, Math.round(baseSubtotalNetCents * mult)))
+          : fTotal;
+      const fTax = Math.max(0, fTotal - fSub);
+
+      return {
+        effectiveDiscountPct: effPct,
+        discountAmountCents: discCents,
+        finalTotalCents: fTotal,
+        finalSubtotalNetCents: fSub,
+        finalTaxCents: fTax,
+      };
+    }, [baseTotalCents, baseSubtotalNetCents, discountMode, discountPercentInput, discountFixedCents]);
+
   const validItems = useMemo(() => items.filter((it) => it.action !== 'skip'), [items]);
   const calculatedLinesNetCents = useMemo(
     () => validItems.reduce((acc, it) => acc + (it.netUnitCostCents || 0) * (it.quantity || 1), 0),
@@ -260,60 +336,161 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
 
   const { existingInvoiceWarning } = parsedData;
 
-  const handleSupplierNameChange = (newName: string) => {
-    const matched = knownSuppliers.find(
-      (s) => s.name.trim().toLowerCase() === newName.trim().toLowerCase(),
-    );
-    setHeader((prev) => ({
-      ...prev,
-      supplierName: newName,
-      supplierCuit: !prev.supplierCuit && matched?.cuit ? matched.cuit : prev.supplierCuit,
-    }));
-  };
+  /**
+   * Propaga el factor del descuento global del comprobante a los Costos Netos de cada renglón
+   * cuando `shouldProrate` está activo (o restaura la base sin descuento cuando se desactiva).
+   */
+  const syncItemCostsWithTotalDiscount = (
+    nextEffPct: number,
+    shouldProrate: boolean,
+    customBaseMap?: Record<string, number>,
+  ) => {
+    const activeBaseMap = customBaseMap || rowBaseCostMap;
+    const mult = shouldProrate ? Math.max(0, 1 - nextEffPct / 100) : 1;
 
-  const handleRecalculateTotalsFromRows = () => {
-    const isA = header.invoiceType === 'A' || header.invoiceType === 'M';
-    const tax = isA ? Math.round(calculatedLinesNetCents * 0.21) : 0;
-    setHeader((prev) => ({
-      ...prev,
-      subtotalNetCents: calculatedLinesNetCents,
-      taxCents: tax,
-      totalCents: calculatedLinesNetCents + tax,
-    }));
-  };
-
-  const handleApplyExtraDiscountToCosts = () => {
-    const effPct = parseCascadingDiscountInput(extraDiscountExpr);
-    if (effPct <= 0 || effPct >= 100) {
-      setErrorMsg('Ingresá un porcentaje de descuento válido (ej: 15 o 40+10).');
-      return;
-    }
-    setErrorMsg(null);
-    const factor = 1 - effPct / 100;
     setItems((prev) =>
       prev.map((it) => {
-        if (it.action === 'skip') return it;
-        const discountedCost = Math.max(0, Math.round(it.netUnitCostCents * factor));
+        const baseCost = activeBaseMap[it.id] ?? it.netUnitCostCents;
+        const nextUnitCost = Math.max(0, Math.round(baseCost * mult));
         return {
           ...it,
-          ...recalculatePricingForCost(it, discountedCost, true),
+          ...recalculatePricingForCost(it, nextUnitCost, true),
         };
       }),
     );
-    setExtraDiscountExpr('');
   };
 
-  const handleRestoreOriginalAiCosts = () => {
+  const handleChangeBaseTotal = (newBaseTotal: number) => {
+    setBaseTotalCents(newBaseTotal);
+    const isA = headerMeta.invoiceType === 'A' || headerMeta.invoiceType === 'M';
+    const nextBaseSub = isA ? Math.round(newBaseTotal / 1.21) : newBaseTotal;
+    setBaseSubtotalNetCents(nextBaseSub);
+
+    if (discountMode === 'amount' && discountFixedCents > 0) {
+      const clampedDisc = Math.min(newBaseTotal, discountFixedCents);
+      const nextPct = newBaseTotal > 0 ? (clampedDisc / newBaseTotal) * 100 : 0;
+      syncItemCostsWithTotalDiscount(nextPct, prorateDiscountToCosts);
+    }
+  };
+
+  const handleChangePercentDiscount = (rawExpr: string) => {
+    setDiscountMode('percent');
+    setDiscountPercentInput(rawExpr);
+    const effPct = parseCascadingDiscountInput(rawExpr);
+    syncItemCostsWithTotalDiscount(effPct, prorateDiscountToCosts);
+  };
+
+  const handleChangeFixedDiscount = (newDiscCents: number) => {
+    setDiscountMode('amount');
+    const clamped = Math.min(baseTotalCents, Math.max(0, newDiscCents));
+    setDiscountFixedCents(clamped);
+    const effPct = baseTotalCents > 0 ? (clamped / baseTotalCents) * 100 : 0;
+    syncItemCostsWithTotalDiscount(effPct, prorateDiscountToCosts);
+  };
+
+  const handleChangeFinalTotalDirectly = (typedFinalCents: number) => {
+    const safeFinal = Math.max(0, typedFinalCents);
+    if (baseTotalCents > 0 && safeFinal < baseTotalCents) {
+      // Calcula automáticamente el descuento en $ respecto al Precio Total del Comprobante
+      const diff = baseTotalCents - safeFinal;
+      setDiscountMode('amount');
+      setDiscountFixedCents(diff);
+      const effPct = (diff / baseTotalCents) * 100;
+      syncItemCostsWithTotalDiscount(effPct, prorateDiscountToCosts);
+    } else {
+      // Si el total final escrito es mayor o igual al base, actualiza el Precio Total y limpia el descuento
+      setBaseTotalCents(safeFinal);
+      const isA = headerMeta.invoiceType === 'A' || headerMeta.invoiceType === 'M';
+      setBaseSubtotalNetCents(isA ? Math.round(safeFinal / 1.21) : safeFinal);
+      setDiscountPercentInput('');
+      setDiscountFixedCents(0);
+      syncItemCostsWithTotalDiscount(0, prorateDiscountToCosts);
+    }
+  };
+
+  const handleToggleProrateDiscount = (checked: boolean) => {
+    setProrateDiscountToCosts(checked);
+    syncItemCostsWithTotalDiscount(effectiveDiscountPct, checked);
+  };
+
+  const handleRecalculateTotalFromRows = () => {
+    // Toma la suma de los costos base de los renglones activos para armar el Precio Total del Comprobante
+    const baseLinesNet = validItems.reduce(
+      (acc, it) => acc + (rowBaseCostMap[it.id] ?? it.netUnitCostCents ?? 0) * (it.quantity || 1),
+      0,
+    );
+    const isA = headerMeta.invoiceType === 'A' || headerMeta.invoiceType === 'M';
+    const nextTotal = isA ? Math.round(baseLinesNet * 1.21) : baseLinesNet;
+    setBaseSubtotalNetCents(baseLinesNet);
+    setBaseTotalCents(nextTotal);
+  };
+
+  const handleRestoreOriginalAiValues = () => {
     setErrorMsg(null);
+    setBaseSubtotalNetCents(initialAiSubtotalCents);
+    setBaseTotalCents(initialAiTotalCents);
+    setDiscountMode('percent');
+    setDiscountPercentInput('');
+    setDiscountFixedCents(0);
+    setRowBaseCostMap(initialAiCostMap);
     setItems((prev) =>
       prev.map((it) => {
-        const orig = initialCostMap[it.id];
+        const orig = initialAiCostMap[it.id];
         if (orig === undefined) return it;
         return {
           ...it,
           ...recalculatePricingForCost(it, orig, true),
         };
       }),
+    );
+  };
+
+  const handleSupplierNameChange = (newName: string) => {
+    const matched = knownSuppliers.find(
+      (s) => s.name.trim().toLowerCase() === newName.trim().toLowerCase(),
+    );
+    setHeaderMeta((prev) => ({
+      ...prev,
+      supplierName: newName,
+      supplierCuit: !prev.supplierCuit && matched?.cuit ? matched.cuit : prev.supplierCuit,
+    }));
+  };
+
+  const handleUpdateRowCost = (id: string, newNetCostCents: number) => {
+    const activeMult =
+      prorateDiscountToCosts && effectiveDiscountPct > 0 && effectiveDiscountPct < 99.9
+        ? 1 - effectiveDiscountPct / 100
+        : 1;
+    const impliedBase = activeMult > 0 ? Math.round(newNetCostCents / activeMult) : newNetCostCents;
+
+    setRowBaseCostMap((prev) => ({
+      ...prev,
+      [id]: impliedBase,
+    }));
+
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== id) return it;
+        return {
+          ...it,
+          ...recalculatePricingForCost(it, newNetCostCents),
+        };
+      }),
+    );
+  };
+
+  const handleUpdateRowQuantity = (id: string, newQty: number) => {
+    const safeQty = Math.max(1, Math.round(newQty || 1));
+    setItems((prev) =>
+      prev.map((it) =>
+        it.id === id
+          ? {
+              ...it,
+              quantity: safeQty,
+              totalNetCents: (it.netUnitCostCents || 0) * safeQty,
+            }
+          : it,
+      ),
     );
   };
 
@@ -348,6 +525,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
       updatePrice: true,
       saveAlias: true,
     };
+    setRowBaseCostMap((prev) => ({ ...prev, [manualId]: 0 }));
     setItems((prev) => [...prev, newRow]);
     setFilter('all');
   };
@@ -390,7 +568,10 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
           currentCostCents: prodCost,
           currentPriceCents: prodPrice,
           updatePrice: false,
-          saveAlias: Boolean(it.supplierCode && it.supplierCode.trim().toLowerCase() !== String(product.sku || '').trim().toLowerCase()),
+          saveAlias: Boolean(
+            it.supplierCode &&
+              it.supplierCode.trim().toLowerCase() !== String(product.sku || '').trim().toLowerCase(),
+          ),
         };
 
         return {
@@ -436,33 +617,6 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
     setItems((prev) => prev.map((it) => (it.id === id ? { ...it, ...updates } : it)));
   };
 
-  const handleUpdateRowCost = (id: string, newCostCents: number) => {
-    setItems((prev) =>
-      prev.map((it) => {
-        if (it.id !== id) return it;
-        return {
-          ...it,
-          ...recalculatePricingForCost(it, newCostCents),
-        };
-      }),
-    );
-  };
-
-  const handleUpdateRowQuantity = (id: string, newQty: number) => {
-    const safeQty = Math.max(1, Math.round(newQty || 1));
-    setItems((prev) =>
-      prev.map((it) =>
-        it.id === id
-          ? {
-              ...it,
-              quantity: safeQty,
-              totalNetCents: (it.netUnitCostCents || 0) * safeQty,
-            }
-          : it,
-      ),
-    );
-  };
-
   const toggleSkipItem = (id: string) => {
     setItems((prev) =>
       prev.map((it) => {
@@ -506,11 +660,11 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
     validItems.filter((it) => it.action === 'update_stock').every((it) => it.updatePrice);
 
   const handleConfirm = async () => {
-    if (!header.supplierName.trim()) {
+    if (!headerMeta.supplierName.trim()) {
       setErrorMsg('Ingresá el nombre del proveedor antes de confirmar.');
       return;
     }
-    if (!header.invoiceNumber.trim()) {
+    if (!headerMeta.invoiceNumber.trim()) {
       setErrorMsg('Ingresá el número de factura o remito.');
       return;
     }
@@ -540,13 +694,16 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
 
     const payload: InvoiceConfirmRequest = {
       idempotencyKey,
-      supplierName: header.supplierName.trim(),
-      supplierCuit: header.supplierCuit.trim() || undefined,
-      invoiceNumber: header.invoiceNumber.trim(),
-      invoiceDate: header.invoiceDate,
-      subtotalCents: header.subtotalNetCents || calculatedLinesNetCents,
-      taxCents: header.taxCents,
-      totalCents: header.totalCents || (header.subtotalNetCents || calculatedLinesNetCents) + header.taxCents,
+      supplierName: headerMeta.supplierName.trim(),
+      supplierCuit: headerMeta.supplierCuit.trim() || undefined,
+      invoiceNumber: headerMeta.invoiceNumber.trim(),
+      invoiceDate: headerMeta.invoiceDate,
+      subtotalCents: finalSubtotalNetCents || calculatedLinesNetCents,
+      taxCents: finalTaxCents,
+      totalCents: finalTotalCents || calculatedLinesNetCents,
+      grossTotalCents: discountAmountCents > 0 ? baseTotalCents : undefined,
+      discountPct: discountAmountCents > 0 ? effectiveDiscountPct : undefined,
+      discountCents: discountAmountCents > 0 ? discountAmountCents : undefined,
       notes: notes.trim() || undefined,
       items: validItems.map((it) => {
         const finalCode = (it.supplierCode || it.newSku || 'S/COD').trim();
@@ -591,36 +748,46 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
 
   return (
     <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-50">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-7xl w-full flex flex-col max-h-[94vh] overflow-hidden">
-        {/* Cabecera del modal */}
-        <div className="px-4 py-3.5 sm:px-5 border-b border-slate-200 flex items-center justify-between bg-slate-50/60">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-7xl w-full flex flex-col max-h-[95vh] overflow-hidden">
+        {/* Cabecera */}
+        <div className="px-4 py-3 sm:px-5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
           <div className="flex items-center gap-3">
             <div className="p-2.5 bg-orange-100 text-orange-600 rounded-xl">
               <FileCheck2 className="h-5 w-5" />
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900">
-                Revisión y Edición de Factura Escaneada
+                Revisión y Homologación de Factura
               </h3>
               <p className="text-xs text-slate-500">
-                {items.length} renglones detectados — Podés corregir cualquier dato, código, cantidad o costo unitario antes de impactar el stock.
+                {items.length} artículos leídos — Podés modificar los Costos Netos, el Precio Total del Comprobante y aplicar descuentos antes de ingresar el stock.
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg active:scale-96 transition-transform cursor-pointer"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRestoreOriginalAiValues}
+              title="Restaurar costos y total originales leídos por la IA"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 active:scale-96 transition-all cursor-pointer"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Restaurar lectura IA</span>
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onClose}
+              className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg active:scale-96 transition-transform cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
-        {/* Datos editables del encabezado del comprobante */}
-        <div className="p-3.5 sm:px-5 bg-white border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 text-xs">
-          {/* Proveedor y CUIT */}
-          <div className="lg:col-span-4 space-y-1">
+        {/* Fila 1: Datos identificatorios del comprobante */}
+        <div className="px-4 py-2.5 sm:px-5 bg-white border-b border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 text-xs">
+          <div className="lg:col-span-5 space-y-1">
             <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
               <Building2 className="h-3.5 w-3.5 text-slate-400" />
               <span>Proveedor y CUIT</span>
@@ -629,7 +796,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
               <input
                 type="text"
                 list="invoice-known-suppliers"
-                value={header.supplierName}
+                value={headerMeta.supplierName}
                 onChange={(e) => handleSupplierNameChange(e.target.value)}
                 placeholder="Nombre del proveedor..."
                 className="flex-1 min-w-0 px-2.5 py-1.5 font-bold text-slate-900 border border-slate-300 rounded-lg focus:outline-none focus:border-orange-500"
@@ -641,24 +808,23 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
               </datalist>
               <input
                 type="text"
-                value={header.supplierCuit}
-                onChange={(e) => setHeader((p) => ({ ...p, supplierCuit: e.target.value }))}
+                value={headerMeta.supplierCuit}
+                onChange={(e) => setHeaderMeta((p) => ({ ...p, supplierCuit: e.target.value }))}
                 placeholder="CUIT (opcional)"
                 className="w-32 px-2 py-1.5 font-mono text-slate-700 border border-slate-300 rounded-lg focus:outline-none focus:border-orange-500"
               />
             </div>
           </div>
 
-          {/* Tipo y N° de Comprobante */}
-          <div className="lg:col-span-3 space-y-1">
+          <div className="lg:col-span-4 space-y-1">
             <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
               <Hash className="h-3.5 w-3.5 text-slate-400" />
-              <span>Tipo y N° Comprobante</span>
+              <span>Comprobante</span>
             </label>
             <div className="flex gap-1.5">
               <select
-                value={header.invoiceType}
-                onChange={(e) => setHeader((p) => ({ ...p, invoiceType: e.target.value }))}
+                value={headerMeta.invoiceType}
+                onChange={(e) => setHeaderMeta((p) => ({ ...p, invoiceType: e.target.value }))}
                 className="w-16 px-2 py-1.5 font-bold text-slate-900 border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-orange-500"
               >
                 <option value="A">A</option>
@@ -670,55 +836,202 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
               </select>
               <input
                 type="text"
-                value={header.invoiceNumber}
-                onChange={(e) => setHeader((p) => ({ ...p, invoiceNumber: e.target.value }))}
+                value={headerMeta.invoiceNumber}
+                onChange={(e) => setHeaderMeta((p) => ({ ...p, invoiceNumber: e.target.value }))}
                 placeholder="0001-00000001"
                 className="flex-1 min-w-0 px-2.5 py-1.5 font-mono font-bold text-slate-900 border border-slate-300 rounded-lg focus:outline-none focus:border-orange-500"
               />
             </div>
           </div>
 
-          {/* Fecha */}
-          <div className="lg:col-span-2 space-y-1">
+          <div className="lg:col-span-3 space-y-1">
             <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500">
               <Calendar className="h-3.5 w-3.5 text-slate-400" />
-              <span>Fecha Emisión</span>
+              <span>Fecha de Emisión</span>
             </label>
             <input
               type="date"
-              value={header.invoiceDate}
-              onChange={(e) => setHeader((p) => ({ ...p, invoiceDate: e.target.value }))}
+              value={headerMeta.invoiceDate}
+              onChange={(e) => setHeaderMeta((p) => ({ ...p, invoiceDate: e.target.value }))}
               className="w-full px-2.5 py-1.5 font-semibold text-slate-900 border border-slate-300 rounded-lg focus:outline-none focus:border-orange-500"
             />
           </div>
+        </div>
 
-          {/* Neto y Total Comprobante */}
-          <div className="lg:col-span-3 space-y-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-slate-500">Neto / Total Factura</span>
+        {/* Fila 2: Panel Financiero — Precio Total del Comprobante + Descuento al Total + Total Final */}
+        <div className="px-4 py-3 sm:px-5 bg-amber-50/50 border-b border-slate-200 grid grid-cols-1 md:grid-cols-12 gap-3 items-center text-xs">
+          {/* 1. Precio Total del Comprobante (Editable) */}
+          <div className="md:col-span-4 bg-white p-2.5 rounded-xl border border-slate-200 shadow-2xs space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-slate-700">
+                Precio Total del Comprobante
+              </span>
               <button
                 type="button"
-                onClick={handleRecalculateTotalsFromRows}
-                title="Actualizar Neto y Total usando la suma de los renglones activos"
+                onClick={handleRecalculateTotalFromRows}
+                title="Calcular el Total del Comprobante sumando los renglones activos"
                 className="inline-flex items-center gap-1 text-[10px] font-semibold text-orange-600 hover:text-orange-700 active:scale-96 transition-transform cursor-pointer"
               >
                 <Calculator className="h-3 w-3" />
-                <span>Usar suma ({formatARS(calculatedLinesNetCents)})</span>
+                <span>Calcular de ítems</span>
               </button>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center justify-between gap-2">
               <MoneyInputArs
-                cents={header.subtotalNetCents}
-                onChangeCents={(c) => setHeader((p) => ({ ...p, subtotalNetCents: c }))}
-                ariaLabel="Subtotal neto de la factura"
-                className="w-28 text-xs py-1.5"
+                cents={baseTotalCents}
+                onChangeCents={handleChangeBaseTotal}
+                showEditIcon
+                ariaLabel="Precio Total del Comprobante"
+                className="w-40 text-sm py-1 border-orange-300 bg-white hover:border-orange-400"
               />
+              <span className="text-[10px] text-slate-500 font-mono text-right">
+                Neto s/dto: {formatARS(baseSubtotalNetCents)}
+              </span>
+            </div>
+          </div>
+
+          {/* 2. Descuento al Total del Comprobante (% o $) */}
+          <div className="md:col-span-5 bg-white p-2.5 rounded-xl border border-orange-200 shadow-2xs space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-800">
+                <Tag className="h-3.5 w-3.5 text-orange-600" />
+                <span>Descuento al Total del Comprobante</span>
+              </span>
+
+              {/* Selector % o $ + atajos rápidos */}
+              <div className="inline-flex items-center gap-1">
+                {(['10', '15', '20'] as const).map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => handleChangePercentDiscount(preset)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold active:scale-96 transition-all cursor-pointer ${
+                      discountMode === 'percent' && discountPercentInput.trim() === preset
+                        ? 'bg-orange-600 text-white'
+                        : 'bg-slate-100 text-slate-600 hover:bg-orange-100 hover:text-orange-800'
+                    }`}
+                  >
+                    -{preset}%
+                  </button>
+                ))}
+                {(discountAmountCents > 0 || discountPercentInput) && (
+                  <button
+                    type="button"
+                    onClick={() => handleChangePercentDiscount('')}
+                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                  >
+                    Quitar
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5">
+                <div className="inline-flex rounded-lg border border-slate-300 overflow-hidden bg-slate-50">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDiscountMode('percent');
+                      if (!discountPercentInput && effectiveDiscountPct > 0) {
+                        setDiscountPercentInput(String(Math.round(effectiveDiscountPct * 100) / 100));
+                      }
+                    }}
+                    className={`px-2 py-1 text-[11px] font-bold cursor-pointer ${
+                      discountMode === 'percent'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    %
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDiscountMode('amount');
+                      if (discountFixedCents === 0 && discountAmountCents > 0) {
+                        setDiscountFixedCents(discountAmountCents);
+                      }
+                    }}
+                    className={`px-2 py-1 text-[11px] font-bold cursor-pointer ${
+                      discountMode === 'amount'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    $
+                  </button>
+                </div>
+
+                {discountMode === 'percent' ? (
+                  <div className="relative inline-flex items-center">
+                    <input
+                      type="text"
+                      value={discountPercentInput}
+                      onChange={(e) => handleChangePercentDiscount(e.target.value)}
+                      placeholder="Ej: 10 o 20+10"
+                      aria-label="Porcentaje de descuento al total del comprobante"
+                      className="w-28 pl-2.5 pr-6 py-1 font-mono font-bold text-xs text-slate-900 border border-orange-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500"
+                    />
+                    <Percent className="h-3 w-3 text-slate-400 absolute right-2 pointer-events-none" />
+                  </div>
+                ) : (
+                  <MoneyInputArs
+                    cents={discountFixedCents}
+                    onChangeCents={handleChangeFixedDiscount}
+                    ariaLabel="Monto de descuento en pesos al total del comprobante"
+                    className="w-32 text-xs border-orange-300"
+                  />
+                )}
+
+                {discountAmountCents > 0 && (
+                  <span className="text-[11px] font-bold text-emerald-700 font-mono">
+                    −{formatARS(discountAmountCents)}
+                  </span>
+                )}
+              </div>
+
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={prorateDiscountToCosts}
+                  onChange={(e) => handleToggleProrateDiscount(e.target.checked)}
+                  className="rounded border-slate-300 text-orange-600 focus:ring-orange-500"
+                />
+                <span>Trasladar dto. a Costos Netos</span>
+              </label>
+            </div>
+          </div>
+
+          {/* 3. Total Final del Comprobante (con descuento aplicado, también editable) */}
+          <div className="md:col-span-3 bg-emerald-950 text-white p-2.5 rounded-xl border border-emerald-800 shadow-xs space-y-1">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-emerald-200">
+                Total Final Comprobante
+              </span>
+              {discountAmountCents > 0 && (
+                <span className="px-1.5 py-0.2 rounded bg-emerald-500/25 text-emerald-200 text-[10px] font-bold font-mono">
+                  -{Math.round(effectiveDiscountPct * 10) / 10}%
+                </span>
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2">
               <MoneyInputArs
-                cents={header.totalCents}
-                onChangeCents={(c) => setHeader((p) => ({ ...p, totalCents: c }))}
-                ariaLabel="Total final de la factura"
-                className="w-28 text-xs py-1.5 bg-slate-50"
+                cents={finalTotalCents}
+                onChangeCents={handleChangeFinalTotalDirectly}
+                ariaLabel="Total Final del Comprobante con descuento"
+                className="w-36 text-sm py-1 bg-white border-emerald-400 text-slate-900"
               />
+              <div className="text-right font-mono leading-tight">
+                {discountAmountCents > 0 && (
+                  <p className="text-[10px] text-emerald-300/80 line-through">
+                    {formatARS(baseTotalCents)}
+                  </p>
+                )}
+                <p className="text-[10px] text-emerald-200">
+                  Neto: {formatARS(finalSubtotalNetCents)}
+                </p>
+              </div>
             </div>
           </div>
         </div>
@@ -737,14 +1050,16 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
           </div>
         )}
 
-        {/* Barra de filtros + Ajuste rápido de costos en lote + Agregar renglón manual */}
-        <div className="px-4 py-2.5 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+        {/* Barra de filtros + Agregar renglón */}
+        <div className="px-4 py-2 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => setFilter('all')}
               className={`px-2.5 py-1 rounded-lg font-semibold active:scale-96 transition-all cursor-pointer ${
-                filter === 'all' ? 'bg-slate-900 text-white' : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+                filter === 'all'
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
               }`}
             >
               Todos ({items.length})
@@ -769,7 +1084,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                   : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
               }`}
             >
-              Nuevos ({items.filter((it) => it.action === 'create_and_stock').length})
+              Nuevos a crear ({items.filter((it) => it.action === 'create_and_stock').length})
             </button>
             <button
               type="button"
@@ -793,35 +1108,9 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
             </button>
           </div>
 
-          {/* Herramienta rápida por si el proveedor aplicó un descuento extra fuera de columna */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-1 bg-white border border-slate-200 rounded-lg px-2 py-0.5">
-              <Percent className="h-3 w-3 text-slate-400" />
-              <input
-                type="text"
-                value={extraDiscountExpr}
-                onChange={(e) => setExtraDiscountExpr(e.target.value)}
-                placeholder="Dto. extra ej: 15 o 40+10"
-                className="w-36 text-[11px] py-0.5 focus:outline-none text-slate-800"
-              />
-              <button
-                type="button"
-                onClick={handleApplyExtraDiscountToCosts}
-                className="px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold active:scale-96 transition-all cursor-pointer"
-              >
-                Aplicar a costos
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleRestoreOriginalAiCosts}
-              title="Restaurar los costos originales leídos por la IA"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 active:scale-96 transition-all cursor-pointer"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>Restaurar costos IA</span>
-            </button>
+          <div className="text-[11px] text-slate-600 font-mono">
+            Suma Costos Netos ({totalUnits} un.):{' '}
+            <strong className="text-slate-900">{formatARS(calculatedLinesNetCents)}</strong>
           </div>
         </div>
 
@@ -831,10 +1120,12 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
             <thead className="bg-slate-50 text-slate-500 uppercase font-semibold sticky top-0 border-b border-slate-200 z-10 text-[11px]">
               <tr>
                 <th className="px-3 py-2.5">Estado</th>
-                <th className="px-3 py-2.5">Artículo en Factura (Editable)</th>
-                <th className="px-3 py-2.5">Equivalencia en Catálogo Hugo</th>
-                <th className="px-3 py-2.5 text-center">Cant.</th>
-                <th className="px-3 py-2.5 text-right">Costo Unit. Neto</th>
+                <th className="px-3 py-2.5">Artículo Proveedor</th>
+                <th className="px-3 py-2.5">Catálogo Hugo</th>
+                <th className="px-2.5 py-2.5 text-center">Cant.</th>
+                <th className="px-3 py-2.5 text-right text-orange-800">
+                  Costo Neto (Editable)
+                </th>
                 <th className="px-3 py-2.5">
                   <div className="flex items-center gap-1.5">
                     <span>Precio Venta</span>
@@ -854,7 +1145,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                     )}
                   </div>
                 </th>
-                <th className="px-2.5 py-2.5 text-center">Alias</th>
+                <th className="px-2.5 py-2.5 text-center">Recordar</th>
                 <th className="px-3 py-2.5 text-center">Acción</th>
               </tr>
             </thead>
@@ -862,6 +1153,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
               {filteredItems.map((item) => {
                 const isSkipped = item.action === 'skip';
                 const isManual = item.id.startsWith('manual_');
+                const baseUndiscountedCost = rowBaseCostMap[item.id] ?? item.netUnitCostCents;
                 const activeSalePrice =
                   item.newPriceCents ?? item.suggestedPriceCents ?? item.currentPriceCents ?? 0;
                 const liveMarginPct =
@@ -888,7 +1180,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                         </span>
                       ) : item.matchType === 'alias' ? (
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800">
-                          Vinculado
+                          Alias Previo
                         </span>
                       ) : item.matchType === 'barcode' ? (
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-teal-100 text-teal-800">
@@ -905,8 +1197,8 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                       )}
                     </td>
 
-                    {/* Código, descripción y marca leídos de la factura — 100% editables */}
-                    <td className="px-3 py-2 min-w-[210px] max-w-[250px]">
+                    {/* Código, marca y descripción */}
+                    <td className="px-3 py-2 min-w-[205px] max-w-[245px]">
                       <div className="space-y-1">
                         <div className="flex gap-1">
                           <input
@@ -961,8 +1253,8 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                       </div>
                     </td>
 
-                    {/* Catálogo de Hugo (Mapeo a existente o alta como nuevo) */}
-                    <td className="px-3 py-2 min-w-[230px] max-w-[270px]">
+                    {/* Catálogo Hugo */}
+                    <td className="px-3 py-2 min-w-[225px] max-w-[265px]">
                       {searchingRowId === item.id ? (
                         <div className="relative space-y-1">
                           <div className="flex items-center gap-1">
@@ -1028,10 +1320,10 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                                 setSearchQuery(item.supplierCode || item.description || '');
                                 handleSearchProduct(item.supplierCode || item.description || '');
                               }}
-                              title="Vincular con un producto que ya existe en el catálogo"
+                              title="Vincular con un producto existente en el catálogo"
                               className="px-2 py-1 text-[10px] font-semibold text-orange-700 bg-orange-50 hover:bg-orange-100 border border-orange-200 rounded whitespace-nowrap cursor-pointer"
                             >
-                              Buscar exist.
+                              Vincular exist.
                             </button>
                           </div>
                           <input
@@ -1039,7 +1331,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                             disabled={isSkipped}
                             value={item.newName ?? item.description}
                             onChange={(e) => handleUpdateItem(item.id, { newName: e.target.value })}
-                            placeholder="Nombre comercial en catálogo..."
+                            placeholder="Nombre comercial..."
                             className="w-full px-2 py-1 text-[11px] border border-slate-300 rounded bg-white"
                           />
                         </div>
@@ -1050,7 +1342,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                               {item.matchedProductSku}
                             </span>
                             <span className="text-[10px] text-slate-500 font-mono shrink-0">
-                              Stock: {item.currentStock ?? 0}
+                              Stock act: {item.currentStock ?? 0}
                             </span>
                           </div>
                           <p className="text-[11px] text-slate-600 truncate" title={item.matchedProductName}>
@@ -1067,7 +1359,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                               }}
                               className="text-orange-600 hover:underline font-semibold cursor-pointer"
                             >
-                              Cambiar producto
+                              Cambiar asignación
                             </button>
                             <button
                               type="button"
@@ -1096,7 +1388,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                       )}
                     </td>
 
-                    {/* Cantidad editable */}
+                    {/* Cantidad */}
                     <td className="px-2.5 py-2 text-center whitespace-nowrap">
                       <input
                         type="number"
@@ -1110,17 +1402,18 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                       />
                     </td>
 
-                    {/* Costo Unitario Neto — EDITABLE EN VIVO */}
-                    <td className="px-3 py-2 text-right whitespace-nowrap min-w-[148px]">
+                    {/* Costo Neto — DESTACADO Y EDITABLE DIRECTAMENTE */}
+                    <td className="px-3 py-2 text-right whitespace-nowrap min-w-[162px]">
                       <MoneyInputArs
                         cents={item.netUnitCostCents}
                         disabled={isSkipped}
+                        showEditIcon
                         onChangeCents={(newCents) => handleUpdateRowCost(item.id, newCents)}
-                        ariaLabel={`Costo unitario neto de ${item.supplierCode || 'artículo'}`}
-                        className="w-28 text-xs"
+                        ariaLabel={`Costo neto unitario de ${item.supplierCode || 'artículo'}`}
+                        className="w-32 text-xs border-orange-300 bg-orange-50/25 hover:border-orange-400 focus:bg-white"
                       />
                       <div className="mt-1 flex items-center justify-end gap-1.5 text-[10px]">
-                        <span className="text-slate-400 font-mono">
+                        <span className="text-slate-500 font-mono">
                           Subt: {formatARS((item.netUnitCostCents || 0) * (item.quantity || 1))}
                         </span>
                         {item.costDiffPercent !== null && item.costDiffPercent !== 0 && (
@@ -1149,14 +1442,21 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                           </span>
                         )}
                       </div>
+                      {prorateDiscountToCosts &&
+                        discountAmountCents > 0 &&
+                        baseUndiscountedCost !== item.netUnitCostCents && (
+                          <p className="text-[10px] text-emerald-700 font-mono">
+                            Base s/dto: {formatARS(baseUndiscountedCost)}
+                          </p>
+                        )}
                       {item.currentCostCents != null && item.currentCostCents > 0 && (
                         <p className="text-[10px] text-slate-400 font-mono">
-                          Ant: {formatARS(item.currentCostCents)}
+                          Costo ant: {formatARS(item.currentCostCents)}
                         </p>
                       )}
                     </td>
 
-                    {/* Precio de venta editable */}
+                    {/* Precio de venta */}
                     <td className="px-3 py-2 min-w-[155px]">
                       {item.action === 'create_and_stock' ? (
                         <div className="space-y-0.5">
@@ -1167,7 +1467,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                               handleUpdateItem(item.id, { newPriceCents: newPrice })
                             }
                             ariaLabel={`Precio de venta nuevo para ${item.supplierCode}`}
-                            className="w-28 text-xs"
+                            className="w-28 text-xs border-slate-300 bg-white"
                           />
                           {liveMarginPct !== null && (
                             <p className="text-[10px] text-slate-500 font-medium">
@@ -1194,7 +1494,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                               }
                               className="rounded border-slate-300 text-orange-600 focus:ring-orange-500"
                             />
-                            <span>Actualizar venta</span>
+                            <span>Actualizar precio</span>
                           </label>
                           {item.updatePrice ? (
                             <div>
@@ -1205,7 +1505,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                                   handleUpdateItem(item.id, { newPriceCents: newPrice })
                                 }
                                 ariaLabel={`Nuevo precio de venta para ${item.matchedProductSku}`}
-                                className="w-28 text-xs"
+                                className="w-28 text-xs border-slate-300 bg-white"
                               />
                               {liveMarginPct !== null && (
                                 <p className="text-[10px] text-slate-500">
@@ -1273,7 +1573,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Notas opcionales (ej: remito transporte / pago contado)..."
+              placeholder="Notas opcionales (ej: dto. pago contado / transporte)..."
               className="w-full px-3 py-1.5 border border-slate-300 rounded-xl text-xs bg-white focus:outline-none focus:border-orange-500"
             />
           </div>
@@ -1285,8 +1585,14 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                 <span className="text-emerald-700 font-semibold">{updatedCount} exist.</span>,{' '}
                 <span className="text-blue-700 font-semibold">{createdCount} nuevos</span>)
               </div>
-              <div className="text-[11px] text-slate-500 font-mono">
-                Neto mercadería activa: <span className="font-bold text-slate-800">{formatARS(calculatedLinesNetCents)}</span>
+              <div className="text-[11px] text-slate-600 font-mono">
+                Total Final Comprobante:{' '}
+                <strong className="text-emerald-700">{formatARS(finalTotalCents)}</strong>
+                {discountAmountCents > 0 && (
+                  <span className="text-emerald-600 ml-1">
+                    (Dto. −{formatARS(discountAmountCents)})
+                  </span>
+                )}
               </div>
             </div>
 

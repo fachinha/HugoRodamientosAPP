@@ -646,9 +646,12 @@ describe('Supplier Invoices & AI Intake Integration Tests', () => {
           supplierCuit: '', // Editado / vacío en un remito fotográfico
           invoiceNumber: '99', // Corto, el backend lo normaliza sin romper CHECK >= 3
           invoiceDate: '2026-12-07',
-          subtotalCents: 1550000,
+          subtotalCents: 1395000,
           taxCents: 0,
-          totalCents: 1550000,
+          totalCents: 1395000,
+          grossTotalCents: 1550000,
+          discountPct: 10,
+          discountCents: 155000,
           notes: 'Costo corregido manualmente en revisión',
           items: [
             {
@@ -656,7 +659,7 @@ describe('Supplier Invoices & AI Intake Integration Tests', () => {
               supplierCode: 'COD-MANUAL-6204',
               productId: testProductId,
               quantity: 2,
-              netUnitCostCents: 775000, // $ 7.750,00 editado manualmente
+              netUnitCostCents: 697500, // $ 6.975,00 (con 10% dto sobre $ 7.750,00)
               updatePrice: false,
               saveAlias: true,
             },
@@ -673,7 +676,13 @@ describe('Supplier Invoices & AI Intake Integration Tests', () => {
     const updatedProd = await env.DB.prepare('SELECT cost_cents FROM products WHERE id = ?')
       .bind(testProductId)
       .first<{ cost_cents: number }>();
-    expect(updatedProd?.cost_cents).toBe(775000);
+    expect(updatedProd?.cost_cents).toBe(697500);
+
+    const savedInv = await env.DB.prepare('SELECT total_cents, notes FROM supplier_invoices WHERE id = ?')
+      .bind(body.invoiceId)
+      .first<{ total_cents: number; notes: string }>();
+    expect(savedInv?.total_cents).toBe(1395000);
+    expect(savedInv?.notes).toContain('Descuento aplicado al comprobante');
   });
 });
 

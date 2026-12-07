@@ -507,6 +507,9 @@ export const invoiceConfirmRequestSchema = z.object({
   subtotalCents: z.number().int().min(0).default(0),
   taxCents: z.number().int().min(0).default(0),
   totalCents: z.number().int().min(0).default(0),
+  grossTotalCents: z.number().int().min(0).optional(),
+  discountPct: z.number().min(0).max(100).optional(),
+  discountCents: z.number().int().min(0).optional(),
   notes: z.string().trim().max(500).nullish(),
   items: z.array(invoiceConfirmItemSchema).min(1, 'Debe incluir al menos un artículo a ingresar'),
 });

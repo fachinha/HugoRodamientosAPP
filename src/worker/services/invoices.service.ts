@@ -383,6 +383,9 @@ export class InvoicesService {
       subtotalCents,
       taxCents,
       totalCents,
+      grossTotalCents,
+      discountPct,
+      discountCents,
       notes,
       items,
     } = params;
@@ -429,6 +432,18 @@ export class InvoicesService {
     const safeInvoiceNumber = (rawInvNum.length < 3 ? rawInvNum.padStart(3, '0') : rawInvNum).slice(0, 50);
     const safeInvoiceDate = normalizeInvoiceDateString(invoiceDate);
 
+    let combinedNotes = notes?.trim() || '';
+    if (discountCents && discountCents > 0) {
+      const discArs = (discountCents / 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const pctTxt = discountPct && discountPct > 0 ? ` (${Math.round(discountPct * 100) / 100}%)` : '';
+      const grossTxt =
+        grossTotalCents && grossTotalCents > 0
+          ? ` s/Total $ ${(grossTotalCents / 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+          : '';
+      const discTag = `Descuento aplicado al comprobante: -$ ${discArs}${pctTxt}${grossTxt}`;
+      combinedNotes = combinedNotes ? `${combinedNotes} | ${discTag}` : discTag;
+    }
+
     // 1. Guardar la cabecera de la factura en supplier_invoices
     const insertInvoiceStmt = this.ctx.db
       .prepare(
@@ -448,7 +463,7 @@ export class InvoicesService {
         validItems.length,
         this.ctx.user.id,
         JSON.stringify(params),
-        notes?.trim() ? notes.trim().slice(0, 500) : null,
+        combinedNotes ? combinedNotes.slice(0, 500) : null,
         now,
       );
 

@@ -872,14 +872,26 @@ export const InventoryPage: React.FC = () => {
                   <p className="text-xs font-bold text-slate-800 mt-0.5">{selectedInvoiceDetail.invoice.items_count} un.</p>
                 </div>
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                  <p className="text-[11px] font-semibold text-slate-500">Total Facturado</p>
+                  <p className="text-[11px] font-semibold text-slate-500">Total Comprobante Final</p>
                   <p className="text-xs font-bold text-emerald-700 font-mono mt-0.5">{formatARS(selectedInvoiceDetail.invoice.total_cents)}</p>
+                  {selectedInvoiceDetail.invoice.subtotal_cents > 0 && (
+                    <p className="text-[10px] text-slate-500 font-mono mt-0.5">
+                      Neto: {formatARS(selectedInvoiceDetail.invoice.subtotal_cents)}
+                    </p>
+                  )}
                 </div>
                 <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
                   <p className="text-[11px] font-semibold text-slate-500">Ingresado por</p>
                   <p className="text-xs font-bold text-slate-800 mt-0.5">{selectedInvoiceDetail.invoice.user_name}</p>
                 </div>
               </div>
+
+              {selectedInvoiceDetail.invoice.notes && (
+                <div className="px-3.5 py-2.5 bg-amber-50/70 border border-amber-200 rounded-xl text-xs text-slate-800">
+                  <span className="font-bold text-amber-900">Detalle / Descuentos: </span>
+                  <span>{selectedInvoiceDetail.invoice.notes}</span>
+                </div>
+              )}
 
               <div>
                 <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider mb-2">
