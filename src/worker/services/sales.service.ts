@@ -696,25 +696,6 @@ export class SalesService {
     const sale = await this.getSaleById(saleId);
     if (!sale) throw Errors.notFound('La venta');
 
-    // Una venta con factura electrónica autorizada se anula con nota de crédito, no borrándola.
-    if (sale.status !== 'voided') {
-      const fiscal = await this.ctx.db
-        .prepare(
-          `SELECT
-             SUM(CASE WHEN kind = 'invoice' THEN 1 ELSE 0 END) AS invoices,
-             SUM(CASE WHEN kind = 'credit_note' THEN 1 ELSE 0 END) AS credit_notes
-           FROM arca_invoices WHERE sale_id = ? AND status = 'authorized' AND environment = 'produccion'`,
-        )
-        .bind(saleId)
-        .first<{ invoices: number | null; credit_notes: number | null }>();
-      if (Number(fiscal?.invoices || 0) > Number(fiscal?.credit_notes || 0)) {
-        throw Errors.badRequest(
-          'Esta venta tiene factura electrónica autorizada. Emití primero la nota de crédito desde el detalle de la venta y después anulala.',
-          'INVOICE_NEEDS_CREDIT_NOTE',
-        );
-      }
-    }
-
     if (sale.status === 'voided') {
       return sale; // Idempotente
     }

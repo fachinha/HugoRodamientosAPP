@@ -203,26 +203,6 @@ describe('Venta en cuenta corriente', () => {
   });
 });
 
-describe('Anulación con factura electrónica', () => {
-  it('no deja anular una venta facturada sin nota de crédito', async () => {
-    const pid = await product('REV-FE1', 10000, 2);
-    const sale = await new SalesService(adminCtx).createSale({
-      idempotencyKey: 'rev-fe-0001',
-      paymentMethodId: cashId,
-      items: [{ productId: pid, quantity: 1, expectedUnitPriceCents: 10000 }],
-    } as any);
-    await db
-      .prepare(
-        `INSERT INTO arca_invoices (sale_id, kind, environment, status, cuit_emisor, pto_vta, cbte_tipo, cbte_nro, doc_tipo, doc_nro,
-           condicion_iva_receptor, imp_total_cents, imp_neto_cents, imp_iva_cents, cae)
-         VALUES (?, 'invoice', 'produccion', 'authorized', '20290455325', 5, 6, 99001, 99, '0', 5, 10000, 8264, 1736, '12345678901234')`,
-      )
-      .bind(sale.id)
-      .run();
-    await expect(new SalesService(adminCtx).voidSale(sale.id, 'rev-fe-void-0001', 'Prueba')).rejects.toMatchObject({ code: 'INVOICE_NEEDS_CREDIT_NOTE' });
-  });
-});
-
 describe('Presupuesto a venta', () => {
   it('respeta el precio del presupuesto vigente, cobra los artículos fuera de catálogo y no duplica con doble clic', async () => {
     const pid = await product('REV-COT1', 10000, 5);

@@ -411,7 +411,7 @@ apiRoutes.post('/sales/:id/arca/invoice', async (c) => {
   return c.json(await createArca(c).emitInvoice(id, body), 201);
 });
 
-apiRoutes.post('/sales/:id/arca/credit-note', requireAdmin, async (c) => {
+apiRoutes.post('/sales/:id/arca/credit-note', requireModule('inventory'), async (c) => {
   const id = Number(c.req.param('id'));
   return c.json(await createArca(c).emitCreditNote(id), 201);
 });
@@ -422,7 +422,7 @@ apiRoutes.post('/sales/discount-approval', async (c) => {
   return c.json(await service.approveDiscount(body));
 });
 
-apiRoutes.post('/sales/:id/void', requireAdmin, async (c) => {
+apiRoutes.post('/sales/:id/void', requireModule('inventory'), async (c) => {
   const id = Number(c.req.param('id'));
   const body = parseOrThrow(saleVoidSchema, await c.req.json());
   const service = new SalesService(createCtx(c));
@@ -430,7 +430,7 @@ apiRoutes.post('/sales/:id/void', requireAdmin, async (c) => {
   return c.json(sale);
 });
 
-apiRoutes.post('/sales/:id/returns', requireAdmin, async (c) => {
+apiRoutes.post('/sales/:id/returns', requireModule('inventory'), async (c) => {
   const id = Number(c.req.param('id'));
   const body = parseOrThrow(saleReturnSchema, await c.req.json());
   const service = new SalesService(createCtx(c));

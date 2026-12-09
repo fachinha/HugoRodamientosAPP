@@ -35,6 +35,7 @@ import { ROLE_PRESETS, type RolePreset } from '../../shared/roles';
 import { GraduationCap } from 'lucide-react';
 import { formatDate } from '../../shared/time';
 import { apiFetch } from '../api/client';
+import { parseMoneyToCents } from '../../shared/money';
 
 interface LayoutProps {
   alertCount?: number;
@@ -105,7 +106,8 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
 
   const handleSaveTopBarRate = async (e: React.FormEvent) => {
     e.preventDefault();
-    const rateNum = parseFloat(tempRate);
+    const rateCents = parseMoneyToCents(tempRate);
+    const rateNum = rateCents === null ? NaN : rateCents / 100;
     if (isNaN(rateNum) || rateNum <= 0) return;
     try {
       const res = await apiFetch<{ rate: number; buyRate?: number; mode?: 'auto' | 'manual' }>('/settings/exchange-rate', {

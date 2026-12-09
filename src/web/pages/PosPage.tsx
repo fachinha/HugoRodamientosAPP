@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import { apiFetch, ApiClientError } from '../api/client';
-import { formatARS } from '../../shared/money';
+import { formatARS, parseMoneyToCents } from '../../shared/money';
 import { formatDateTime } from '../../shared/time';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
@@ -37,6 +37,8 @@ import { getTerminalId, cacheJson } from '../offline/terminal';
 import { arTodayIso } from '../../shared/time';
 import { Logo } from '../components/Logo';
 import { ArcaInvoicePanel } from '../components/ArcaInvoicePanel';
+import { SaleReversalModal } from '../components/SaleReversalModal';
+import { canUseModule } from '../../shared/roles';
 import { CashClosurePanel } from '../components/CashClosurePanel';
 import { RelatedProductsPanel } from '../components/RelatedProductsPanel';
 import { PosFiscalClient, DEFAULT_FISCAL, fiscalDataProblem, type PosFiscalData } from '../components/PosFiscalClient';
@@ -86,6 +88,8 @@ export const PosPage: React.FC = () => {
   const todayIsoDate = arTodayIso();
   const [cashDateFilter, setCashDateFilter] = useState<string>(todayIsoDate);
   const [dailySales, setDailySales] = useState<SaleDetail[]>([]);
+  // Anulación o devolución de una venta del día (Dueño, Encargado o Administrativo)
+  const [reversalSale, setReversalSale] = useState<SaleDetail | null>(null);
   const [loadingDailySales, setLoadingDailySales] = useState<boolean>(false);
 
   // Cuotas, Tipo (Débito / Crédito), Marca (Visa / Mastercard) y Recargo por Tarjeta
@@ -409,7 +413,9 @@ export const PosPage: React.FC = () => {
     setErrorMessage(null);
     const desc = manualDescription.trim();
     const reason = manualReason.trim();
-    const priceNum = parseFloat(manualPriceStr.replace(',', '.'));
+    // Acepta "15.000", "15000" o "15.000,50" (formato argentino)
+    const parsedCents = parseMoneyToCents(manualPriceStr);
+    const priceNum = parsedCents === null ? NaN : parsedCents / 100;
 
     if (desc.length < 2) {
       setErrorMessage('Ingresá la descripción del producto manual (ej: Retén de palier).');
@@ -455,6 +461,7 @@ export const PosPage: React.FC = () => {
   // Identificar medio de pago seleccionado
   const selectedPaymentMethod = paymentMethods.find((pm) => pm.id === selectedPaymentMethodId);
   const isCurrentAccountSale = (selectedPaymentMethod?.name || '').toLowerCase().includes('cuenta corriente');
+  const canReverseSales = canUseModule(user, 'inventory');
 
   useEffect(() => {
     if (!isCurrentAccountSale) return;
@@ -705,7 +712,8 @@ export const PosPage: React.FC = () => {
   };
 
   const handleSaveExchangeRate = async () => {
-    const rateNum = parseFloat(tempExchangeRate);
+    const rateCents = parseMoneyToCents(tempExchangeRate);
+    const rateNum = rateCents === null ? NaN : rateCents / 100;
     if (isNaN(rateNum) || rateNum <= 0) return;
     try {
       const res = await apiFetch<{ rate: number; buyRate: number; mode: 'auto' | 'manual' }>(
@@ -1701,8 +1709,23 @@ export const PosPage: React.FC = () => {
                           </td>
                           <td className="px-4 py-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
                             {formatARS(s.totalCents)}
+                            {s.status === 'voided' && <span className="block text-[10px] font-bold text-rose-700">ANULADA</span>}
+                            {s.status === 'returned' && <span className="block text-[10px] font-bold text-rose-700">DEVUELTA</span>}
+                            {s.status === 'partially_returned' && (
+                              <span className="block text-[10px] font-bold text-amber-700">Devuelto {formatARS(s.refundedCents)}</span>
+                            )}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
+                            {canReverseSales && s.status !== 'voided' && s.status !== 'returned' && (
+                              <button
+                                type="button"
+                                onClick={() => setReversalSale(s)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 mr-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-md font-semibold text-xs cursor-pointer active:scale-95"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                <span>Anular / Devolver</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
@@ -1833,7 +1856,7 @@ export const PosPage: React.FC = () => {
               <ArcaInvoicePanel
                 key={lastSale.id}
                 sale={lastSale}
-                isAdmin={user?.role === 'admin'}
+                isAdmin={canReverseSales}
                 onAuthorizedChange={setReceiptArcaInvoice}
                 prefill={
                   receiptFiscal
@@ -1937,8 +1960,8 @@ export const PosPage: React.FC = () => {
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Precio ($) *</label>
                   <input
-                    type="number"
-                    step="any"
+                    type="text"
+                    inputMode="decimal"
                     required
                     value={manualPriceStr}
                     onChange={(e) => setManualPriceStr(e.target.value)}
@@ -2012,6 +2035,22 @@ export const PosPage: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+
+      {reversalSale && (
+        <SaleReversalModal
+          sale={reversalSale}
+          onClose={() => setReversalSale(null)}
+          onDone={(updated) => {
+            setReversalSale(null);
+            fetchDailySales(cashDateFilter);
+            // Se abre el ticket: si estaba facturada, desde ahí se emite la nota de crédito.
+            setLastSale(updated);
+            setReceiptFiscal(null);
+            setReceiptInvoiceError(null);
+            setReceiptOpen(true);
+          }}
+        />
       )}
 
       {/* Modal: Autorización de Supervisor para Descuentos mayores al 5% */}
