@@ -1201,6 +1201,25 @@ apiRoutes.post('/suppliers/:id/portal-sync', requireAdmin, async (c) => {
   return c.json(res);
 });
 
+apiRoutes.get('/suppliers/:id/portal-connector', requireAdmin, async (c) => {
+  const service = new SupplierPricesService(createCtx(c));
+  return c.json(await service.portalConnector(Number(c.req.param('id'))));
+});
+
+// Baja la lista de precios del portal del proveedor (con su cuenta) y la devuelve como archivo.
+apiRoutes.post('/suppliers/:id/portal-download', requireAdmin, async (c) => {
+  const service = new SupplierPricesService(createCtx(c));
+  const file = await service.downloadFromPortal(Number(c.req.param('id')));
+  return new Response(file.bytes, {
+    headers: {
+      'Content-Type': file.contentType,
+      'X-File-Name': encodeURIComponent(file.fileName),
+      'X-File-Format': file.format,
+      'Cache-Control': 'no-store',
+    },
+  });
+});
+
 apiRoutes.post('/suppliers/:id/ai-price-parse', requireAdmin, async (c) => {
   const id = Number(c.req.param('id'));
   const body = (await c.req.json().catch(() => ({}))) as any;

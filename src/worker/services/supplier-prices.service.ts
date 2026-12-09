@@ -9,6 +9,15 @@ import {
   ANTHROPIC_INVOICE_MODELS,
 } from '../lib/anthropic';
 import { isolateCanonicalPartCode } from '../../shared/partCodeUtils';
+import { findConnector, PortalHttp, PortalError, type PortalFile } from '../lib/portal-connectors';
+
+export interface PriceColumnMap {
+  codeKey: string;
+  origKey?: string;
+  descKey?: string;
+  brandKey?: string;
+  priceKey: string;
+}
 
 export interface ParsedSupplierPricePreviewItem {
   rowKey: string;
@@ -78,6 +87,37 @@ export class SupplierPricesService {
     };
   }
 
+  /** Qué conector automático tiene este proveedor (si tiene). */
+  async portalConnector(supplierId: number) {
+    const info = await this.getPortalInfoForAdmin(supplierId);
+    const c = findConnector(info.portalUrl, info.name);
+    return {
+      supported: Boolean(c),
+      connectorId: c?.id ?? null,
+      label: c?.label ?? null,
+      needsLogin: c?.needsLogin ?? false,
+      ready: Boolean(c) && (!c!.needsLogin || Boolean(info.portalUser && info.portalPass)),
+    };
+  }
+
+  /** Inicia sesión en el portal del proveedor con su cuenta y baja la lista de precios completa. */
+  async downloadFromPortal(supplierId: number, fetchImpl: typeof fetch = fetch): Promise<PortalFile> {
+    const info = await this.getPortalInfoForAdmin(supplierId);
+    const c = findConnector(info.portalUrl, info.name);
+    if (!c) throw Errors.badRequest('Este proveedor todavía no tiene conexión automática: subí su lista a mano.', 'NO_CONNECTOR');
+    try {
+      const file = await c.download({ portalUrl: info.portalUrl, user: info.portalUser, pass: info.portalPass }, new PortalHttp(fetchImpl));
+      await auditStmt(this.ctx, 'supplier.portal_download', 'suppliers', supplierId, {
+        connector: c.id,
+        bytes: file.bytes.byteLength,
+      }).run();
+      return file;
+    } catch (e) {
+      if (e instanceof PortalError) throw Errors.badRequest(e.message, 'PORTAL_ERROR');
+      throw Errors.badRequest(`No se pudo bajar la lista de ${c.label}: ${(e as Error)?.message || 'error de conexión'}. Podés bajarla a mano y subirla.`, 'PORTAL_ERROR');
+    }
+  }
+
   /**
    * Verifica la conexión al portal web del proveedor con las credenciales registradas.
    * Si el portal expone una tabla pública/descargable directa la lee con IA; si requiere sesión interactiva/descarga Excel,
@@ -144,8 +184,13 @@ export class SupplierPricesService {
       imageMediaType?: 'image/jpeg' | 'image/png' | 'image/webp';
       supplierDiscountPct?: number;
       targetMarginPct?: number;
+      /** Columnas ya detectadas en una parte anterior de la misma lista (listas grandes se mandan por partes). */
+      columnMap?: PriceColumnMap | null;
+      /** Devolver solo los artículos que coinciden con el catálogo (listas completas de miles de renglones). */
+      onlyMatched?: boolean;
     },
   ): Promise<{
+    columnMap?: PriceColumnMap | null;
     supplierId: number;
     supplierName: string;
     supplierLegacyCode: string | null;
@@ -174,10 +219,11 @@ export class SupplierPricesService {
       listPriceCents: number;
     }[] = [];
     let aiEngineUsed = 'heurístico';
+    let detectedMap: PriceColumnMap | null = null;
 
     // CASO 1: Filas tabulares provenientes de Excel (.xlsx/.xls) o CSV
     if (Array.isArray(payload.rawRows) && payload.rawRows.length > 0) {
-      const rows = payload.rawRows.slice(0, 3000);
+      const rows = payload.rawRows.slice(0, 5000);
       const sample = rows.slice(0, 18);
       const colNames = Array.from(
         new Set(sample.flatMap((r) => Object.keys(r || {}))),
@@ -189,7 +235,15 @@ export class SupplierPricesService {
       let brandKey = '';
       let priceKey = '';
 
-      if (claudeCfg && colNames.length > 0) {
+      const given = payload.columnMap;
+      if (given && given.codeKey && given.priceKey && colNames.includes(given.codeKey) && colNames.includes(given.priceKey)) {
+        codeKey = given.codeKey;
+        origKey = given.origKey || '';
+        descKey = given.descKey || '';
+        brandKey = given.brandKey || '';
+        priceKey = given.priceKey;
+        aiEngineUsed = 'columnas ya detectadas';
+      } else if (claudeCfg && colNames.length > 0) {
         try {
           const mapping = await callAnthropicStructured<{
             supplierCodeCol: string;
@@ -249,6 +303,7 @@ export class SupplierPricesService {
         priceKey = findCol([/neto/i, /costo/i, /precio/i, /lista/i, /importe/i, /valor/i, /ars/i, /\$/]) || colNames[colNames.length - 1] || '';
       }
 
+      detectedMap = { codeKey, origKey, descKey, brandKey, priceKey };
       for (const r of rows) {
         const sc = String(r[codeKey] ?? '').trim();
         const priceCents = parseArsNumberToCents(r[priceKey]);
@@ -358,8 +413,22 @@ export class SupplierPricesService {
     const codeList = Array.from(allCodes);
     const prodByKey = new Map<string, any>();
 
-    for (let i = 0; i < codeList.length; i += 80) {
-      const chunk = codeList.slice(i, i + 80);
+    // Turso acepta listas largas (menos consultas por pedido); D1 local tiene tope de 100 parámetros.
+    let chunkSize = 400;
+    let probed = false;
+    for (let i = 0; i < codeList.length; i += chunkSize) {
+      const chunk = codeList.slice(i, i + chunkSize);
+      if (!probed && chunk.length > 30) {
+        probed = true;
+        try {
+          const ph3 = Array(chunk.length * 3).fill('?').join(',');
+          await this.ctx.db.prepare(`SELECT 1 WHERE 1 IN (${ph3})`).bind(...chunk, ...chunk, ...chunk).first();
+        } catch {
+          chunkSize = 30;
+          i -= chunkSize; // reintenta desde el mismo lugar con partes chicas
+          continue;
+        }
+      }
       const ph = chunk.map(() => '?').join(',');
 
       // 1. Coincidencias específicas en product_supplier_options de este proveedor
@@ -444,6 +513,7 @@ export class SupplierPricesService {
     });
 
     return {
+      columnMap: detectedMap,
       supplierId: sup.id,
       supplierName: sup.name,
       supplierLegacyCode: sup.legacy_code ?? null,
@@ -451,7 +521,7 @@ export class SupplierPricesService {
       totalExtracted: previewItems.length,
       matchedCount,
       unmatchedCount: previewItems.length - matchedCount,
-      items: previewItems,
+      items: payload.onlyMatched ? previewItems.filter((it) => it.matchedProductId) : previewItems,
     };
   }
 

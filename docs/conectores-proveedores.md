@@ -22,3 +22,14 @@ muestra precio viejo vs. nuevo → Hugo confirma ("Aplicar actualizaciones").
   Si no, el archivo `listado_completo_*.csv` está en www.arcore.com (puerto 443) y solo hace falta el nombre del día.
 - Conectores por búsqueda (Bramco, Iturria, Cedisa): consultan solo los artículos de Hugo de ese proveedor
   (por `description2` / código de proveedor), con pausa entre pedidos para no cargar el portal.
+
+## Estado (09/12/2026)
+Programados en `src/worker/lib/portal-connectors.ts` (botón **Traer lista del portal** en Actualizar precios con IA):
+- **Alfa**: login PrestaShop (`POST /iniciar-sesion?back=my-account`: email, password, back, submitLogin=1) → `descarga.php` (xlsx ~2,3 MB).
+- **Icepar**: Laravel + Inertia. `GET /login` (cookie XSRF-TOKEN) → `POST /login` JSON {email, password} con X-XSRF-TOKEN → busca "Listado de articulos XLS" en `/clientes/privado/descargables`. **No se pudo probar con sesión real** (se había vencido): verificar en la primera corrida.
+- **Papierttei**: `DKTPRE.ZIP` se descarga sin sesión; adentro `DKTPRE.TXT` de ancho fijo (código 20 car., descripción, precio con punto decimal; marca en encabezados entre guiones). Se lee sin IA en el navegador.
+- **Arcore**: `POST /api/account/login` {username, password} → `/api/info-arcore` → enlace `listado_completo_*.csv`. Si el Worker no llega al puerto 37001, el sistema avisa y se sube el CSV a mano.
+
+Flujo: el Worker baja el archivo y lo devuelve; el navegador lo lee (Excel/CSV/ZIP) y lo manda por partes de 1.500 renglones a `ai-price-parse` (columnas detectadas una sola vez con IA; en listas grandes vuelven solo los artículos que coinciden con el catálogo). Después, la misma vista previa y "Aplicar".
+
+Pendientes: **Bramco** (login Laravel `POST /login`: _token, username, password), **Iturria** (`POST /api/usuarios/login` {username, password}, búsqueda `POST /api/productos/searchCatalogProducts`) y **Cedisa**: falta ver con sesión iniciada cómo responden las búsquedas para leer el precio.

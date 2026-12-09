@@ -1,5 +1,4 @@
 import React, { useState, useEffect } from 'react';
-import * as XLSX from 'xlsx';
 import {
   X,
   Sparkles,
@@ -16,6 +15,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
+import { rowsFromPriceFile, parseRowsInChunks, downloadPortalList } from '../lib/priceListFile';
 import { formatARS } from '../../shared/money';
 import type { SupplierDetail } from '../../shared/replenishment';
 import type { ParsedSupplierPricePreviewItem } from '../../worker/services/supplier-prices.service';
@@ -60,6 +60,9 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  const [connector, setConnector] = useState<{ supported: boolean; label: string | null; ready: boolean; needsLogin: boolean } | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
+
   const [previewResult, setPreviewResult] = useState<{
     aiEngineUsed: string;
     totalExtracted: number;
@@ -92,6 +95,10 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
       .then((res) => setPortalInfo(res))
       .catch(() => setPortalInfo(null))
       .finally(() => setLoadingPortal(false));
+    setConnector(null);
+    apiFetch<any>(`/suppliers/${selectedSupplierId}/portal-connector`)
+      .then((res) => setConnector(res))
+      .catch(() => setConnector(null));
   }, [isOpen, selectedSupplierId]);
 
   if (!isOpen) return null;
@@ -119,6 +126,36 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
       setErrorMsg(err.message || 'Error al verificar el portal del proveedor.');
     } finally {
       setLoadingPortal(false);
+    }
+  };
+
+  /** Analiza una lista completa (Excel, CSV o ZIP) mandándola por partes. */
+  const analyzeListFile = async (buf: ArrayBuffer, fileName: string) => {
+    const rows = await rowsFromPriceFile(buf, fileName);
+    if (!rows || rows.length === 0) throw new Error('La lista no contiene renglones legibles.');
+    setProgress(`Analizando ${rows.length.toLocaleString('es-AR')} renglones...`);
+    const res = await parseRowsInChunks(selectedSupplierId, rows, { supplierDiscountPct, targetMarginPct }, (done, total) =>
+      setProgress(`Analizando ${done.toLocaleString('es-AR')} de ${total.toLocaleString('es-AR')} renglones...`),
+    );
+    setPreviewResult(res);
+  };
+
+  /** Botón "Traer lista del portal": el servidor inicia sesión con la cuenta de Hugo y baja la lista. */
+  const handleFetchFromPortal = async () => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setPreviewResult(null);
+    setParsing(true);
+    setProgress(`Entrando al portal de ${connector?.label || 'el proveedor'} y bajando la lista...`);
+    try {
+      const { buf, fileName } = await downloadPortalList(selectedSupplierId);
+      setSelectedFileName(fileName);
+      await analyzeListFile(buf, fileName);
+    } catch (err: any) {
+      setErrorMsg(err.message || 'No se pudo traer la lista del portal.');
+    } finally {
+      setParsing(false);
+      setProgress(null);
     }
   };
 
@@ -156,32 +193,14 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
         });
         setPreviewResult(res);
       } else {
-        // Excel (.xlsx, .xls) o CSV leído directamente y mapeado con Claude IA
-        const buf = await file.arrayBuffer();
-        const wb = XLSX.read(buf, { type: 'array' });
-        const firstSheet = wb.Sheets[wb.SheetNames[0]];
-        const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, {
-          defval: '',
-        });
-
-        if (!rawRows || rawRows.length === 0) {
-          throw new Error('La planilla seleccionada no contiene filas legibles.');
-        }
-
-        const res = await apiFetch<any>(`/suppliers/${selectedSupplierId}/ai-price-parse`, {
-          method: 'POST',
-          body: JSON.stringify({
-            rawRows: rawRows.slice(0, 3000),
-            supplierDiscountPct,
-            targetMarginPct,
-          }),
-        });
-        setPreviewResult(res);
+        // Excel, CSV o ZIP: se lee entero (antes se cortaba en 3.000 renglones) y se analiza por partes
+        await analyzeListFile(await file.arrayBuffer(), file.name);
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'No se pudo leer la lista de precios.');
     } finally {
       setParsing(false);
+      setProgress(null);
       e.target.value = '';
     }
   };
@@ -432,6 +451,30 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
             </div>
           )}
 
+          {/* Conexión automática al portal del proveedor */}
+          {connector?.supported && (
+            <div className="border border-emerald-200 bg-emerald-50/60 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-bold text-slate-900 text-sm">Traer la lista desde el portal de {connector.label}</p>
+                <p className="text-[11px] text-slate-600">
+                  {connector.ready
+                    ? 'El sistema entra con la cuenta del local, baja la lista completa y te muestra los cambios para confirmar.'
+                    : 'Falta cargar el usuario y la clave del portal en este proveedor (Pedidos a Proveedores → editar).'}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={parsing || !connector.ready}
+                onClick={handleFetchFromPortal}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-lg font-bold text-xs cursor-pointer active:scale-96 transition-all"
+              >
+                {parsing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                <span>Traer lista del portal</span>
+              </button>
+            </div>
+          )}
+          {progress && <p className="text-xs font-semibold text-slate-700">{progress}</p>}
+
           {/* 2. Subida de Lista Excel / CSV / PDF o Pegado Rápido para Lectura con IA */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <label className="border-2 border-dashed border-orange-300 hover:border-orange-500 bg-orange-50/40 hover:bg-orange-50/70 rounded-xl p-5 flex flex-col items-center justify-center text-center cursor-pointer transition-all space-y-2">
@@ -455,7 +498,7 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
               </span>
               <input
                 type="file"
-                accept=".xlsx,.xls,.csv,.pdf,.jpg,.jpeg,.png"
+                accept=".xlsx,.xls,.csv,.zip,.txt,.pdf,.jpg,.jpeg,.png"
                 onChange={handleFileSelected}
                 disabled={parsing}
                 className="hidden"

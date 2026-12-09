@@ -1,0 +1,159 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import { env } from 'cloudflare:workers';
+import { findConnector, PortalHttp, PORTAL_CONNECTORS } from '../src/worker/lib/portal-connectors';
+import { SupplierPricesService } from '../src/worker/services/supplier-prices.service';
+import { parsePapiertteiTxt, unzipFirst } from '../src/web/lib/priceListFile';
+
+const db = (env as any).DB as D1Database;
+let adminCtx: any;
+
+const XLSX_BYTES = new Uint8Array(4096).fill(7);
+XLSX_BYTES.set([0x50, 0x4b, 0x03, 0x04]);
+
+/** Portal falso de Alfa: exige la cookie de sesión para entregar el Excel. */
+function fakeAlfa(validPass: string) {
+  const calls: string[] = [];
+  const impl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const cookie = new Headers(init?.headers).get('Cookie') || '';
+    calls.push(`${init?.method || 'GET'} ${url}`);
+    if (url.includes('/iniciar-sesion') && (init?.method || 'GET') === 'GET') {
+      return new Response('<form><input name="email"><input name="password" type="password"><input name="submitLogin"></form>', {
+        headers: { 'Set-Cookie': 'PrestaShop-abc=anon; path=/', 'Content-Type': 'text/html' },
+      });
+    }
+    if (url.includes('/iniciar-sesion') && init?.method === 'POST') {
+      const body = new URLSearchParams(String(init.body));
+      if (body.get('password') !== validPass) {
+        return new Response('<form><input name="password" type="password"><input name="submitLogin"></form>', { headers: { 'Content-Type': 'text/html' } });
+      }
+      return new Response(null, { status: 302, headers: { Location: '/mi-cuenta', 'Set-Cookie': 'PrestaShop-abc=logged; path=/' } });
+    }
+    if (url.endsWith('/mi-cuenta')) return new Response('<a href="?mylogout">Cerrar sesión</a>', { headers: { 'Content-Type': 'text/html' } });
+    if (url.includes('descarga.php')) {
+      if (!cookie.includes('PrestaShop-abc=logged')) return new Response('<html>login</html>', { headers: { 'Content-Type': 'text/html' } });
+      return new Response(XLSX_BYTES, { headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' } });
+    }
+    return new Response('no', { status: 404 });
+  }) as typeof fetch;
+  return { impl, calls };
+}
+
+beforeAll(async () => {
+  await db.prepare(`INSERT OR IGNORE INTO users (username, display_name, password_hash, role) VALUES ('portal_admin', 'Admin', 'x', 'admin')`).run();
+  const a = await db.prepare(`SELECT id FROM users WHERE username = 'portal_admin'`).first<{ id: number }>();
+  adminCtx = { db, ip: null, user: { id: a!.id, username: 'portal_admin', displayName: 'Admin', role: 'admin' }, portalCredentialsKey: undefined };
+});
+
+describe('Conectores de portales', () => {
+  it('reconoce el portal por la URL o el nombre del proveedor', () => {
+    expect(findConnector('https://alfarodamientos.com.ar/mi-cuenta', 'X')?.id).toBe('alfa');
+    expect(findConnector(null, 'Papierttei S.A.')?.id).toBe('papierttei');
+    expect(findConnector('clientes.arcore.com:37001', '')?.id).toBe('arcore');
+    expect(findConnector('https://www.icepar.com.ar/clientes', '')?.id).toBe('icepar');
+    expect(findConnector('https://www.bramco.com.ar', 'Bramco')).toBeNull();
+    expect(PORTAL_CONNECTORS).toHaveLength(4);
+  });
+
+  it('Alfa: inicia sesión, conserva la cookie entre redirecciones y baja el Excel', async () => {
+    const alfa = findConnector('alfarodamientos.com.ar', 'Alfa')!;
+    const { impl } = fakeAlfa('buena');
+    const file = await alfa.download({ portalUrl: null, user: 'hugo@x.com', pass: 'buena' }, new PortalHttp(impl));
+    expect(file.format).toBe('xlsx');
+    expect(file.bytes.byteLength).toBe(4096);
+  });
+
+  it('Alfa: con la clave mal avisa claramente', async () => {
+    const alfa = findConnector('alfarodamientos.com.ar', 'Alfa')!;
+    const { impl } = fakeAlfa('buena');
+    await expect(alfa.download({ portalUrl: null, user: 'hugo@x.com', pass: 'mala' }, new PortalHttp(impl))).rejects.toThrow(/usuario o la clave/);
+  });
+
+  it('sin credenciales cargadas pide cargarlas en el proveedor', async () => {
+    const alfa = findConnector('alfarodamientos.com.ar', 'Alfa')!;
+    await expect(alfa.download({ portalUrl: null, user: null, pass: null }, new PortalHttp(fakeAlfa('x').impl))).rejects.toThrow(/Cargá el usuario/);
+  });
+
+  it('el servicio traduce los errores del portal a un mensaje para la pantalla', async () => {
+    const r = await db
+      .prepare(`INSERT INTO suppliers (name, portal_url, portal_user, portal_pass) VALUES ('Alfa Test Portal', 'https://alfarodamientos.com.ar', 'hugo@x.com', 'mala')`)
+      .run();
+    const svc = new SupplierPricesService(adminCtx);
+    const info = await svc.portalConnector(Number(r.meta.last_row_id));
+    expect(info).toMatchObject({ supported: true, connectorId: 'alfa', ready: true });
+    await expect(svc.downloadFromPortal(Number(r.meta.last_row_id), fakeAlfa('buena').impl)).rejects.toMatchObject({ code: 'PORTAL_ERROR' });
+  });
+});
+
+describe('Lista de Papierttei (TXT de ancho fijo dentro de un ZIP)', () => {
+  const TXT =
+    '-------------------------\r\n#-CBX-LE MANE                           \r\n-------------------------\r\n\r\n*LE MANE-CBX CINTAS                      *\r\n\r\n' +
+    'CBX12               CINTA DOBLE FAZ 12MM X 10MTS          54.37\r\n' +
+    '-------------------------\r\nSKF ARGENTINA                           \r\n-------------------------\r\n\r\n' +
+    'VKMA 01244          KIT DISTRIBUCION FIAT 1.4           123456.78\r\n';
+
+  it('lee código, descripción, marca y precio', () => {
+    const rows = parsePapiertteiTxt(TXT);
+    expect(rows).toEqual([
+      { Codigo: 'CBX12', Descripcion: 'CINTA DOBLE FAZ 12MM X 10MTS', Marca: '#-CBX-LE MANE', Precio: '54.37' },
+      { Codigo: 'VKMA 01244', Descripcion: 'KIT DISTRIBUCION FIAT 1.4', Marca: 'SKF ARGENTINA', Precio: '123456.78' },
+    ]);
+  });
+
+  it('descomprime el primer archivo de un ZIP', async () => {
+    const data = new TextEncoder().encode(TXT);
+    const compressed = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+    const name = new TextEncoder().encode('DKTPRE.TXT');
+    const local = new Uint8Array(30 + name.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(8, 8, true);
+    lv.setUint32(18, compressed.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, name.length, true);
+    local.set(name, 30);
+    const central = new Uint8Array(46 + name.length);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(10, 8, true);
+    cv.setUint32(20, compressed.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, name.length, true);
+    cv.setUint32(42, 0, true);
+    central.set(name, 46);
+    const eocd = new Uint8Array(22);
+    const ev = new DataView(eocd.buffer);
+    ev.setUint32(0, 0x06054b50, true);
+    ev.setUint16(10, 1, true);
+    ev.setUint32(12, central.length, true);
+    ev.setUint32(16, local.length + compressed.length, true);
+    const zip = new Uint8Array([...local, ...compressed, ...central, ...eocd]);
+    const out = await unzipFirst(zip);
+    expect(out.name).toBe('DKTPRE.TXT');
+    expect(new TextDecoder().decode(out.data)).toBe(TXT);
+  });
+});
+
+describe('Análisis por partes de listas grandes', () => {
+  it('reusa las columnas detectadas y devuelve solo lo que coincide con el catálogo', async () => {
+    const sup = await db.prepare(`INSERT INTO suppliers (name) VALUES ('Proveedor Lista Grande')`).run();
+    const supplierId = Number(sup.meta.last_row_id);
+    await db.prepare(`INSERT INTO products (sku, name, price_cents, cost_cents, stock, supplier_code) VALUES ('LG-001', 'Ruleman LG', 20000, 10000, 1, 'LG001')`).run();
+    const svc = new SupplierPricesService(adminCtx);
+    const rows = [
+      { Codigo: 'LG001', Descripcion: 'Ruleman', Precio: '120.50' },
+      { Codigo: 'NADA-1', Descripcion: 'Otra cosa', Precio: '99.00' },
+    ];
+    const res = await svc.parsePriceListWithAi(supplierId, {
+      rawRows: rows,
+      columnMap: { codeKey: 'Codigo', descKey: 'Descripcion', priceKey: 'Precio' },
+      onlyMatched: true,
+    });
+    expect(res.aiEngineUsed).toBe('columnas ya detectadas');
+    expect(res.totalExtracted).toBe(2);
+    expect(res.matchedCount).toBe(1);
+    expect(res.items).toHaveLength(1);
+    expect(res.items[0]).toMatchObject({ supplierCode: 'LG001', newCostCents: 12050, currentCostCents: 10000 });
+    expect(res.columnMap?.codeKey).toBe('Codigo');
+  });
+});
