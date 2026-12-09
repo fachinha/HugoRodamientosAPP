@@ -51,6 +51,7 @@ describe('CRM & Analytics Integration Tests', () => {
         displayName: 'Vendedor CRM',
         role: 'seller',
         password: 'PasswordVendedor123',
+        mustChangePassword: false,
       }),
     });
     const createSellerRes = await worker.fetch(createSellerReq, env);

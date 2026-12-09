@@ -255,3 +255,42 @@ export interface Client360Profile {
     createdAt: string;
   }[];
 }
+
+// ---------------------------------------------------------------------------
+// Saldos de corte (migración desde GestionFE10 el día del cambio de sistema)
+// ---------------------------------------------------------------------------
+export const cutoffBalancesRequestSchema = z.object({
+  /** Fecha de los saldos en GestionFE (YYYY-MM-DD). */
+  cutoffDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inválida (AAAA-MM-DD).'),
+  commit: z.boolean().default(false),
+  rows: z
+    .array(
+      z.object({
+        legacyId: z.union([z.string(), z.number()]).optional().nullable(),
+        name: z.string().trim().min(1).max(150),
+        cuit: z.string().trim().max(25).optional().nullable(),
+        /** Saldo en GestionFE: positivo = nos debe; negativo = saldo a favor del cliente. */
+        balanceCents: z.number().int(),
+      }),
+    )
+    .min(1, 'El archivo no tiene clientes.')
+    .max(5000),
+});
+export type CutoffBalancesRequest = z.infer<typeof cutoffBalancesRequestSchema>;
+
+export interface CutoffBalanceResultRow {
+  name: string;
+  cuit: string | null;
+  matchedCustomerId: number | null;
+  matchedBy: 'cuit' | 'name' | 'new';
+  currentBalanceCents: number;
+  targetBalanceCents: number;
+  adjustmentCents: number;
+  action: 'none' | 'commitment' | 'receipt';
+}
+
+export interface CutoffBalancesResult {
+  committed: boolean;
+  rows: CutoffBalanceResultRow[];
+  totals: { targetReceivableCents: number; adjustmentsCount: number; newCustomers: number };
+}

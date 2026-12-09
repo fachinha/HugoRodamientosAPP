@@ -11,3 +11,10 @@ if (rootEl) {
     </React.StrictMode>,
   );
 }
+
+// Copia local de la app para poder abrir el POS sin internet (solo en producción).
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+  });
+}

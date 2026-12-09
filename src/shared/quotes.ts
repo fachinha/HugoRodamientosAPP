@@ -1,3 +1,4 @@
+import { arTodayIso } from './time';
 import { z } from 'zod';
 import { formatARS } from './money';
 
@@ -139,7 +140,21 @@ export interface QuoteDetail {
   convertedSaleId: number | null;
   createdAt: string;
   updatedAt: string;
+  /** Último envío automático por mail (Gmail). */
+  emailSentAt?: string | null;
+  emailSentTo?: string | null;
+  emailError?: string | null;
   items: QuoteItemDetail[];
+}
+
+/** Versión HTML simple del presupuesto para el cuerpo del mail (mismo contenido que el texto). */
+export function buildEmailQuoteHtml(quote: QuoteDetail): string {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return `<!DOCTYPE html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#0f172a">
+<p>Hola ${esc(quote.customerName)}, te enviamos el presupuesto solicitado.</p>
+<pre style="font-family:Consolas,'Courier New',monospace;font-size:13px;line-height:1.45;white-space:pre-wrap">${esc(buildEmailQuoteBody(quote))}</pre>
+<p>Ante cualquier consulta respondé este mail o escribinos por WhatsApp.<br>Hugo Repuestos · Fagnano 1065, San Carlos de Bariloche</p>
+</body></html>`;
 }
 
 export function formatQuoteNumber(id: number): string {
@@ -305,6 +320,6 @@ export function buildGmailComposeQuoteUrl(quote: QuoteDetail, overrideEmail?: st
 
 export function isQuoteExpired(validUntil: string): boolean {
   if (!validUntil) return false;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = arTodayIso();
   return validUntil < today;
 }

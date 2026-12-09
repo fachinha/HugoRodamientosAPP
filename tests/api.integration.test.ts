@@ -51,6 +51,7 @@ describe('Backend API & Inventory Integration Tests', () => {
         displayName: 'Empleado Mostrador',
         role: 'seller',
         password: 'PasswordVendedor456',
+        mustChangePassword: false,
       }),
     });
     const createSellerRes = await worker.fetch(createSellerReq, env);
@@ -535,7 +536,7 @@ describe('Backend API & Inventory Integration Tests', () => {
   });
 
   // Caso 21: Flujo completo de Pedidos a Proveedores (búsqueda POS por código/barra, comparador multi-proveedor, quién pide y quién confirma llegada + suma a stock)
-  it('completes supplier order flow: barcode/code lookup, multi-supplier comparison, orderedByName, arrival confirmation with receivedByName and automatic stock increment', async () => {
+  it('completes supplier order flow: barcode/code lookup, multi-supplier comparison, orderedByName, arrival confirmation with receivedByName (stock enters with the purchase invoice)', async () => {
     // 1. Registrar 2 proveedores reales
     const sup1Res = await worker.fetch(
       new Request(`${baseUrl}/api/suppliers`, {
@@ -683,7 +684,7 @@ describe('Backend API & Inventory Integration Tests', () => {
     const ordersList = (await listOrdersRes.json()) as any[];
     expect(ordersList.some((o) => o.id === createdOrder.id && o.status === 'ordered')).toBe(true);
 
-    // 7. Confirmar llegada indicando quién confirma (receivedByName) y comprobar suma automática al stock (2 + 6 = 8)
+    // 7. Confirmar llegada indicando quién confirma (receivedByName) y comprobar que no se duplica el stock
     const receiveRes = await worker.fetch(
       new Request(`${baseUrl}/api/purchase-orders/${createdOrder.id}/status`, {
         method: 'PATCH',
@@ -703,23 +704,12 @@ describe('Backend API & Inventory Integration Tests', () => {
     expect(receivedOrder.receivedAt).toBeTruthy();
     expect(receivedOrder.receptionNotes).toBe('Llegaron 6 kits sellados OK');
 
-    // Comprobar stock actualizado a 8 y movimiento Kardex acreditando quién confirmó
+    // Recibir el pedido no suma stock: entra al cargar la factura de compra (sigue en 2).
     const verifyProdRes = await worker.fetch(
       new Request(`${baseUrl}/api/products/${kitProd.id}`, { headers: { Cookie: sellerCookie } }),
       env,
     );
     const verifyProd = (await verifyProdRes.json()) as any;
-    expect(verifyProd.stock).toBe(8);
-
-    const verifyMovsRes = await worker.fetch(
-      new Request(`${baseUrl}/api/products/${kitProd.id}/movements`, { headers: { Cookie: adminCookie } }),
-      env,
-    );
-    const verifyMovs = (await verifyMovsRes.json()) as any;
-    expect(
-      verifyMovs.items.some(
-        (m: any) => m.type === 'purchase' && m.quantity === 6 && String(m.reason).includes('Confirmó: Administrador Hugo'),
-      ),
-    ).toBe(true);
+    expect(verifyProd.stock).toBe(2);
   });
 });

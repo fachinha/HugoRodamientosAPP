@@ -224,7 +224,9 @@ export class ImportExportService {
     rows: Record<string, any>[];
     updateExisting: boolean;
     skipInvalid: boolean;
-  }): Promise<{ imported: number; updated: number; skipped: number }> {
+    /** Corte de sistema: deja el stock de los existentes igual al del archivo, con un ajuste en el kardex. */
+    setStockToCutoff?: boolean;
+  }): Promise<{ imported: number; updated: number; skipped: number; stockAdjusted: number }> {
     const preview = await this.previewImport(params.rows);
     if (preview.invalidRowsCount > 0 && !params.skipInvalid) {
       throw Errors.badRequest(
@@ -236,6 +238,7 @@ export class ImportExportService {
     let imported = 0;
     let updated = 0;
     let skipped = 0;
+    let stockAdjusted = 0;
 
     for (const r of params.rows) {
       const rawSku = String(r.sku || r.SKU || r.codigo_interno || '').trim();
@@ -294,6 +297,23 @@ export class ImportExportService {
           )
           .bind(rawName, description, brand, categoryId, unit, priceCents, costCents, minStock, targetStock, now, existing.id)
           .run();
+
+        const hasStockColumn = (r.stock_inicial ?? r.stock) !== undefined && (r.stock_inicial ?? r.stock) !== '' && (r.stock_inicial ?? r.stock) !== null;
+        if (params.setStockToCutoff && hasStockColumn && stock !== existing.stock) {
+          const diff = stock - existing.stock;
+          await this.ctx.db.batch([
+            this.ctx.db
+              .prepare(
+                `INSERT INTO stock_movements (product_id, type, quantity, stock_before, stock_after, user_id, reason, ref_type, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'Stock de corte GestionFE10', 'import', ?)`,
+              )
+              .bind(existing.id, diff > 0 ? 'adjust_in' : 'adjust_out', diff, existing.stock, stock, this.ctx.user.id, now),
+            this.ctx.db
+              .prepare('UPDATE products SET stock = ?, last_movement_at = ? WHERE id = ? AND stock = ?')
+              .bind(stock, now, existing.id, existing.stock),
+          ]);
+          stockAdjusted++;
+        }
 
         // Si trae código de barras, agregarlo si no lo tiene
         if (barcode) {
@@ -371,7 +391,7 @@ export class ImportExportService {
 
     await auditStmt(this.ctx, 'import.products', 'products', null, { imported, updated, skipped }).run();
 
-    return { imported, updated, skipped };
+    return { imported, updated, skipped, stockAdjusted };
   }
 
   /**

@@ -24,6 +24,25 @@ export interface Bindings {
   TURSO_DATABASE_URL?: string;
   /** Token de autenticación Read & Write de Turso. */
   TURSO_AUTH_TOKEN?: string;
+  /** Facturación electrónica ARCA: 'homologacion' (pruebas, por defecto) o 'produccion'. */
+  ARCA_ENV?: string;
+  /** CUIT del emisor (Hugo), 11 dígitos. */
+  ARCA_CUIT?: string;
+  /** Punto de venta habilitado para Web Services (RECE). */
+  ARCA_PTO_VTA?: string;
+  /** Certificado X.509 (.crt) en PEM emitido por ARCA para el alias del sistema. Secreto. */
+  ARCA_CERT?: string;
+  /** Clave privada RSA (.key) en PEM con la que se generó el CSR. Secreto. */
+  ARCA_PRIVATE_KEY?: string;
+  /** Gmail API (envío de presupuestos desde la cuenta del negocio). Secretos. */
+  GMAIL_CLIENT_ID?: string;
+  GMAIL_CLIENT_SECRET?: string;
+  GMAIL_REFRESH_TOKEN?: string;
+  /** Remitente (por defecto rodamientoshugo@gmail.com) y nombre visible. */
+  GMAIL_SENDER?: string;
+  GMAIL_SENDER_NAME?: string;
+  /** Clave AES de 32 bytes en base64 para cifrar contraseñas de portales de proveedores. Secreto. */
+  PORTAL_CREDENTIALS_KEY?: string;
 }
 
 export interface SessionUser {
@@ -33,6 +52,11 @@ export interface SessionUser {
   role: Role;
   maxDiscountPct?: number;
   allowedModules?: string[] | null;
+  /** Debe cambiar la contraseña antes de usar el sistema (usuarios creados con contraseña inicial). */
+  mustChangePassword?: boolean;
+  /** Ya vio u omitió el tutorial de primer ingreso. */
+  tutorialCompleted?: boolean;
+  rolePreset?: string | null;
 }
 
 export interface AppEnv {
@@ -55,4 +79,6 @@ export interface ServiceContext {
   openaiModel?: string;
   anthropicApiKey?: string;
   anthropicModel?: string;
+  /** Clave para cifrar/descifrar contraseñas de portales (PORTAL_CREDENTIALS_KEY). */
+  portalCredentialsKey?: string;
 }

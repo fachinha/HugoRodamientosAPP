@@ -8,3 +8,18 @@ SETUP_TOKEN=cambiar-por-un-valor-aleatorio-largo
 # Clave de API de Google Gemini para lectura inteligente de facturas en PDF (opcional en local si se mockea, requerida para IA en vivo).
 # Obtener gratis en: https://aistudio.google.com/
 GEMINI_API_KEY=tu-gemini-api-key-aqui
+
+# Facturación electrónica ARCA (ex AFIP). Empezar SIEMPRE en homologación.
+ARCA_ENV=homologacion
+ARCA_CUIT=
+ARCA_PTO_VTA=
+# PEM en una sola línea con \n literales, o configurar como secretos de Cloudflare.
+ARCA_CERT=
+ARCA_PRIVATE_KEY=
+
+# Gmail API para enviar presupuestos (ver docs/mail-gmail.md)
+GMAIL_CLIENT_ID=
+GMAIL_CLIENT_SECRET=
+GMAIL_REFRESH_TOKEN=
+# Clave AES (32 bytes base64) para cifrar contraseñas de portales de proveedores
+PORTAL_CREDENTIALS_KEY=

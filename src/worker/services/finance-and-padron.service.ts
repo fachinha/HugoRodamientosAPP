@@ -1,6 +1,7 @@
 import type { ServiceContext } from '../env';
 import { Errors } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
+import { arTodayIso } from '../../shared/time';
 import { formatWhatsAppPhone } from '../../shared/quotes';
 import type {
   CashflowEntryCreateInput,
@@ -77,7 +78,7 @@ export class FinanceAndPadronService {
     const now = nowIso();
 
     for (const s of cardSales.results || []) {
-      const saleDate = s.created_at.slice(0, 10);
+      const saleDate = arTodayIso(new Date(s.created_at)); // día de la venta en Argentina
       const dayNum = parseInt(saleDate.slice(8, 10), 10) || 1;
       const isEven = dayNum % 2 === 0;
       const dayParity = isEven ? 'par' : 'impar';
@@ -144,7 +145,7 @@ export class FinanceAndPadronService {
     const todayMs = Date.now();
     const dates: string[] = [];
     for (let offset = -4; offset <= 9; offset++) {
-      const d = new Date(todayMs + offset * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const d = arTodayIso(new Date(todayMs + offset * 24 * 60 * 60 * 1000));
       dates.push(d);
     }
 
@@ -154,14 +155,14 @@ export class FinanceAndPadronService {
     // 1. Ventas de mostrador en efectivo/transferencia/MP por día
     const salesRows = await this.ctx.db
       .prepare(
-        `SELECT substr(s.created_at, 1, 10) AS day_str, SUM(s.total_cents - s.refunded_cents) AS total_cents
+        `SELECT date(s.created_at, '-3 hours') AS day_str, SUM(s.total_cents - s.refunded_cents) AS total_cents
          FROM sales s
          JOIN payment_methods pm ON pm.id = s.payment_method_id
          WHERE s.status IN ('completed', 'partially_returned')
            AND s.card_type IS NULL
            AND lower(pm.name) NOT LIKE '%tarjeta%'
            AND lower(pm.name) NOT LIKE '%cuenta corriente%'
-           AND substr(s.created_at, 1, 10) >= ? AND substr(s.created_at, 1, 10) <= ?
+           AND date(s.created_at, '-3 hours') >= ? AND date(s.created_at, '-3 hours') <= ?
          GROUP BY day_str`,
       )
       .bind(startDate, endDate)
@@ -192,11 +193,12 @@ export class FinanceAndPadronService {
     // 3. Recibos de cuentas corrientes y cheques con fecha de cobro en ese día
     const receiptsRows = await this.ctx.db
       .prepare(
-        `SELECT COALESCE(cheque_due_date, substr(created_at, 1, 10)) AS day_str, SUM(amount_cents) AS total_cents
+        `SELECT COALESCE(cheque_due_date, date(created_at, '-3 hours')) AS day_str, SUM(amount_cents) AS total_cents
          FROM customer_account_movements
          WHERE movement_type = 'receipt'
-           AND COALESCE(cheque_due_date, substr(created_at, 1, 10)) >= ?
-           AND COALESCE(cheque_due_date, substr(created_at, 1, 10)) <= ?
+           AND payment_format IS NOT NULL -- los ajustes (saldo de corte, anulaciones) no son plata que entra
+           AND COALESCE(cheque_due_date, date(created_at, '-3 hours')) >= ?
+           AND COALESCE(cheque_due_date, date(created_at, '-3 hours')) <= ?
          GROUP BY day_str`,
       )
       .bind(startDate, endDate)

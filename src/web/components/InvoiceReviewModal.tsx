@@ -28,6 +28,7 @@ import type {
   InvoiceMatchedItem,
   InvoiceConfirmRequest,
 } from '../../shared/schemas';
+import { arTodayIso } from '../../shared/time';
 
 interface InvoiceReviewModalProps {
   isOpen: boolean;
@@ -205,7 +206,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
     supplierCuit: '',
     invoiceType: 'A',
     invoiceNumber: '',
-    invoiceDate: new Date().toISOString().slice(0, 10),
+    invoiceDate: arTodayIso(),
   });
 
   // Desglose leído de la factura + Precio Total y Descuento Extra al Total
@@ -264,7 +265,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
       supplierCuit: inv.supplierCuit || '',
       invoiceType: invType,
       invoiceNumber: inv.invoiceNumber || '',
-      invoiceDate: inv.invoiceDate || new Date().toISOString().slice(0, 10),
+      invoiceDate: inv.invoiceDate || arTodayIso(),
     });
 
     setPrintedGrossCents(inv.grossSubtotalCents || initSubtotal);
@@ -824,19 +825,19 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 z-50">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-7xl w-full flex flex-col max-h-[96vh] overflow-hidden">
+    <div className="invoice-review fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-stretch md:items-center justify-center p-0 md:p-4 z-50">
+      <div className="bg-white md:rounded-2xl shadow-2xl md:border border-slate-200 max-w-7xl w-full flex flex-col h-full md:h-auto md:max-h-[96vh] overflow-y-auto md:overflow-hidden">
         {/* Cabecera */}
-        <div className="px-4 py-2.5 sm:px-5 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+        <div className="px-4 py-2.5 sm:px-5 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50 max-md:sticky max-md:top-0 max-md:z-20">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-orange-100 text-orange-600 rounded-xl">
               <FileCheck2 className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-slate-900">
+              <h3 className="text-sm md:text-base font-bold text-slate-900 leading-tight">
                 Revisión y Homologación de Factura
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 max-md:hidden">
                 {items.length} artículos leídos — Verificá el desglose entre Precio Impreso, Descuento de Factura e IVA antes de impactar el stock.
               </p>
             </div>
@@ -1270,9 +1271,20 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
         </div>
 
         {/* Tabla editable de ítems */}
-        <div className="flex-1 overflow-y-auto">
-          <table className="w-full text-left text-xs text-slate-700">
-            <thead className="bg-slate-50 text-slate-500 uppercase font-semibold sticky top-0 border-b border-slate-200 z-10 text-[11px]">
+        <div className="md:flex-1 md:overflow-y-auto max-md:bg-slate-100/70">
+          {updatedCount > 0 && (
+            <label className="md:hidden flex items-center gap-2 px-4 pt-3 text-xs font-semibold text-orange-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allMatchedUpdatingPrice}
+                onChange={(e) => handleToggleAllPriceUpdates(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-orange-600 focus:ring-orange-500"
+              />
+              <span>Actualizar precio de venta en todos los existentes</span>
+            </label>
+          )}
+          <table className="w-full text-left text-xs text-slate-700 max-md:block">
+            <thead className="max-md:hidden bg-slate-50 text-slate-500 uppercase font-semibold sticky top-0 border-b border-slate-200 z-10 text-[11px]">
               <tr>
                 <th className="px-2.5 py-2.5">Estado</th>
                 <th className="px-2.5 py-2.5">Artículo Proveedor</th>
@@ -1307,7 +1319,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                 <th className="px-2.5 py-2.5 text-center">Acción</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-slate-100 max-md:block max-md:divide-y-0 max-md:space-y-3 max-md:p-3">
               {filteredItems.map((item) => {
                 const isSkipped = item.action === 'skip';
                 const isManual = item.id.startsWith('manual_');
@@ -1334,12 +1346,12 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                 return (
                   <tr
                     key={item.id}
-                    className={`hover:bg-slate-50/70 transition-colors align-top ${
+                    className={`hover:bg-slate-50/70 transition-colors align-top max-md:grid max-md:grid-cols-2 max-md:gap-x-3 max-md:gap-y-3 max-md:p-3 max-md:bg-white max-md:rounded-xl max-md:border max-md:border-slate-200 max-md:shadow-xs ${
                       isSkipped ? 'opacity-45 bg-slate-50/40' : ''
                     }`}
                   >
                     {/* Estado */}
-                    <td className="px-2.5 py-2.5 whitespace-nowrap">
+                    <td className="px-2.5 py-2.5 whitespace-nowrap max-md:p-0 max-md:order-1 max-md:self-center">
                       {isSkipped ? (
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600">
                           Omitido
@@ -1368,7 +1380,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                     </td>
 
                     {/* Artículo Proveedor */}
-                    <td className="px-2.5 py-2 min-w-[190px] max-w-[230px]">
+                    <td data-label="Artículo proveedor" className="px-2.5 py-2 min-w-[190px] max-w-[230px] max-md:p-0 max-md:order-3 max-md:col-span-2 max-md:min-w-0 max-md:max-w-none max-md:before:block max-md:before:mb-1 max-md:before:text-[10px] max-md:before:font-semibold max-md:before:uppercase max-md:before:text-slate-400">
                       <div className="space-y-1">
                         <div className="flex gap-1">
                           <input
@@ -1424,7 +1436,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                     </td>
 
                     {/* Catálogo Hugo */}
-                    <td className="px-2.5 py-2 min-w-[215px] max-w-[255px]">
+                    <td data-label="Catálogo Hugo" className="px-2.5 py-2 min-w-[215px] max-w-[255px] max-md:p-0 max-md:order-4 max-md:col-span-2 max-md:min-w-0 max-md:max-w-none max-md:before:block max-md:before:mb-1 max-md:before:text-[10px] max-md:before:font-semibold max-md:before:uppercase max-md:before:text-slate-400">
                       {searchingRowId === item.id ? (
                         <div className="relative space-y-1">
                           <div className="flex items-center gap-1">
@@ -1559,7 +1571,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                     </td>
 
                     {/* Cantidad */}
-                    <td className="px-2 py-2 text-center whitespace-nowrap">
+                    <td data-label="Cantidad" className="px-2 py-2 text-center whitespace-nowrap max-md:p-0 max-md:order-5 max-md:text-left max-md:before:block max-md:before:mb-1 max-md:before:text-[10px] max-md:before:font-semibold max-md:before:uppercase max-md:before:text-slate-400">
                       <input
                         type="number"
                         min="1"
@@ -1568,12 +1580,12 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                         onChange={(e) =>
                           handleUpdateRowQuantity(item.id, Number.parseInt(e.target.value, 10) || 1)
                         }
-                        className="w-14 px-1.5 py-1 text-center font-bold text-slate-900 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-orange-500"
+                        className="w-14 max-md:w-full max-md:py-2 px-1.5 py-1 text-center font-bold text-slate-900 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-orange-500"
                       />
                     </td>
 
                     {/* P. Unit. Impreso en la Factura (para verificar visualmente contra el papel) */}
-                    <td className="px-2.5 py-2 text-right whitespace-nowrap font-mono">
+                    <td data-label="P. unit. factura" className="px-2.5 py-2 text-right whitespace-nowrap font-mono max-md:p-0 max-md:order-6 max-md:text-left max-md:whitespace-normal max-md:before:block max-md:before:mb-1 max-md:before:text-[10px] max-md:before:font-semibold max-md:before:uppercase max-md:before:text-slate-400">
                       {!isManual ? (
                         <div className="space-y-0.5">
                           <p className="font-semibold text-slate-700">{formatARS(printedUnit)}</p>
@@ -1594,7 +1606,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                     </td>
 
                     {/* Costo Neto (o c/IVA) — EDITABLE DIRECTAMENTE */}
-                    <td className="px-3 py-2 text-right whitespace-nowrap min-w-[164px]">
+                    <td data-label={costBasisMode === 'final_with_vat' ? 'Costo c/IVA' : 'Costo neto'} className="px-3 py-2 text-right whitespace-nowrap min-w-[164px] max-md:p-0 max-md:order-7 max-md:col-span-2 max-md:min-w-0 max-md:text-left max-md:whitespace-normal max-md:before:block max-md:before:mb-1 max-md:before:text-[10px] max-md:before:font-semibold max-md:before:uppercase max-md:before:text-slate-400">
                       <MoneyInputArs
                         cents={item.netUnitCostCents}
                         disabled={isSkipped}
@@ -1646,7 +1658,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                     </td>
 
                     {/* Precio de venta */}
-                    <td className="px-2.5 py-2 min-w-[148px]">
+                    <td data-label="Precio venta" className="px-2.5 py-2 min-w-[148px] max-md:p-0 max-md:order-8 max-md:col-span-2 max-md:min-w-0 max-md:before:block max-md:before:mb-1 max-md:before:text-[10px] max-md:before:font-semibold max-md:before:uppercase max-md:before:text-slate-400">
                       {item.action === 'create_and_stock' ? (
                         <div className="space-y-0.5">
                           <MoneyInputArs
@@ -1712,18 +1724,22 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                     </td>
 
                     {/* Guardar Alias */}
-                    <td className="px-2 py-2.5 text-center">
+                    <td className="px-2 py-2.5 text-center max-md:p-0 max-md:order-9 max-md:col-span-2 max-md:text-left">
                       <input
                         type="checkbox"
                         checked={item.saveAlias}
                         disabled={isSkipped}
                         onChange={(e) => handleUpdateItem(item.id, { saveAlias: e.target.checked })}
-                        className="rounded border-slate-300 text-orange-600 focus:ring-orange-500"
+                        className="rounded border-slate-300 text-orange-600 focus:ring-orange-500 max-md:h-4 max-md:w-4"
+                        aria-label="Guardar alias"
                       />
+                      <span className="md:hidden ml-2 text-[11px] font-medium text-slate-600">
+                        Guardar alias para la próxima factura
+                      </span>
                     </td>
 
                     {/* Omitir / Eliminar fila manual */}
-                    <td className="px-2.5 py-2.5 text-center whitespace-nowrap">
+                    <td className="px-2.5 py-2.5 text-center whitespace-nowrap max-md:p-0 max-md:order-2 max-md:text-right max-md:self-center">
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
@@ -1756,8 +1772,8 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="p-3 sm:px-5 border-t border-slate-200 bg-slate-50/80 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="w-full sm:w-80">
+        <div className="p-3 sm:px-5 border-t border-slate-200 bg-slate-50 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 max-md:sticky max-md:bottom-0 max-md:z-20 max-md:shadow-[0_-4px_12px_rgba(15,23,42,0.08)]">
+          <div className="w-full md:w-80 max-md:order-2">
             <input
               type="text"
               value={notes}
@@ -1767,8 +1783,8 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-3 w-full sm:w-auto">
-            <div className="text-right text-xs">
+          <div className="flex flex-wrap items-center justify-end gap-3 w-full md:w-auto max-md:order-1">
+            <div className="text-right text-xs max-md:w-full max-md:text-left">
               <div>
                 <span className="font-bold text-slate-900">{totalUnits} piezas</span> a ingresar (
                 <span className="text-emerald-700 font-semibold">{updatedCount} exist.</span>,{' '}
@@ -1787,7 +1803,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="px-4 py-2 border border-slate-300 hover:bg-white rounded-xl text-xs font-medium text-slate-700 active:scale-96 transition-all cursor-pointer"
+              className="px-4 py-2 max-md:py-3 border border-slate-300 hover:bg-white rounded-xl text-xs font-medium text-slate-700 active:scale-96 transition-all cursor-pointer"
             >
               Cancelar
             </button>
@@ -1796,7 +1812,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
               type="button"
               disabled={validItems.length === 0 || submitting}
               onClick={handleConfirm}
-              className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-xs active:scale-96 transition-all cursor-pointer"
+              className="px-5 py-2 max-md:py-3 max-md:flex-1 justify-center bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-xs active:scale-96 transition-all cursor-pointer"
             >
               {submitting ? (
                 <>

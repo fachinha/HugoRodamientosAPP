@@ -1,4 +1,5 @@
 import type { ServiceContext } from '../env';
+import { ROLE_PRESETS, type RolePreset } from '../../shared/roles';
 import type { Settings } from '../../shared/schemas';
 import { Errors } from '../lib/errors';
 import { auditStmt, nowIso, bool } from '../lib/db';
@@ -251,11 +252,13 @@ export class SettingsService {
     sellerNumber: string | null;
     maxDiscountPct: number;
     allowedModules: string[] | null;
+    rolePreset: string | null;
+    mustChangePassword: boolean;
     active: boolean;
     createdAt: string;
   }[]> {
     const rows = await this.ctx.db
-      .prepare('SELECT id, username, display_name, role, job_role, seller_number, max_discount_pct, allowed_modules, active, created_at FROM users ORDER BY id ASC')
+      .prepare('SELECT id, username, display_name, role, job_role, seller_number, max_discount_pct, allowed_modules, active, created_at, role_preset, must_change_password FROM users ORDER BY id ASC')
       .all<any>();
 
     return rows.results.map((r) => ({
@@ -267,6 +270,8 @@ export class SettingsService {
       sellerNumber: r.seller_number || `V-0${r.id}`,
       maxDiscountPct: r.max_discount_pct ?? (r.role === 'admin' ? 100 : 5),
       allowedModules: parseAllowedModules(r.allowed_modules),
+      rolePreset: r.role_preset ?? null,
+      mustChangePassword: r.must_change_password === 1,
       active: bool(r.active),
       createdAt: r.created_at,
     }));
@@ -281,6 +286,8 @@ export class SettingsService {
     maxDiscountPct?: number;
     allowedModules?: string[] | null;
     password: string;
+    rolePreset?: string | null;
+    mustChangePassword?: boolean;
   }): Promise<number> {
     const existing = await this.ctx.db
       .prepare('SELECT id FROM users WHERE username = ? COLLATE NOCASE')
@@ -293,6 +300,16 @@ export class SettingsService {
 
     const hash = await hashPassword(data.password);
     const now = nowIso();
+    const preset = data.rolePreset ? ROLE_PRESETS[data.rolePreset as RolePreset] : null;
+    if (preset) {
+      data = {
+        ...data,
+        role: preset.role,
+        jobRole: preset.jobRole,
+        maxDiscountPct: data.maxDiscountPct ?? preset.maxDiscountPct,
+        allowedModules: preset.modules,
+      };
+    }
     const jobRole = data.jobRole || (data.role === 'admin' ? 'supervisor_general' : 'vendedor');
     const maxDiscountPct =
       data.maxDiscountPct !== undefined
@@ -305,10 +322,14 @@ export class SettingsService {
 
     const res = await this.ctx.db
       .prepare(
-        `INSERT INTO users (username, display_name, password_hash, role, job_role, seller_number, max_discount_pct, allowed_modules, active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        `INSERT INTO users (username, display_name, password_hash, role, job_role, seller_number, max_discount_pct, allowed_modules,
+           role_preset, must_change_password, active, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
-      .bind(data.username, data.displayName, hash, data.role, jobRole, data.sellerNumber || null, maxDiscountPct, allowedModulesJson, now, now)
+      .bind(
+        data.username, data.displayName, hash, data.role, jobRole, data.sellerNumber || null, maxDiscountPct, allowedModulesJson,
+        data.rolePreset ?? null, data.mustChangePassword === false ? 0 : 1, now, now,
+      )
       .run();
 
     const newId = res.meta.last_row_id;
@@ -339,11 +360,46 @@ export class SettingsService {
       maxDiscountPct?: number;
       active?: boolean;
       password?: string;
+      allowedModules?: string[] | null;
+      rolePreset?: string | null;
+      mustChangePassword?: boolean;
     },
   ): Promise<void> {
     const fields: string[] = [];
     const params: unknown[] = [];
     const now = nowIso();
+
+    const preset = data.rolePreset ? ROLE_PRESETS[data.rolePreset as RolePreset] : null;
+    if (preset) {
+      data = {
+        ...data,
+        role: preset.role,
+        jobRole: preset.jobRole,
+        maxDiscountPct: data.maxDiscountPct ?? preset.maxDiscountPct,
+        allowedModules: preset.modules,
+      };
+    }
+    // No dejar el sistema sin ningún administrador activo (nadie podría entrar a Configuración).
+    if (data.role === 'seller' || data.active === false) {
+      const target = await this.ctx.db.prepare('SELECT role, active FROM users WHERE id = ?').bind(id).first<{ role: string; active: number }>();
+      if (target?.role === 'admin' && target.active === 1) {
+        const others = await this.ctx.db
+          .prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND active = 1 AND id <> ?")
+          .bind(id)
+          .first<{ n: number }>();
+        if (Number(others?.n || 0) === 0) {
+          throw Errors.badRequest('Tiene que quedar al menos un usuario Dueño/Administrador activo.', 'LAST_ADMIN');
+        }
+      }
+    }
+    if (data.rolePreset !== undefined) {
+      fields.push('role_preset = ?');
+      params.push(data.rolePreset ?? null);
+    }
+    if (data.allowedModules !== undefined) {
+      fields.push('allowed_modules = ?');
+      params.push(data.allowedModules && data.allowedModules.length > 0 ? JSON.stringify(data.allowedModules) : null);
+    }
 
     if (data.displayName !== undefined) {
       fields.push('display_name = ?');
@@ -373,6 +429,12 @@ export class SettingsService {
       const hash = await hashPassword(data.password);
       fields.push('password_hash = ?');
       params.push(hash);
+      // Si el admin le pone una contraseña, el usuario la cambia en su próximo ingreso (salvo que se indique lo contrario).
+      fields.push('must_change_password = ?');
+      params.push(data.mustChangePassword === false ? 0 : 1);
+    } else if (data.mustChangePassword !== undefined) {
+      fields.push('must_change_password = ?');
+      params.push(data.mustChangePassword ? 1 : 0);
     }
 
     if (fields.length > 0) {
@@ -381,6 +443,10 @@ export class SettingsService {
       params.push(id);
 
       await this.ctx.db.prepare(`UPDATE users SET ${fields.join(', ')} WHERE id = ?`).bind(...params).run();
+      // Clave cambiada por el administrador o usuario desactivado: se cierran sus sesiones abiertas.
+      if ((data.password !== undefined && data.password.trim()) || data.active === false) {
+        await this.ctx.db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+      }
       await auditStmt(this.ctx, 'user.update', 'users', id, {
         displayName: data.displayName,
         role: data.role,

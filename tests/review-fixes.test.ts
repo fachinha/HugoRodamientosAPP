@@ -1,0 +1,296 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import { env } from 'cloudflare:workers';
+import worker from '../src/worker';
+import { SettingsService } from '../src/worker/services/settings.service';
+import { SalesService } from '../src/worker/services/sales.service';
+import { QuotesService } from '../src/worker/services/quotes.service';
+import { InvoicesService } from '../src/worker/services/invoices.service';
+import { ReplenishmentService } from '../src/worker/services/replenishment.service';
+
+const db = (env as any).DB as D1Database;
+const base = 'http://localhost';
+let adminCtx: any;
+let sellerCtx: any;
+let cashId = 0;
+let ccId = 0;
+
+async function login(username: string, password: string) {
+  const res = await worker.fetch(
+    new Request(`${base}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) }),
+    env,
+  );
+  return { status: res.status, cookie: (res.headers.get('set-cookie') || '').split(';')[0] };
+}
+
+async function call(cookie: string, path: string, method = 'GET', body?: unknown) {
+  const res = await worker.fetch(
+    new Request(`${base}/api${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: base },
+      body: body ? JSON.stringify(body) : undefined,
+    }),
+    env,
+  );
+  return { status: res.status, json: (await res.json().catch(() => ({}))) as any };
+}
+
+async function product(sku: string, price: number, stock: number) {
+  const r = await db.prepare(`INSERT INTO products (sku, name, price_cents, stock) VALUES (?, ?, ?, ?)`).bind(sku, `Producto ${sku}`, price, stock).run();
+  return Number(r.meta.last_row_id);
+}
+
+async function customer(name: string) {
+  const r = await db.prepare(`INSERT INTO customers (name, customer_type) VALUES (?, 'particular')`).bind(name).run();
+  return Number(r.meta.last_row_id);
+}
+
+async function balanceOf(name: string) {
+  const r = await db
+    .prepare(`SELECT COALESCE(SUM(CASE WHEN movement_type = 'commitment' THEN amount_cents ELSE -amount_cents END), 0) AS b FROM customer_account_movements WHERE customer_name = ?`)
+    .bind(name)
+    .first<{ b: number }>();
+  return Number(r?.b || 0);
+}
+
+beforeAll(async () => {
+  const settings = new SettingsService({ db, ip: null, user: { id: 0, username: 'x', displayName: 'x', role: 'admin' } } as any);
+  await db.prepare(`INSERT OR IGNORE INTO users (username, display_name, password_hash, role) VALUES ('rev_seed', 'Seed', 'x', 'admin')`).run();
+  const seed = await db.prepare(`SELECT id FROM users WHERE username = 'rev_seed'`).first<{ id: number }>();
+  adminCtx = { db, ip: null, user: { id: seed!.id, username: 'rev_seed', displayName: 'Seed', role: 'admin' } };
+  const s2 = new SettingsService(adminCtx);
+  void settings;
+  await s2.createUser({ username: 'rev_jefe', displayName: 'Hugo Jefe', role: 'admin', password: 'ClaveJefe123', rolePreset: 'dueno', mustChangePassword: false } as any);
+  await s2.createUser({ username: 'rev_venta', displayName: 'Venta Rev', role: 'seller', password: 'ClaveVenta123', rolePreset: 'venta', mustChangePassword: false } as any);
+  await s2.createUser({ username: 'rev_encargado', displayName: 'Encargado Rev', role: 'seller', password: 'ClaveEnc123', rolePreset: 'encargado', mustChangePassword: false } as any);
+  await s2.createUser({ username: 'rev_nuevo', displayName: 'Nuevo', role: 'seller', password: 'rev_nuevo', rolePreset: 'caja' } as any);
+  const v = await db.prepare(`SELECT id FROM users WHERE username = 'rev_venta'`).first<{ id: number }>();
+  sellerCtx = { db, ip: null, user: { id: v!.id, username: 'rev_venta', displayName: 'Venta Rev', role: 'seller', maxDiscountPct: 10 } };
+  cashId = (await db.prepare(`SELECT id FROM payment_methods WHERE name = 'Efectivo'`).first<{ id: number }>())!.id;
+  ccId = (await db.prepare(`SELECT id FROM payment_methods WHERE lower(name) LIKE '%cuenta corriente%'`).first<{ id: number }>())!.id;
+});
+
+describe('Clave inicial', () => {
+  it('con la clave inicial el servidor no deja usar nada hasta cambiarla, y cierra las otras sesiones', async () => {
+    const first = await login('rev_nuevo', 'rev_nuevo');
+    const other = await login('rev_nuevo', 'rev_nuevo');
+    expect(first.status).toBe(200);
+    const blocked = await call(first.cookie, '/sales');
+    expect(blocked.status).toBe(403);
+    expect(blocked.json.error?.code ?? blocked.json.code).toBe('PASSWORD_CHANGE_REQUIRED');
+
+    const changed = await call(first.cookie, '/auth/change-password', 'POST', { currentPassword: 'rev_nuevo', newPassword: 'OtraClave987' });
+    expect(changed.status).toBe(200);
+    expect((await call(first.cookie, '/sales')).status).toBe(200);
+    // La sesión abierta con la clave inicial quedó cerrada
+    expect((await call(other.cookie, '/sales')).status).toBe(401);
+  });
+});
+
+describe('Permisos por rol', () => {
+  it('el Encargado carga stock; Venta no', async () => {
+    const pid = await product('REV-STK', 1000, 0);
+    const enc = await login('rev_encargado', 'ClaveEnc123');
+    const ok = await call(enc.cookie, '/stock/entries', 'POST', { idempotencyKey: 'rev-stock-entry-0001', productId: pid, quantity: 3, kind: 'purchase' });
+    expect(ok.status).toBe(201);
+    const venta = await login('rev_venta', 'ClaveVenta123');
+    const no = await call(venta.cookie, '/stock/entries', 'POST', { idempotencyKey: 'rev-stock-entry-0002', productId: pid, quantity: 3, kind: 'purchase' });
+    expect(no.status).toBe(403);
+    // Venta no tiene Finanzas ni Pedidos a Proveedores
+    expect((await call(venta.cookie, '/purchase-orders')).status).toBe(403);
+  });
+
+  it('no se puede dejar el sistema sin administradores activos', async () => {
+    const rows = await db.prepare(`SELECT id FROM users WHERE role = 'admin' AND active = 1`).all<{ id: number }>();
+    const svc = new SettingsService(adminCtx);
+    // Desactivar todos menos uno funciona; el último no
+    const ids = rows.results.map((r) => r.id);
+    for (const id of ids.slice(1)) await svc.updateUser(id, { active: false });
+    await expect(svc.updateUser(ids[0], { active: false })).rejects.toMatchObject({ code: 'LAST_ADMIN' });
+    for (const id of ids.slice(1)) await svc.updateUser(id, { active: true });
+  });
+});
+
+describe('Descuento autorizado por supervisor', () => {
+  it('el vendedor ya no puede autorizarse solo mandando supervisorAuthorized', async () => {
+    const pid = await product('REV-DTO1', 10000, 5);
+    await expect(
+      new SalesService(sellerCtx).createSale({
+        idempotencyKey: 'rev-dto-self-0001',
+        paymentMethodId: cashId,
+        discountCents: 3000,
+        supervisorAuthorized: true,
+        supervisorAuthorizedBy: 'Hugo',
+        items: [{ productId: pid, quantity: 1, expectedUnitPriceCents: 10000 }],
+      } as any),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('con usuario y clave del supervisor se autoriza una sola venta', async () => {
+    const pid = await product('REV-DTO2', 10000, 5);
+    const svc = new SalesService(sellerCtx);
+    await expect(svc.approveDiscount({ username: 'rev_jefe', password: 'mala', discountPct: 30 })).rejects.toMatchObject({ status: 403 });
+    await expect(svc.approveDiscount({ username: 'rev_venta', password: 'ClaveVenta123', discountPct: 30 })).rejects.toMatchObject({ status: 403 });
+    const ok = await svc.approveDiscount({ username: 'rev_jefe', password: 'ClaveJefe123', discountPct: 30 });
+    expect(ok.approverName).toBe('Hugo Jefe');
+
+    const sale = await svc.createSale({
+      idempotencyKey: 'rev-dto-ok-0001',
+      paymentMethodId: cashId,
+      discountCents: 3000,
+      discountApprovalToken: ok.token,
+      items: [{ productId: pid, quantity: 1, expectedUnitPriceCents: 10000 }],
+    } as any);
+    expect(sale.totalCents).toBe(7000);
+    expect(sale.notes).toContain('Hugo Jefe');
+
+    // El mismo permiso no sirve para otra venta
+    await expect(
+      svc.createSale({
+        idempotencyKey: 'rev-dto-ok-0002',
+        paymentMethodId: cashId,
+        discountCents: 3000,
+        discountApprovalToken: ok.token,
+        items: [{ productId: pid, quantity: 1, expectedUnitPriceCents: 10000 }],
+      } as any),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('una venta rechazada no deja productos de carga manual sueltos en el catálogo', async () => {
+    const before = await db.prepare(`SELECT COUNT(*) AS n FROM products WHERE name = 'Retén manual rechazado'`).first<{ n: number }>();
+    await expect(
+      new SalesService(sellerCtx).createSale({
+        idempotencyKey: 'rev-manual-0001',
+        paymentMethodId: cashId,
+        discountCents: 5000,
+        items: [{ isManual: true, manualDescription: 'Retén manual rechazado', quantity: 1, expectedUnitPriceCents: 10000 }],
+      } as any),
+    ).rejects.toMatchObject({ status: 403 });
+    const after = await db.prepare(`SELECT COUNT(*) AS n FROM products WHERE name = 'Retén manual rechazado'`).first<{ n: number }>();
+    expect(after!.n).toBe(before!.n);
+  });
+});
+
+describe('Venta en cuenta corriente', () => {
+  it('exige cliente, carga la deuda y la descuenta al anular', async () => {
+    const pid = await product('REV-CC1', 25000, 5);
+    const cid = await customer('Taller Rev CC');
+    const svc = new SalesService(sellerCtx);
+    await expect(
+      svc.createSale({ idempotencyKey: 'rev-cc-0001', paymentMethodId: ccId, items: [{ productId: pid, quantity: 1, expectedUnitPriceCents: 25000 }] } as any),
+    ).rejects.toMatchObject({ code: 'CUSTOMER_REQUIRED' });
+
+    const sale = await svc.createSale({
+      idempotencyKey: 'rev-cc-0002',
+      paymentMethodId: ccId,
+      customerId: cid,
+      items: [{ productId: pid, quantity: 2, expectedUnitPriceCents: 25000 }],
+    } as any);
+    expect(await balanceOf('Taller Rev CC')).toBe(50000);
+
+    // Devolución parcial: baja la deuda en lo devuelto (el mismo renglón repetido no permite devolver de más)
+    const item = sale.items[0];
+    await expect(
+      new SalesService(adminCtx).returnItems(sale.id, 'rev-cc-ret-0001', 'Prueba', [
+        { saleItemId: item.id, quantity: 2, restock: true },
+        { saleItemId: item.id, quantity: 1, restock: true },
+      ]),
+    ).rejects.toMatchObject({ status: 400 });
+    await new SalesService(adminCtx).returnItems(sale.id, 'rev-cc-ret-0002', 'Devuelve uno', [{ saleItemId: item.id, quantity: 1, restock: true }]);
+    expect(await balanceOf('Taller Rev CC')).toBe(25000);
+
+    await new SalesService(adminCtx).voidSale(sale.id, 'rev-cc-void-0001', 'Error de carga');
+    expect(await balanceOf('Taller Rev CC')).toBe(0);
+  });
+});
+
+describe('Anulación con factura electrónica', () => {
+  it('no deja anular una venta facturada sin nota de crédito', async () => {
+    const pid = await product('REV-FE1', 10000, 2);
+    const sale = await new SalesService(adminCtx).createSale({
+      idempotencyKey: 'rev-fe-0001',
+      paymentMethodId: cashId,
+      items: [{ productId: pid, quantity: 1, expectedUnitPriceCents: 10000 }],
+    } as any);
+    await db
+      .prepare(
+        `INSERT INTO arca_invoices (sale_id, kind, environment, status, cuit_emisor, pto_vta, cbte_tipo, cbte_nro, doc_tipo, doc_nro,
+           condicion_iva_receptor, imp_total_cents, imp_neto_cents, imp_iva_cents, cae)
+         VALUES (?, 'invoice', 'produccion', 'authorized', '20290455325', 5, 6, 99001, 99, '0', 5, 10000, 8264, 1736, '12345678901234')`,
+      )
+      .bind(sale.id)
+      .run();
+    await expect(new SalesService(adminCtx).voidSale(sale.id, 'rev-fe-void-0001', 'Prueba')).rejects.toMatchObject({ code: 'INVOICE_NEEDS_CREDIT_NOTE' });
+  });
+});
+
+describe('Presupuesto a venta', () => {
+  it('respeta el precio del presupuesto vigente, cobra los artículos fuera de catálogo y no duplica con doble clic', async () => {
+    const pid = await product('REV-COT1', 10000, 5);
+    const qs = new QuotesService(sellerCtx);
+    const quote = await qs.createQuote({
+      customerName: 'Cliente Cotización Rev',
+      customerType: 'particular',
+      includesTax: true,
+      validDays: 7,
+      paymentTerms: 'Contado',
+      items: [
+        { productId: pid, sku: 'REV-COT1', description: 'Producto REV-COT1', unitPriceCents: 10000, quantity: 1, discountPct: 0, availability: 'in_stock' },
+        { productId: null, description: 'Junta especial a medida', unitPriceCents: 5000, quantity: 2, discountPct: 0, availability: 'to_order' },
+      ],
+    } as any);
+    // Sube la lista después de cotizar
+    await db.prepare(`UPDATE products SET price_cents = 12000 WHERE id = ?`).bind(pid).run();
+
+    const res = await qs.convertToSale(quote.id, cashId);
+    const sale = await new SalesService(adminCtx).getSaleById(res.saleId);
+    expect(sale!.totalCents).toBe(quote.totalCents);
+    expect(sale!.items.find((i) => i.productId === pid)!.unitPriceCents).toBe(10000);
+
+    // Segundo intento: ya está convertido, no crea otra venta
+    await expect(qs.convertToSale(quote.id, cashId)).rejects.toMatchObject({ status: 400 });
+    const count = await db.prepare(`SELECT COUNT(*) AS n FROM sales WHERE idempotency_key = ?`).bind(`quote_conv_${quote.id}`).first<{ n: number }>();
+    expect(count!.n).toBe(1);
+  });
+});
+
+describe('Compras', () => {
+  it('la misma factura de proveedor no se puede cargar dos veces', async () => {
+    const pid = await product('REV-FAC1', 10000, 0);
+    const svc = new InvoicesService(adminCtx);
+    const payload = (key: string) => ({
+      idempotencyKey: key,
+      supplierName: 'Proveedor Rev',
+      supplierCuit: null,
+      invoiceNumber: 'A-0001-00004567',
+      invoiceDate: '2026-12-01',
+      subtotalCents: 0,
+      taxCents: 0,
+      totalCents: 0,
+      items: [{ action: 'update_stock', productId: pid, supplierCode: 'X1', quantity: 4, netUnitCostCents: 0, saveAlias: false, updatePrice: false }],
+    });
+    await svc.confirmIntake(payload('rev-fac-0001') as any);
+    await expect(svc.confirmIntake(payload('rev-fac-0002') as any)).rejects.toMatchObject({ code: 'DUPLICATE_INVOICE' });
+    const p = await db.prepare(`SELECT stock FROM products WHERE id = ?`).bind(pid).first<{ stock: number }>();
+    expect(p!.stock).toBe(4);
+  });
+
+  it('recibir un pedido no suma stock y no puede volver atrás', async () => {
+    const pid = await product('REV-PED1', 10000, 0);
+    const sup = await db.prepare(`SELECT id FROM suppliers ORDER BY id LIMIT 1`).first<{ id: number }>();
+    const svc = new ReplenishmentService(adminCtx);
+    const order: any = await svc.createPurchaseOrder({
+      supplierId: sup?.id ?? null,
+      supplierName: 'Proveedor Pedido Rev',
+      leadTimeDays: 2,
+      freightPct: 0,
+      freightFixedCents: 0,
+      items: [{ productId: pid, sku: 'REV-PED1', name: 'Producto REV-PED1', quantity: 2, unitCostCents: 5000, freightPct: 0, originReason: 'low_stock' }],
+    } as any);
+    await svc.updatePurchaseOrderStatus(order.id, { status: 'received' } as any);
+    await svc.updatePurchaseOrderStatus(order.id, { status: 'received' } as any);
+    await expect(svc.updatePurchaseOrderStatus(order.id, { status: 'ordered' } as any)).rejects.toMatchObject({ code: 'ORDER_ALREADY_RECEIVED' });
+    const p = await db.prepare(`SELECT stock FROM products WHERE id = ?`).bind(pid).first<{ stock: number }>();
+    // El stock entra con la factura de compra, no al recibir el pedido
+    expect(p!.stock).toBe(0);
+  });
+});

@@ -432,6 +432,24 @@ export class InvoicesService {
     const safeInvoiceNumber = (rawInvNum.length < 3 ? rawInvNum.padStart(3, '0') : rawInvNum).slice(0, 50);
     const safeInvoiceDate = normalizeInvoiceDateString(invoiceDate);
 
+    // La misma factura cargada dos veces duplicaría el stock: se rechaza.
+    const dupInvoice = await this.ctx.db
+      .prepare(
+        `SELECT id, created_at FROM supplier_invoices
+         WHERE invoice_number = ?
+           AND ((? IS NOT NULL AND supplier_cuit = ?) OR lower(trim(supplier_name)) = lower(trim(?)))
+         LIMIT 1`,
+      )
+      .bind(safeInvoiceNumber, validInvoiceCuit, validInvoiceCuit, safeSupplierName)
+      .first<{ id: number; created_at: string }>();
+    if (dupInvoice) {
+      throw Errors.conflict(
+        'DUPLICATE_INVOICE',
+        `La factura ${safeInvoiceNumber} de ${safeSupplierName} ya se cargó el ${dupInvoice.created_at.slice(0, 10)} (ingreso #${dupInvoice.id}). No se vuelve a sumar el stock.`,
+        { invoiceId: dupInvoice.id },
+      );
+    }
+
     let combinedNotes = notes?.trim() || '';
     if (discountCents && discountCents > 0) {
       const discArs = (discountCents / 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -591,7 +609,7 @@ export class InvoicesService {
           this.ctx.db
             .prepare(
               `UPDATE products
-               SET stock = stock + ?, cost_cents = ?, price_cents = ?, last_movement_at = ?, updated_at = ?
+               SET stock = stock + ?, cost_cents = COALESCE(NULLIF(?, 0), cost_cents), price_cents = ?, last_movement_at = ?, updated_at = ?
                WHERE id = ?`,
             )
             .bind(item.quantity, item.netUnitCostCents, item.newPriceCents, now, now, productId),
@@ -601,7 +619,7 @@ export class InvoicesService {
           this.ctx.db
             .prepare(
               `UPDATE products
-               SET stock = stock + ?, cost_cents = ?, last_movement_at = ?, updated_at = ?
+               SET stock = stock + ?, cost_cents = COALESCE(NULLIF(?, 0), cost_cents), last_movement_at = ?, updated_at = ?
                WHERE id = ?`,
             )
             .bind(item.quantity, item.netUnitCostCents, now, now, productId),

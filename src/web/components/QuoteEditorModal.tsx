@@ -95,6 +95,13 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerCuit, setCustomerCuit] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
+  const [sendByEmail, setSendByEmail] = useState(true);
+  const [mailConfig, setMailConfig] = useState<{ configured: boolean; sender: string } | null>(null);
+  useEffect(() => {
+    apiFetch<{ configured: boolean; sender: string }>('/mail/config')
+      .then(setMailConfig)
+      .catch(() => setMailConfig(null));
+  }, []);
 
   // Buscador de clientes registrados
   const [customerSearchQ, setCustomerSearchQ] = useState('');
@@ -148,6 +155,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
       setCustomerPhone(quoteToEdit.customerPhone || '');
       setCustomerCuit(quoteToEdit.customerCuit || '');
       setCustomerEmail(quoteToEdit.customerEmail || '');
+      setSendByEmail(false);
       setCustomerVehicles([]);
 
       setVehicleBrand(quoteToEdit.vehicleBrand || '');
@@ -186,6 +194,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
       setCustomerPhone(initialCustomer?.phone || '');
       setCustomerCuit(initialCustomer?.cuit || '');
       setCustomerEmail(initialCustomer?.email || '');
+      setSendByEmail(true);
       const initVehs = initialCustomer?.vehicles || [];
       setCustomerVehicles(initVehs);
 
@@ -512,6 +521,22 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
         });
       }
 
+      // Envío automático por mail desde la cuenta del negocio (si hay mail y está configurado).
+      const emailTo = customerEmail.trim();
+      if (sendByEmail && emailTo && mailConfig?.configured) {
+        try {
+          const res = await apiFetch<{ quote: QuoteDetail }>(`/quotes/${savedQuote.id}/send-email`, {
+            method: 'POST',
+            body: JSON.stringify({ to: emailTo }),
+          });
+          savedQuote = res.quote;
+        } catch (mailErr: any) {
+          window.alert(
+            `El presupuesto ${savedQuote.quoteNumber} se guardó, pero no se pudo enviar el mail a ${emailTo}: ${mailErr.message || 'error desconocido'}. Podés reenviarlo desde el listado.`,
+          );
+        }
+      }
+
       onSaved(savedQuote);
       onClose();
     } catch (err: any) {
@@ -692,6 +717,20 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                   onChange={(e) => setCustomerEmail(e.target.value)}
                   className="w-full px-3 py-2 bg-white border border-slate-300 rounded-md focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
                 />
+                {customerEmail.trim() && mailConfig?.configured && (
+                  <label className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={sendByEmail}
+                      onChange={(e) => setSendByEmail(e.target.checked)}
+                      className="rounded text-orange-600"
+                    />
+                    <span>Enviar automáticamente al guardar, desde {mailConfig.sender}</span>
+                  </label>
+                )}
+                {customerEmail.trim() && mailConfig && !mailConfig.configured && (
+                  <p className="mt-1.5 text-[11px] text-slate-400">El envío automático de mails todavía no está configurado.</p>
+                )}
               </div>
 
               <div>

@@ -42,10 +42,12 @@ import type {
   CustomerType,
   AbcClassification,
 } from '../../shared/schemas';
+import { canUseModule } from '../../shared/roles';
 
 export const CrmPage: React.FC = () => {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'admin';
+  // Métricas y rentabilidad: Dueño o rol con el módulo Rentabilidad (Administrativo).
+  const isAdmin = canUseModule(user, 'crm');
   const [searchParams, setSearchParams] = useSearchParams();
 
   // Pestaña principal: 'store' | 'products' | 'customers'

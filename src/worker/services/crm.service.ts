@@ -10,6 +10,7 @@ import type {
   CustomerProfileDetail,
   CustomerVehicleDetail,
 } from '../../shared/crm';
+import { arTodayIso } from '../../shared/time';
 
 export class CrmService {
   constructor(private ctx: ServiceContext) {}
@@ -242,7 +243,7 @@ export class CrmService {
       .bind(id)
       .all<any>();
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = arTodayIso();
     const recentQuotes = (quotesRes.results || []).map((q) => {
       const vParts = [q.vehicle_brand, q.vehicle_model, q.vehicle_plate].filter(Boolean);
       return {

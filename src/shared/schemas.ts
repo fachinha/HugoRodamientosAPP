@@ -104,6 +104,10 @@ export const userCreateSchema = z.object({
   sellerNumber: optionalText(20, 'El número de vendedor'),
   maxDiscountPct: z.number().min(0).max(100).optional(),
   allowedModules: z.array(z.string()).nullish(),
+  /** Rol del local: completa módulos, tope de descuento y puesto. */
+  rolePreset: z.enum(['venta', 'caja', 'encargado', 'administrativo', 'dueno']).nullish(),
+  /** Obligar a cambiar la contraseña en el primer ingreso (por defecto sí). */
+  mustChangePassword: z.boolean().optional(),
 });
 
 export const userUpdateSchema = z.object({
@@ -115,6 +119,8 @@ export const userUpdateSchema = z.object({
   allowedModules: z.array(z.string()).nullish(),
   active: z.boolean().optional(),
   password: userPasswordSchema.optional(),
+  rolePreset: z.enum(['venta', 'caja', 'encargado', 'administrativo', 'dueno']).nullish(),
+  mustChangePassword: z.boolean().optional(),
 });
 
 export const officialAccountSchema = z.object({
@@ -264,9 +270,16 @@ export const saleCreateSchema = z
     cardType: z.enum(['debito', 'credito']).nullish(),
     cardBrand: optionalText(40, 'La marca de tarjeta'),
     exchangeRateUsd: z.number().positive().nullish(),
-    supervisorAuthorized: z.boolean().default(false),
+    /** Obsoleto: lo mandaban versiones anteriores del POS. El servidor lo ignora. */
+    supervisorAuthorized: z.boolean().optional(),
     supervisorAuthorizedBy: optionalText(80, 'Supervisor que autoriza'),
+    /** Autorización de descuento emitida por POST /sales/discount-approval. */
+    discountApprovalToken: z.string().trim().min(10).max(120).nullish(),
     notes: optionalText(500, 'La nota'),
+    /** PC de cobro ("Caja 1", "PC-3A7F"...). */
+    terminalId: z.string().trim().min(1).max(40).nullish(),
+    /** Hora real de la venta si se hizo sin conexión y se sincroniza después (ISO). */
+    offlineCreatedAt: z.string().datetime({ offset: true }).nullish(),
     items: z
       .array(
         z.object({
@@ -318,6 +331,13 @@ export const saleCreateSchema = z
   });
 export type SaleCreateInput = z.input<typeof saleCreateSchema>;
 
+export const discountApprovalSchema = z.object({
+  username: z.string().trim().min(1, 'Ingresá el usuario del supervisor').max(50),
+  password: z.string().min(1, 'Ingresá la clave del supervisor').max(200),
+  discountPct: z.number().positive().max(100),
+});
+export type DiscountApprovalInput = z.infer<typeof discountApprovalSchema>;
+
 // Catálogos técnicos de proveedores
 export const supplierCatalogQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
@@ -363,7 +383,7 @@ export const saleListQuerySchema = z.object({
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(100).default(25),
+  pageSize: z.coerce.number().int().min(1).max(500).default(25),
 });
 
 // ---------------------------------------------------------------------------
@@ -421,6 +441,7 @@ export const importRequestSchema = z.object({
     .max(IMPORT_MAX_ROWS, `Máximo ${IMPORT_MAX_ROWS} filas por importación. Dividí el archivo.`),
   updateExisting: z.boolean().default(false),
   skipInvalid: z.boolean().default(false),
+  setStockToCutoff: z.boolean().default(false),
 });
 
 // ---------------------------------------------------------------------------

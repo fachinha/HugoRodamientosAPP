@@ -94,3 +94,19 @@ export function argentinaDayRangeUtc(now: Date = new Date()): { start: string; e
 export function nowIso(): string {
   return new Date().toISOString();
 }
+
+
+/** Argentina no tiene horario de verano: siempre UTC-3. */
+const AR_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+/** Fecha de hoy (o de `d`) en Argentina, formato YYYY-MM-DD. */
+export function arTodayIso(d: Date = new Date()): string {
+  return new Date(d.getTime() - AR_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** Rango UTC [inicio, fin] de un día calendario de Argentina (YYYY-MM-DD). */
+export function arDayRangeUtc(dateYmd: string): { startIso: string; endIso: string } {
+  const start = new Date(`${dateYmd}T00:00:00.000-03:00`);
+  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000 - 1);
+  return { startIso: start.toISOString(), endIso: end.toISOString() };
+}

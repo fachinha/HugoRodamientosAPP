@@ -1,0 +1,200 @@
+/**
+ * Caja diaria: resumen por medio de pago y cierre (arqueo) por cajero y PC.
+ * Los días son días de Argentina (UTC-3).
+ */
+import type { ServiceContext } from '../env';
+import { AppError } from '../lib/errors';
+import { auditStmt, nowIso } from '../lib/db';
+import { arDayRangeUtc } from '../../shared/time';
+import {
+  isPesoCash,
+  type CashCloseInput,
+  type CashClosureRecord,
+  type CashPaymentTotal,
+  type CashSummary,
+} from '../../shared/cash';
+
+function mapClosure(r: any): CashClosureRecord {
+  let totals: CashPaymentTotal[] = [];
+  try {
+    totals = JSON.parse(r.totals_json);
+  } catch {
+    totals = [];
+  }
+  return {
+    id: r.id,
+    businessDate: r.business_date,
+    userId: r.user_id,
+    userName: r.user_name,
+    terminalId: r.terminal_id,
+    openingCents: r.opening_cents,
+    cashSalesCents: r.cash_sales_cents,
+    cashReceiptsCents: r.cash_receipts_cents,
+    withdrawalsCents: r.withdrawals_cents,
+    expectedCents: r.expected_cents,
+    countedCents: r.counted_cents,
+    differenceCents: r.difference_cents,
+    totals,
+    salesCount: r.sales_count,
+    notes: r.notes ?? null,
+    createdAt: r.created_at,
+  };
+}
+
+export class CashService {
+  constructor(private ctx: ServiceContext) {}
+
+  async summary(date: string, filter: { userId?: number | null; terminalId?: string | null } = {}): Promise<CashSummary> {
+    const { startIso, endIso } = arDayRangeUtc(date);
+    const cond: string[] = ["s.created_at BETWEEN ? AND ?", "s.status <> 'voided'"];
+    const params: unknown[] = [startIso, endIso];
+    if (filter.userId) {
+      cond.push('s.user_id = ?');
+      params.push(filter.userId);
+    }
+    if (filter.terminalId) {
+      cond.push('s.terminal_id = ?');
+      params.push(filter.terminalId);
+    }
+    const rows = await this.ctx.db
+      .prepare(
+        `SELECT pm.name AS name, COUNT(*) AS cnt, SUM(s.total_cents - s.refunded_cents) AS net,
+                SUM(CASE WHEN s.offline_created_at IS NOT NULL THEN 1 ELSE 0 END) AS offline_cnt
+         FROM sales s JOIN payment_methods pm ON pm.id = s.payment_method_id
+         WHERE ${cond.join(' AND ')}
+         GROUP BY pm.name ORDER BY net DESC`,
+      )
+      .bind(...params)
+      .all<{ name: string; cnt: number; net: number; offline_cnt: number }>();
+
+    const byPaymentMethod = rows.results.map((r) => ({ paymentMethodName: r.name, cents: Number(r.net || 0), count: Number(r.cnt || 0) }));
+    const cashSalesCents = byPaymentMethod.filter((t) => isPesoCash(t.paymentMethodName)).reduce((a, t) => a + t.cents, 0);
+
+    // Cobros de cuenta corriente en efectivo (no tienen PC asociada: se atribuyen al cajero).
+    const recCond: string[] = ["movement_type = 'receipt'", 'created_at BETWEEN ? AND ?'];
+    const recParams: unknown[] = [startIso, endIso];
+    if (filter.userId) {
+      recCond.push('user_id = ?');
+      recParams.push(filter.userId);
+    }
+    const rec = await this.ctx.db
+      .prepare(
+        `SELECT
+           COALESCE((SELECT SUM(json_extract(j.value, '$.amountCents'))
+                     FROM customer_account_movements m, json_each(m.payment_breakdown_json) j
+                     WHERE ${recCond.map((c) => 'm.' + c).join(' AND ')}
+                       AND m.payment_breakdown_json IS NOT NULL AND json_valid(m.payment_breakdown_json)
+                       AND json_extract(j.value, '$.format') = 'efectivo'), 0)
+         + COALESCE((SELECT SUM(amount_cents) FROM customer_account_movements
+                     WHERE ${recCond.join(' AND ')} AND payment_format = 'efectivo'
+                       AND (payment_breakdown_json IS NULL OR NOT json_valid(payment_breakdown_json)
+                            OR json_array_length(payment_breakdown_json) = 0)), 0) AS total`,
+      )
+      .bind(...recParams, ...recParams)
+      .first<{ total: number }>();
+
+    const closures = await this.ctx.db
+      .prepare(
+        `SELECT c.*, u.display_name AS user_name FROM cash_closures c JOIN users u ON u.id = c.user_id
+         WHERE c.business_date = ? ORDER BY c.created_at`,
+      )
+      .bind(date)
+      .all<any>();
+
+    const issues = await this.ctx.db
+      .prepare('SELECT COUNT(*) AS n FROM sale_sync_issues WHERE resolved = 0')
+      .first<{ n: number }>();
+
+    return {
+      businessDate: date,
+      userId: filter.userId ?? null,
+      terminalId: filter.terminalId ?? null,
+      salesCount: byPaymentMethod.reduce((a, t) => a + t.count, 0),
+      totalCents: byPaymentMethod.reduce((a, t) => a + t.cents, 0),
+      byPaymentMethod,
+      cashSalesCents,
+      cashReceiptsCents: Number(rec?.total || 0),
+      offlineSalesCount: rows.results.reduce((a, r) => a + Number(r.offline_cnt || 0), 0),
+      closures: closures.results.map(mapClosure),
+      openSyncIssues: Number(issues?.n || 0),
+    };
+  }
+
+  /** Cierra la caja del cajero actual en esta PC: guarda lo esperado, lo contado y la diferencia. */
+  async close(input: CashCloseInput): Promise<CashClosureRecord> {
+    const s = await this.summary(input.businessDate, { userId: this.ctx.user.id, terminalId: input.terminalId });
+    const expected = input.openingCents + s.cashSalesCents + s.cashReceiptsCents - input.withdrawalsCents;
+    const difference = input.countedCents - expected;
+    let id: number;
+    try {
+      const res = await this.ctx.db
+        .prepare(
+          `INSERT INTO cash_closures (business_date, user_id, terminal_id, opening_cents, cash_sales_cents, cash_receipts_cents,
+             withdrawals_cents, expected_cents, counted_cents, difference_cents, totals_json, sales_count, notes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          input.businessDate,
+          this.ctx.user.id,
+          input.terminalId,
+          input.openingCents,
+          s.cashSalesCents,
+          s.cashReceiptsCents,
+          input.withdrawalsCents,
+          expected,
+          input.countedCents,
+          difference,
+          JSON.stringify(s.byPaymentMethod),
+          s.salesCount,
+          input.notes?.trim() || null,
+          nowIso(),
+        )
+        .run();
+      id = Number(res.meta.last_row_id);
+    } catch (e) {
+      if (String((e as Error).message).includes('UNIQUE')) {
+        throw new AppError(409, 'CASH_ALREADY_CLOSED', 'Ya cerraste la caja de este día en esta PC.');
+      }
+      throw e;
+    }
+    await auditStmt(this.ctx, 'cash.close', 'cash_closures', id, {
+      date: input.businessDate,
+      terminal: input.terminalId,
+      expected,
+      counted: input.countedCents,
+      difference,
+    }).run();
+    const row = await this.ctx.db
+      .prepare('SELECT c.*, u.display_name AS user_name FROM cash_closures c JOIN users u ON u.id = c.user_id WHERE c.id = ?')
+      .bind(id)
+      .first<any>();
+    return mapClosure(row);
+  }
+
+  async listSyncIssues(onlyOpen = true) {
+    const rows = await this.ctx.db
+      .prepare(
+        `SELECT i.id, i.sale_id, i.kind, i.detail, i.resolved, i.created_at, s.terminal_id, u.display_name AS user_name
+         FROM sale_sync_issues i JOIN sales s ON s.id = i.sale_id JOIN users u ON u.id = s.user_id
+         ${onlyOpen ? 'WHERE i.resolved = 0' : ''} ORDER BY i.id DESC LIMIT 500`,
+      )
+      .all<any>();
+    return rows.results.map((r) => ({
+      id: r.id,
+      saleId: r.sale_id,
+      kind: r.kind,
+      detail: r.detail,
+      resolved: r.resolved === 1,
+      createdAt: r.created_at,
+      terminalId: r.terminal_id ?? null,
+      userName: r.user_name,
+    }));
+  }
+
+  async resolveSyncIssue(id: number): Promise<void> {
+    await this.ctx.db
+      .prepare('UPDATE sale_sync_issues SET resolved = 1, resolved_by = ?, resolved_at = ? WHERE id = ?')
+      .bind(this.ctx.user.id, nowIso(), id)
+      .run();
+  }
+}

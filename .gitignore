@@ -12,3 +12,8 @@ coverage/
 *.log
 *.tsbuildinfo
 .DS_Store
+# Certificados y claves de ARCA: nunca al repositorio
+*.key
+*.csr
+*.crt
+*.pem

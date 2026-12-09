@@ -51,6 +51,7 @@ describe('Copiloto Interno con IA Integration Tests', () => {
         displayName: 'Vendedor Copiloto',
         role: 'seller',
         password: 'PasswordVendedor123',
+        mustChangePassword: false,
       }),
     });
     const createSellerRes = await worker.fetch(createSellerReq, env);

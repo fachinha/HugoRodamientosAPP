@@ -32,6 +32,7 @@ import {
   type ActiveCompanyStatItem,
   PAYWAY_STATUS_LABELS,
 } from '../../shared/finance-and-padron';
+import { arTodayIso } from '../../shared/time';
 
 export const FinanceAndPadronPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'cashflow' | 'payway' | 'whatsapp' | 'padron'>('cashflow');
@@ -40,7 +41,7 @@ export const FinanceAndPadronPage: React.FC = () => {
   const [loadingCashflow, setLoadingCashflow] = useState(true);
   const [cashflowRows, setCashflowRows] = useState<CashflowDayRow[]>([]);
   const [cfModalOpen, setCfModalOpen] = useState(false);
-  const [cfDate, setCfDate] = useState(new Date().toISOString().slice(0, 10));
+  const [cfDate, setCfDate] = useState(arTodayIso());
   const [cfDirection, setCfDirection] = useState<'in' | 'out'>('out');
   const [cfCategory, setCfCategory] = useState<string>('pago_proveedor');
   const [cfDesc, setCfDesc] = useState('');
@@ -228,7 +229,7 @@ export const FinanceAndPadronPage: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `cashflow-dia-a-dia-rodamientos-hugo-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `cashflow-dia-a-dia-rodamientos-hugo-${arTodayIso()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -341,7 +342,7 @@ export const FinanceAndPadronPage: React.FC = () => {
     return true;
   });
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = arTodayIso();
 
   return (
     <div className="max-w-7xl mx-auto space-y-5">

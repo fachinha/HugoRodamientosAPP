@@ -1,0 +1,167 @@
+import React, { useState } from 'react';
+import { UserCheck } from 'lucide-react';
+import { apiFetch } from '../api/client';
+import { ARCA_CONDICIONES_IVA, invoiceLetterForCondition, normalizeCuit, fiscalDataProblem } from '../../shared/arca';
+
+export { fiscalDataProblem };
+
+export interface PosFiscalData {
+  condicionIvaReceptorId: number;
+  docTipo: number; // 80 CUIT, 96 DNI, 99 sin identificar
+  docNro: string;
+  receptorNombre: string;
+  customerId: number | null;
+}
+
+export const DEFAULT_FISCAL: PosFiscalData = {
+  condicionIvaReceptorId: 5,
+  docTipo: 99,
+  docNro: '',
+  receptorNombre: '',
+  customerId: null,
+};
+
+const QUICK = [
+  { id: 5, label: 'Consumidor Final' },
+  { id: 1, label: 'Resp. Inscripto' },
+  { id: 6, label: 'Monotributo' },
+  { id: 4, label: 'Exento' },
+];
+
+/** Primer paso del cobro: condición del cliente frente al IVA (define Factura A o B). */
+export const PosFiscalClient: React.FC<{
+  value: PosFiscalData;
+  onChange: (v: PosFiscalData) => void;
+  emitInvoice: boolean;
+  onEmitInvoiceChange: (v: boolean) => void;
+  arcaAvailable: boolean;
+}> = ({ value, onChange, emitInvoice, onEmitInvoiceChange, arcaAvailable }) => {
+  const [identifyCf, setIdentifyCf] = useState(false);
+  const letter = invoiceLetterForCondition(value.condicionIvaReceptorId);
+  const isCf = value.condicionIvaReceptorId === 5;
+  const showDoc = !isCf || identifyCf;
+  const others = ARCA_CONDICIONES_IVA.filter((c) => !QUICK.some((q) => q.id === c.id));
+
+  const setCondition = (id: number) => {
+    const cf = id === 5;
+    onChange({
+      ...value,
+      condicionIvaReceptorId: id,
+      docTipo: cf ? (identifyCf && value.docNro ? value.docTipo : 99) : 80,
+    });
+  };
+
+  const lookup = async (raw: string) => {
+    const digits = normalizeCuit(raw);
+    if (digits.length < 7) return;
+    try {
+      const res = await apiFetch<{ found: boolean; customer?: { id: number; name: string; ivaConditionId: number | null } }>(
+        `/customers/by-doc/${digits}`,
+      );
+      if (res.found && res.customer) {
+        onChange({
+          ...value,
+          docNro: raw,
+          customerId: res.customer.id,
+          receptorNombre: value.receptorNombre || res.customer.name,
+          condicionIvaReceptorId: res.customer.ivaConditionId ?? value.condicionIvaReceptorId,
+        });
+      }
+    } catch {
+      /* sin conexión: se carga a mano */
+    }
+  };
+
+  const inputCls = 'w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:border-orange-500';
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+          <UserCheck className="h-3.5 w-3.5 text-orange-600" />
+          <span>Cliente ante AFIP / ARCA</span>
+        </label>
+        <span className="text-[11px] font-bold text-slate-500">Factura {letter}</span>
+      </div>
+      <div className="grid grid-cols-2 gap-1.5">
+        {QUICK.map((q) => (
+          <button
+            key={q.id}
+            type="button"
+            onClick={() => setCondition(q.id)}
+            className={`py-2 px-2 rounded-lg text-[11px] font-semibold border cursor-pointer active:scale-96 transition-all ${
+              value.condicionIvaReceptorId === q.id
+                ? 'bg-orange-600 border-orange-600 text-white'
+                : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {q.label}
+          </button>
+        ))}
+      </div>
+      <select
+        value={QUICK.some((q) => q.id === value.condicionIvaReceptorId) ? '' : value.condicionIvaReceptorId}
+        onChange={(e) => e.target.value && setCondition(Number(e.target.value))}
+        className={`${inputCls} text-slate-500`}
+      >
+        <option value="">Otra condición...</option>
+        {others.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+
+      {isCf && !identifyCf && (
+        <button type="button" onClick={() => setIdentifyCf(true)} className="text-[11px] text-orange-700 font-semibold cursor-pointer">
+          Identificar al cliente (DNI / CUIT)
+        </button>
+      )}
+
+      {showDoc && (
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-5 gap-1.5">
+            <select
+              value={value.docTipo === 99 ? (isCf ? 96 : 80) : value.docTipo}
+              onChange={(e) => onChange({ ...value, docTipo: Number(e.target.value) })}
+              disabled={letter === 'A'}
+              className={`${inputCls} col-span-2`}
+            >
+              <option value={80}>CUIT</option>
+              {letter === 'B' && <option value={96}>DNI</option>}
+              {letter === 'B' && <option value={86}>CUIL</option>}
+            </select>
+            <input
+              value={value.docNro}
+              inputMode="numeric"
+              placeholder={value.docTipo === 96 ? 'DNI' : '20-12345678-9'}
+              onChange={(e) =>
+                onChange({
+                  ...value,
+                  docNro: e.target.value,
+                  docTipo: value.docTipo === 99 ? (isCf ? 96 : 80) : value.docTipo,
+                  customerId: null,
+                })
+              }
+              onBlur={(e) => lookup(e.target.value)}
+              className={`${inputCls} col-span-3 font-mono`}
+            />
+          </div>
+          <input
+            value={value.receptorNombre}
+            placeholder="Nombre o razón social"
+            onChange={(e) => onChange({ ...value, receptorNombre: e.target.value })}
+            className={inputCls}
+          />
+        </div>
+      )}
+
+      {arcaAvailable && (
+        <label className="flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+          <input type="checkbox" checked={emitInvoice} onChange={(e) => onEmitInvoiceChange(e.target.checked)} className="rounded text-orange-600" />
+          <span>Emitir factura electrónica al confirmar la venta</span>
+        </label>
+      )}
+    </div>
+  );
+};

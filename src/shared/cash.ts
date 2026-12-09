@@ -1,0 +1,58 @@
+import { z } from 'zod';
+
+export const cashCloseSchema = z.object({
+  businessDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inválida.'),
+  terminalId: z.string().trim().min(1, 'Falta el nombre de la PC.').max(40),
+  openingCents: z.number().int().min(0).default(0),
+  withdrawalsCents: z.number().int().min(0).default(0),
+  countedCents: z.number().int().min(0, 'Ingresá el efectivo contado.'),
+  notes: z.string().trim().max(500).optional().nullable(),
+});
+export type CashCloseInput = z.infer<typeof cashCloseSchema>;
+
+export interface CashPaymentTotal {
+  paymentMethodName: string;
+  cents: number;
+  count: number;
+}
+
+export interface CashClosureRecord {
+  id: number;
+  businessDate: string;
+  userId: number;
+  userName: string;
+  terminalId: string;
+  openingCents: number;
+  cashSalesCents: number;
+  cashReceiptsCents: number;
+  withdrawalsCents: number;
+  expectedCents: number;
+  countedCents: number;
+  differenceCents: number;
+  totals: CashPaymentTotal[];
+  salesCount: number;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface CashSummary {
+  businessDate: string;
+  userId: number | null;
+  terminalId: string | null;
+  salesCount: number;
+  totalCents: number;
+  byPaymentMethod: CashPaymentTotal[];
+  /** Ventas en efectivo (pesos), netas de devoluciones. */
+  cashSalesCents: number;
+  /** Cobros de cuenta corriente en efectivo hechos por el cajero ese día. */
+  cashReceiptsCents: number;
+  offlineSalesCount: number;
+  closures: CashClosureRecord[];
+  openSyncIssues: number;
+}
+
+/** Efectivo en pesos (no "Dólares Efectivo"). */
+export function isPesoCash(paymentMethodName: string): boolean {
+  const n = paymentMethodName.toLowerCase();
+  return n.includes('efectivo') && !n.includes('dólar') && !n.includes('dolar') && !n.includes('usd');
+}

@@ -3,6 +3,20 @@ import type { SaleCreateInput } from '../../shared/schemas';
 import { Errors, isConstraintError } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
 import { subtotal, refundAmount, formatSaleNumber } from '../../shared/sales';
+import { arDayRangeUtc } from '../../shared/time';
+import { sha256Hex, verifyPassword, randomToken, DUMMY_PASSWORD_HASH } from '../lib/crypto';
+import type { DiscountApprovalInput } from '../../shared/schemas';
+
+/** Opciones internas (no vienen del cliente). */
+export interface CreateSaleOptions {
+  /** Respeta el precio que trae cada ítem (conversión de un presupuesto con precio pactado). */
+  honorExpectedPrices?: boolean;
+}
+
+/** Medio de pago de cuenta corriente: la venta queda como deuda del cliente. */
+export function isCurrentAccountMethod(name: string | null | undefined): boolean {
+  return (name || '').toLowerCase().includes('cuenta corriente');
+}
 
 export interface SaleDetail {
   id: number;
@@ -12,6 +26,8 @@ export interface SaleDetail {
   userName: string;
   customerId?: number | null;
   customerName?: string | null;
+  customerCuit?: string | null;
+  customerIvaConditionId?: number | null;
   paymentMethodId: number;
   paymentMethodName: string;
   subtotalCents: number;
@@ -26,6 +42,9 @@ export interface SaleDetail {
   status: 'completed' | 'partially_returned' | 'returned' | 'voided';
   notes: string | null;
   createdAt: string;
+  terminalId?: string | null;
+  offlineCreatedAt?: string | null;
+  syncIssues?: { kind: string; detail: string }[];
   items: {
     id: number;
     productId: number;
@@ -51,7 +70,7 @@ export class SalesService {
    * 3. Ejecuta INSERT de venta, sale_items, UPDATE de stock y stock_movements en un solo db.batch().
    * 4. Si el stock no alcanza, la restricción CHECK(stock >= 0) revierte todo el batch automáticamente.
    */
-  async createSale(input: SaleCreateInput): Promise<SaleDetail> {
+  async createSale(input: SaleCreateInput, options: CreateSaleOptions = {}): Promise<SaleDetail> {
     const {
       idempotencyKey,
       paymentMethodId,
@@ -62,11 +81,17 @@ export class SalesService {
       cardType = null,
       cardBrand = null,
       exchangeRateUsd = null,
-      supervisorAuthorized = false,
-      supervisorAuthorizedBy = null,
+      discountApprovalToken = null,
       notes,
       items,
+      terminalId = null,
+      offlineCreatedAt = null,
     } = input;
+
+    // Venta hecha sin conexión en una PC y sincronizada después: ya ocurrió en el mostrador,
+    // así que no se rechaza por precio o stock; las diferencias quedan para revisar.
+    const isOfflineSync = Boolean(offlineCreatedAt);
+    const syncIssues: { productId: number | null; kind: 'price_changed' | 'stock_short' | 'discount_over_limit' | 'inactive_product'; detail: string }[] = [];
 
     // 1. Idempotencia: si ya existe la venta con esa clave, la devolvemos inmediatamente
     const existing = await this.ctx.db
@@ -88,7 +113,32 @@ export class SalesService {
       throw Errors.badRequest('El medio de pago seleccionado no es válido o está inactivo.');
     }
 
+    // Cuenta corriente: la venta se carga como deuda del cliente, así que tiene que tener cliente.
+    const isCurrentAccount = isCurrentAccountMethod(pm.name);
+    let accountCustomer: { id: number; name: string; phone: string | null; cuit: string | null } | null = null;
+    if (customerId) {
+      accountCustomer = await this.ctx.db
+        .prepare('SELECT id, name, phone, cuit FROM customers WHERE id = ?')
+        .bind(customerId)
+        .first<{ id: number; name: string; phone: string | null; cuit: string | null }>();
+      if (!accountCustomer) throw Errors.badRequest('El cliente elegido no existe.');
+    }
+    if (isCurrentAccount && !accountCustomer) {
+      throw Errors.badRequest(
+        'Para vender en Cuenta Corriente elegí el cliente: la venta se carga a su cuenta.',
+        'CUSTOMER_REQUIRED',
+      );
+    }
+
     const now = nowIso();
+    let saleCreatedAt = now;
+    if (isOfflineSync) {
+      const t = new Date(offlineCreatedAt as string).getTime();
+      const nowMs = Date.now();
+      if (Number.isFinite(t) && t <= nowMs + 5 * 60 * 1000 && t >= nowMs - 15 * 24 * 3600 * 1000) {
+        saleCreatedAt = new Date(t).toISOString();
+      }
+    }
 
     // 3. Consultar productos de catálogo actuales en la base de datos
     const catalogProductIds = items.filter((i) => !i.isManual && i.productId).map((i) => i.productId as number);
@@ -124,39 +174,21 @@ export class SalesService {
       manualReason: string | null;
     }[] = [];
 
+    const pendingManual: { lineIndex: number; sku: string; desc: string; brand: string | null; reason: string; priceCents: number; quantity: number }[] = [];
+    const honorPrices = isOfflineSync || options.honorExpectedPrices === true;
+
     for (const item of items) {
       if (item.isManual) {
         const manualDesc = (item.manualDescription || 'Repuesto fuera de catálogo').trim();
         const manualReason = (item.manualReason || 'Carga manual en mostrador').trim();
         const manualBrand = item.manualBrand?.trim() || null;
         const manualSku = `MAN-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).substring(2, 5).toUpperCase()}`;
-
-        const insertManualProd = await this.ctx.db
-          .prepare(
-            `INSERT INTO products (
-              sku, name, description, brand, unit, price_cents, cost_cents, stock, min_stock, active,
-              supplier_name, last_movement_at, last_sale_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'unidad', ?, NULL, ?, 0, 1, ?, ?, ?, ?, ?)`,
-          )
-          .bind(
-            manualSku,
-            manualDesc,
-            `[CARGA MANUAL POS] Motivo: ${manualReason}`,
-            manualBrand,
-            item.expectedUnitPriceCents,
-            item.quantity,
-            manualReason,
-            now,
-            now,
-            now,
-            now,
-          )
-          .run();
-
-        const manualProductId = insertManualProd.meta.last_row_id;
+        // El producto de carga manual se crea recién después de validar toda la venta,
+        // para no dejar artículos sueltos en el catálogo si la venta se rechaza.
+        pendingManual.push({ lineIndex: pricedLines.length, sku: manualSku, desc: manualDesc, brand: manualBrand, reason: manualReason, priceCents: item.expectedUnitPriceCents, quantity: item.quantity });
         pricedLines.push({
           product: {
-            id: manualProductId,
+            id: 0,
             sku: manualSku,
             name: manualDesc,
             price_cents: item.expectedUnitPriceCents,
@@ -176,17 +208,34 @@ export class SalesService {
         if (!prod) {
           throw Errors.notFound(`El producto ID ${item.productId}`);
         }
-        if (prod.active !== 1) {
+        if (prod.active !== 1 && !isOfflineSync) {
           throw Errors.badRequest(`El producto "${prod.name}" (${prod.sku}) está inactivo y no puede venderse.`);
         }
-        if (prod.price_cents !== item.expectedUnitPriceCents) {
+        if (prod.active !== 1) {
+          syncIssues.push({ productId: prod.id, kind: 'inactive_product', detail: `Se vendió sin conexión "${prod.name}" (${prod.sku}), que estaba inactivo.` });
+        }
+        if (options.honorExpectedPrices && !isOfflineSync) {
+          // Precio pactado (presupuesto): se respeta aunque la lista haya cambiado.
+        } else if (isOfflineSync && prod.price_cents !== item.expectedUnitPriceCents) {
+          syncIssues.push({
+            productId: prod.id,
+            kind: 'price_changed',
+            detail: `"${prod.name}" (${prod.sku}) se cobró $ ${(item.expectedUnitPriceCents / 100).toFixed(2)} sin conexión; precio actual $ ${(prod.price_cents / 100).toFixed(2)}.`,
+          });
+        } else if (prod.price_cents !== item.expectedUnitPriceCents) {
           throw Errors.conflict(
             'PRICE_CHANGED',
             `El precio de "${prod.name}" cambió de $ ${(item.expectedUnitPriceCents / 100).toFixed(2)} a $ ${(prod.price_cents / 100).toFixed(2)}. Revisá el carrito.`,
             { productId: prod.id, oldPriceCents: item.expectedUnitPriceCents, newPriceCents: prod.price_cents },
           );
         }
-        if (prod.stock < item.quantity) {
+        if (prod.stock < item.quantity && isOfflineSync) {
+          syncIssues.push({
+            productId: prod.id,
+            kind: 'stock_short',
+            detail: `"${prod.name}" (${prod.sku}): se vendieron ${item.quantity} sin conexión y el sistema tenía ${prod.stock}. Revisar stock físico.`,
+          });
+        } else if (prod.stock < item.quantity) {
           throw Errors.conflict(
             'INSUFFICIENT_STOCK',
             `Stock insuficiente para "${prod.name}". Solicitado: ${item.quantity}, disponible en mostrador: ${prod.stock}.`,
@@ -194,12 +243,13 @@ export class SalesService {
           );
         }
 
+        const soldPrice = honorPrices ? item.expectedUnitPriceCents : prod.price_cents;
         pricedLines.push({
           product: prod,
           quantity: item.quantity,
-          unitPriceCents: prod.price_cents,
+          unitPriceCents: soldPrice,
           unitCostCents: prod.cost_cents ?? null,
-          lineTotalCents: prod.price_cents * item.quantity,
+          lineTotalCents: soldPrice * item.quantity,
           isManual: false,
           manualReason: null,
         });
@@ -214,8 +264,12 @@ export class SalesService {
       throw Errors.badRequest('El descuento no puede superar el subtotal de la venta.');
     }
 
-    // Validar permisos sobre descuento (usa max_discount_pct del usuario — ej. 10% para Pablo — o el tope general de configuración)
-    if (discountCents > 0 && this.ctx.user.role !== 'admin' && !supervisorAuthorized) {
+    // Validar permisos sobre descuento (tope del usuario o el general de configuración).
+    // Por encima del tope hace falta la autorización de un supervisor que ingresó su usuario y clave
+    // (POST /sales/discount-approval); un vendedor no puede autorizarse solo.
+    let approval: { tokenHash: string; approverName: string } | null = null;
+    // En la conversión de un presupuesto el descuento ya se validó al cotizar.
+    if (discountCents > 0 && this.ctx.user.role !== 'admin' && !options.honorExpectedPrices) {
       let maxPct = this.ctx.user.maxDiscountPct;
       if (maxPct === undefined || maxPct === null) {
         const maxDiscountRow = await this.ctx.db
@@ -226,18 +280,52 @@ export class SalesService {
       }
       const appliedPct = (discountCents / calculatedSubtotal) * 100;
       if (appliedPct > maxPct + 0.01) {
-        throw Errors.forbidden(
-          `Tu usuario puede aplicar hasta un ${maxPct}% de descuento. Descuento solicitado: ${appliedPct.toFixed(1)}%.`,
-        );
+        if (discountApprovalToken) {
+          const tokenHash = await sha256Hex(discountApprovalToken);
+          const row = await this.ctx.db
+            .prepare(
+              `SELECT a.max_pct, u.display_name FROM discount_approvals a JOIN users u ON u.id = a.approver_user_id
+               WHERE a.token_hash = ? AND a.requested_by_user_id = ? AND a.used_sale_id IS NULL AND a.expires_at > ?`,
+            )
+            .bind(tokenHash, this.ctx.user.id, nowIso())
+            .first<{ max_pct: number; display_name: string }>();
+          if (row && appliedPct <= row.max_pct + 0.01) {
+            approval = { tokenHash, approverName: row.display_name };
+          }
+        }
+        if (!approval && isOfflineSync) {
+          syncIssues.push({
+            productId: null,
+            kind: 'discount_over_limit',
+            detail: `Descuento de ${appliedPct.toFixed(1)}% aplicado sin conexión por ${this.ctx.user.displayName}; su tope es ${maxPct}%.`,
+          });
+        } else if (!approval) {
+          throw Errors.forbidden(
+            `Tu usuario puede aplicar hasta un ${maxPct}% de descuento. Descuento solicitado: ${appliedPct.toFixed(1)}%. Pedí la autorización de un supervisor con su usuario y clave.`,
+          );
+        }
       }
+    }
+
+    // Recién ahora se crean los productos de carga manual.
+    for (const m of pendingManual) {
+      const ins = await this.ctx.db
+        .prepare(
+          `INSERT INTO products (
+            sku, name, description, brand, unit, price_cents, cost_cents, stock, min_stock, active,
+            supplier_name, last_movement_at, last_sale_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, 'unidad', ?, NULL, ?, 0, 1, ?, ?, ?, ?, ?)`,
+        )
+        .bind(m.sku, m.desc, `[CARGA MANUAL POS] Motivo: ${m.reason}`, m.brand, m.priceCents, m.quantity, m.reason, now, now, now, now)
+        .run();
+      pricedLines[m.lineIndex].product.id = Number(ins.meta.last_row_id);
     }
 
     const calculatedTotal = calculatedSubtotal - discountCents + surchargeCents;
     const requestHash = `hash_${items.length}_${calculatedTotal}`;
-    const finalNotes =
-      supervisorAuthorized && supervisorAuthorizedBy
-        ? `${notes ? notes + ' · ' : ''}[Dto. autorizado por Supervisor: ${supervisorAuthorizedBy}]`
-        : notes ?? null;
+    const finalNotes = approval
+      ? `${notes ? notes + ' · ' : ''}[Dto. autorizado por ${approval.approverName}]`
+      : notes ?? null;
 
     // Paso 1: Insertar la venta para obtener su ID
     let saleId: number;
@@ -247,8 +335,8 @@ export class SalesService {
           `INSERT INTO sales (
             idempotency_key, request_hash, user_id, payment_method_id, customer_id,
             subtotal_cents, discount_cents, surcharge_cents, installments, card_type, card_brand, exchange_rate_usd,
-            total_cents, status, notes, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?)`,
+            total_cents, status, notes, created_at, terminal_id, offline_created_at, synced_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', ?, ?, ?, ?, ?)`,
         )
         .bind(
           idempotencyKey,
@@ -265,7 +353,10 @@ export class SalesService {
           exchangeRateUsd ?? null,
           calculatedTotal,
           finalNotes,
-          now,
+          saleCreatedAt,
+          terminalId ?? null,
+          isOfflineSync ? saleCreatedAt : null,
+          isOfflineSync ? now : null,
         )
         .run();
 
@@ -312,6 +403,11 @@ export class SalesService {
           ),
       );
 
+      // Sin conexión se pudo vender más de lo que el sistema tenía: se descuenta hasta 0
+      // y la diferencia queda en sale_sync_issues para revisar el stock físico.
+      const qtyToDeduct = isOfflineSync ? Math.min(line.quantity, Math.max(0, line.product.stock)) : line.quantity;
+      if (qtyToDeduct <= 0) continue;
+
       // 2. Descuento de stock en producto + actualización de fecha de última venta (last_sale_at)
       batch.push(
         this.ctx.db
@@ -320,12 +416,12 @@ export class SalesService {
              SET stock = stock - ?, last_movement_at = ?, last_sale_at = ?, updated_at = ?
              WHERE id = ?`,
           )
-          .bind(line.quantity, now, now, now, line.product.id),
+          .bind(qtyToDeduct, now, now, now, line.product.id),
       );
 
       // 3. Movimiento de inventario auditable
       const stockBefore = line.product.stock;
-      const stockAfter = stockBefore - line.quantity;
+      const stockAfter = stockBefore - qtyToDeduct;
       batch.push(
         this.ctx.db
           .prepare(
@@ -335,13 +431,55 @@ export class SalesService {
           )
           .bind(
             line.product.id,
-            -line.quantity,
+            -qtyToDeduct,
             stockBefore,
             stockAfter,
             this.ctx.user.id,
             `Venta ${formatSaleNumber(saleId)}`,
             saleId,
             now,
+          ),
+      );
+    }
+
+    for (const issue of syncIssues) {
+      batch.push(
+        this.ctx.db
+          .prepare('INSERT INTO sale_sync_issues (sale_id, product_id, kind, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+          .bind(saleId, issue.productId, issue.kind, issue.detail.slice(0, 500), now),
+      );
+    }
+
+    if (approval) {
+      batch.push(
+        this.ctx.db
+          .prepare('UPDATE discount_approvals SET used_sale_id = ? WHERE token_hash = ? AND used_sale_id IS NULL')
+          .bind(saleId, approval.tokenHash),
+      );
+    }
+
+    if (isCurrentAccount && accountCustomer && calculatedTotal > 0) {
+      const summary = pricedLines.map((l) => `${l.quantity} x ${l.product.name}`).join(' | ').slice(0, 1000);
+      batch.push(
+        this.ctx.db
+          .prepare(
+            `INSERT INTO customer_account_movements (
+              movement_number, customer_id, customer_name, customer_phone, customer_cuit,
+              movement_type, sale_id, items_summary, amount_cents, notes, user_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, 'commitment', ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            `CMP-V${String(saleId).padStart(6, '0')}`,
+            accountCustomer.id,
+            accountCustomer.name.slice(0, 150),
+            accountCustomer.phone,
+            accountCustomer.cuit,
+            saleId,
+            summary || `Venta ${formatSaleNumber(saleId)}`,
+            calculatedTotal,
+            `Venta ${formatSaleNumber(saleId)} en cuenta corriente`,
+            this.ctx.user.id,
+            saleCreatedAt,
           ),
       );
     }
@@ -379,10 +517,10 @@ export class SalesService {
         `SELECT s.id, s.idempotency_key, s.user_id, s.payment_method_id, s.customer_id,
                 s.subtotal_cents, s.discount_cents, s.surcharge_cents, s.installments, s.card_type, s.card_brand, s.exchange_rate_usd,
                 s.total_cents, s.refunded_cents,
-                s.status, s.notes, s.created_at,
+                s.status, s.notes, s.created_at, s.terminal_id, s.offline_created_at,
                 u.display_name AS user_name,
                 pm.name AS payment_method_name,
-                c.name AS customer_name
+                c.name AS customer_name, c.cuit AS customer_cuit, c.iva_condition_id AS customer_iva_condition_id
          FROM sales s
          JOIN users u ON u.id = s.user_id
          JOIN payment_methods pm ON pm.id = s.payment_method_id
@@ -404,6 +542,11 @@ export class SalesService {
       .bind(id)
       .all<any>();
 
+    const issues = await this.ctx.db
+      .prepare('SELECT kind, detail FROM sale_sync_issues WHERE sale_id = ? ORDER BY id')
+      .bind(id)
+      .all<{ kind: string; detail: string }>();
+
     return {
       id: sale.id,
       saleNumber: formatSaleNumber(sale.id),
@@ -412,6 +555,8 @@ export class SalesService {
       userName: sale.user_name,
       customerId: sale.customer_id ?? null,
       customerName: sale.customer_name ?? null,
+      customerCuit: sale.customer_cuit ?? null,
+      customerIvaConditionId: sale.customer_iva_condition_id ?? null,
       paymentMethodId: sale.payment_method_id,
       paymentMethodName: sale.payment_method_name,
       subtotalCents: sale.subtotal_cents,
@@ -426,6 +571,9 @@ export class SalesService {
       status: sale.status,
       notes: sale.notes,
       createdAt: sale.created_at,
+      terminalId: sale.terminal_id ?? null,
+      offlineCreatedAt: sale.offline_created_at ?? null,
+      syncIssues: issues.results.map((i) => ({ kind: i.kind, detail: i.detail })),
       items: items.results.map((it) => ({
         id: it.id,
         productId: it.product_id,
@@ -446,9 +594,126 @@ export class SalesService {
    * Anula una venta completa (solo admin).
    * Repone el stock de todos los artículos no devueltos previamente.
    */
+  /**
+   * Un supervisor (otro usuario con tope de descuento suficiente) autoriza un descuento mayor al del vendedor
+   * ingresando su usuario y clave. Devuelve un token de un solo uso que vence a los 15 minutos.
+   */
+  async approveDiscount(input: DiscountApprovalInput): Promise<{ token: string; approverName: string; maxPct: number; expiresAt: string }> {
+    const approver = await this.ctx.db
+      .prepare(
+        `SELECT id, display_name, password_hash, role, active, max_discount_pct, failed_attempts, locked_until
+         FROM users WHERE username = ?`,
+      )
+      .bind(input.username.trim())
+      .first<{
+        id: number;
+        display_name: string;
+        password_hash: string;
+        role: 'admin' | 'seller';
+        active: number;
+        max_discount_pct: number | null;
+        failed_attempts: number;
+        locked_until: string | null;
+      }>();
+    const now = nowIso();
+    if (!approver) {
+      await verifyPassword(input.password, DUMMY_PASSWORD_HASH);
+      throw Errors.forbidden('Usuario o clave del supervisor incorrectos.');
+    }
+    if (approver.active !== 1) throw Errors.forbidden('El usuario del supervisor está desactivado.');
+    if (approver.locked_until && approver.locked_until > now) {
+      throw Errors.forbidden('El usuario del supervisor está bloqueado por intentos fallidos. Probá en unos minutos.');
+    }
+    if (!(await verifyPassword(input.password, approver.password_hash))) {
+      const attempts = (approver.failed_attempts || 0) + 1;
+      const lockUntil = attempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null;
+      await this.ctx.db.prepare('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?').bind(attempts, lockUntil, approver.id).run();
+      throw Errors.forbidden('Usuario o clave del supervisor incorrectos.');
+    }
+    if (approver.failed_attempts > 0) {
+      await this.ctx.db.prepare('UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE id = ?').bind(approver.id).run();
+    }
+    if (approver.id === this.ctx.user.id) {
+      throw Errors.forbidden('El descuento lo tiene que autorizar otra persona, no el mismo vendedor.');
+    }
+    const approverMax = approver.role === 'admin' ? 100 : Number(approver.max_discount_pct ?? 0);
+    if (input.discountPct > approverMax + 0.01) {
+      throw Errors.forbidden(`${approver.display_name} puede autorizar hasta un ${approverMax}% de descuento.`);
+    }
+    const token = randomToken(24);
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    await this.ctx.db.batch([
+      this.ctx.db
+        .prepare(
+          `INSERT INTO discount_approvals (token_hash, approver_user_id, requested_by_user_id, max_pct, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(await sha256Hex(token), approver.id, this.ctx.user.id, input.discountPct, now, expiresAt),
+      auditStmt(this.ctx, 'pos.discount_approval', 'users', approver.id, {
+        approver: approver.display_name,
+        discountPct: input.discountPct,
+      }),
+    ]);
+    return { token, approverName: approver.display_name, maxPct: input.discountPct, expiresAt };
+  }
+
+  /**
+   * Si la venta se cargó a la cuenta corriente de un cliente, devuelve el asiento que le descuenta
+   * `amountCents` de la deuda (recibo de ajuste sin medio de pago: no es plata que entra a la caja).
+   */
+  private async currentAccountCreditStmt(saleId: number, amountCents: number, label: string): Promise<D1PreparedStatement | null> {
+    if (amountCents <= 0) return null;
+    const cmp = await this.ctx.db
+      .prepare(
+        `SELECT customer_id, customer_name, customer_phone, customer_cuit FROM customer_account_movements
+         WHERE sale_id = ? AND movement_type = 'commitment' ORDER BY id LIMIT 1`,
+      )
+      .bind(saleId)
+      .first<{ customer_id: number | null; customer_name: string; customer_phone: string | null; customer_cuit: string | null }>();
+    if (!cmp) return null;
+    return this.ctx.db
+      .prepare(
+        `INSERT INTO customer_account_movements (
+          movement_number, customer_id, customer_name, customer_phone, customer_cuit,
+          movement_type, sale_id, amount_cents, notes, user_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, 'receipt', ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        `REC-V${String(saleId).padStart(6, '0')}-${Date.now().toString(36).toUpperCase()}`,
+        cmp.customer_id,
+        cmp.customer_name,
+        cmp.customer_phone,
+        cmp.customer_cuit,
+        saleId,
+        amountCents,
+        label.slice(0, 1000),
+        this.ctx.user.id,
+        nowIso(),
+      );
+  }
+
   async voidSale(saleId: number, idempotencyKey: string, reason: string): Promise<SaleDetail> {
     const sale = await this.getSaleById(saleId);
     if (!sale) throw Errors.notFound('La venta');
+
+    // Una venta con factura electrónica autorizada se anula con nota de crédito, no borrándola.
+    if (sale.status !== 'voided') {
+      const fiscal = await this.ctx.db
+        .prepare(
+          `SELECT
+             SUM(CASE WHEN kind = 'invoice' THEN 1 ELSE 0 END) AS invoices,
+             SUM(CASE WHEN kind = 'credit_note' THEN 1 ELSE 0 END) AS credit_notes
+           FROM arca_invoices WHERE sale_id = ? AND status = 'authorized' AND environment = 'produccion'`,
+        )
+        .bind(saleId)
+        .first<{ invoices: number | null; credit_notes: number | null }>();
+      if (Number(fiscal?.invoices || 0) > Number(fiscal?.credit_notes || 0)) {
+        throw Errors.badRequest(
+          'Esta venta tiene factura electrónica autorizada. Emití primero la nota de crédito desde el detalle de la venta y después anulala.',
+          'INVOICE_NEEDS_CREDIT_NOTE',
+        );
+      }
+    }
 
     if (sale.status === 'voided') {
       return sale; // Idempotente
@@ -527,6 +792,9 @@ export class SalesService {
         .bind('voided', saleId),
     );
 
+    const caVoid = await this.currentAccountCreditStmt(saleId, refundCents, `Anulación de venta ${sale.saleNumber}: ${reason}`);
+    if (caVoid) batch.push(caVoid);
+
     batch.push(
       auditStmt(this.ctx, 'pos.sale_void', 'sales', saleId, {
         saleNumber: sale.saleNumber,
@@ -553,6 +821,14 @@ export class SalesService {
     if (sale.status === 'voided') throw Errors.badRequest('No se puede devolver una venta anulada.');
 
     const itemMap = new Map(sale.items.map((it) => [it.id, it]));
+
+    // El mismo artículo repetido en la lista se suma, para que no se pueda devolver más de lo vendido.
+    const merged = new Map<number, { saleItemId: number; quantity: number; restock: boolean }>();
+    for (const r of itemsToReturn) {
+      const prev = merged.get(r.saleItemId);
+      merged.set(r.saleItemId, prev ? { ...prev, quantity: prev.quantity + r.quantity, restock: prev.restock && r.restock } : { ...r });
+    }
+    itemsToReturn = [...merged.values()];
 
     let returnedLinesValueCents = 0;
     for (const ret of itemsToReturn) {
@@ -655,6 +931,9 @@ export class SalesService {
 
     const newStatus = allReturned ? 'returned' : 'partially_returned';
 
+    const caReturn = await this.currentAccountCreditStmt(saleId, refundCents, `Devolución de venta ${sale.saleNumber}: ${reason}`);
+    if (caReturn) batch.push(caReturn);
+
     batch.push(
       this.ctx.db
         .prepare('UPDATE sales SET status = ?, refunded_cents = ? WHERE id = ?')
@@ -682,19 +961,20 @@ export class SalesService {
     totalPages: number;
   }> {
     const page = Math.max(1, filter.page ?? 1);
-    const pageSize = Math.min(100, Math.max(1, filter.pageSize ?? 25));
+    const pageSize = Math.min(500, Math.max(1, filter.pageSize ?? 25));
     const offset = (page - 1) * pageSize;
 
     const conditions: string[] = [];
     const params: unknown[] = [];
 
+    // Las fechas son días de Argentina (UTC-3), no días UTC.
     if (filter.from) {
       conditions.push('s.created_at >= ?');
-      params.push(`${filter.from}T00:00:00.000Z`);
+      params.push(arDayRangeUtc(filter.from).startIso);
     }
     if (filter.to) {
       conditions.push('s.created_at <= ?');
-      params.push(`${filter.to}T23:59:59.999Z`);
+      params.push(arDayRangeUtc(filter.to).endIso);
     }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -710,7 +990,7 @@ export class SalesService {
         `SELECT s.id, s.idempotency_key, s.user_id, s.payment_method_id,
                 s.subtotal_cents, s.discount_cents, s.surcharge_cents, s.total_cents, s.refunded_cents,
                 s.installments, s.card_type, s.card_brand, s.exchange_rate_usd,
-                s.status, s.notes, s.created_at,
+                s.status, s.notes, s.created_at, s.terminal_id, s.offline_created_at,
                 u.display_name AS user_name,
                 pm.name AS payment_method_name
          FROM sales s
@@ -751,6 +1031,8 @@ export class SalesService {
         status: r.status,
         notes: r.notes,
         createdAt: r.created_at,
+        terminalId: r.terminal_id ?? null,
+        offlineCreatedAt: r.offline_created_at ?? null,
         items: items.results.map((it) => ({
           id: it.id,
           productId: it.product_id,

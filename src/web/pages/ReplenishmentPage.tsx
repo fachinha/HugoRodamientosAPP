@@ -38,6 +38,7 @@ import {
   PURCHASE_ORDER_STATUS_LABELS,
 } from '../../shared/replenishment';
 import { Logo } from '../components/Logo';
+import { arTodayIso } from '../../shared/time';
 
 export const ReplenishmentPage: React.FC = () => {
   const { user } = useAuth();
@@ -49,7 +50,7 @@ export const ReplenishmentPage: React.FC = () => {
   });
 
   // Filtros de sugerencias de reposición
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = arTodayIso();
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [originFilter, setOriginFilter] = useState<'all' | 'manual' | 'sold_today' | 'low_stock' | 'customer_deposit'>('all');
   const [includeAlreadyCovered, setIncludeAlreadyCovered] = useState<boolean>(false);
@@ -516,7 +517,7 @@ export const ReplenishmentPage: React.FC = () => {
     if (!receiveModalOrder) return;
     const whoReceived = receivedByName.trim();
     if (whoReceived.length < 2) {
-      alert('Indicá quién confirma que llegó la mercadería para ingresar el stock.');
+      alert('Indicá quién confirma que llegó la mercadería.');
       return;
     }
 
@@ -737,7 +738,7 @@ export const ReplenishmentPage: React.FC = () => {
             Pedidos a Proveedores y Recepción de Mercadería
           </h2>
           <p className="text-xs text-slate-500">
-            Escaneá o buscá productos por código o código de barras, compará precios reales entre proveedores, registrá quién pide y confirmá la llegada para sumar al stock.
+            Escaneá o buscá productos por código o código de barras, compará precios reales entre proveedores, registrá quién pide y confirmá la llegada. El stock entra al cargar la factura de compra en Inventario.
           </p>
         </div>
 
@@ -1488,7 +1489,7 @@ export const ReplenishmentPage: React.FC = () => {
                 Seguimiento de Pedidos a Proveedores (En Camino vs Recibidos)
               </h3>
               <p className="text-xs text-slate-500">
-                Controlá qué pedidos siguen en viaje y cuáles ya llegaron. Al confirmar la llegada indicando quién recibe, las unidades se suman automáticamente al stock.
+                Controlá qué pedidos siguen en viaje y cuáles ya llegaron. Al confirmar la llegada queda registrado quién recibió. El stock se suma al cargar la factura de compra en Inventario.
               </p>
             </div>
 
@@ -1855,7 +1856,7 @@ export const ReplenishmentPage: React.FC = () => {
             <form onSubmit={handleConfirmReceiveOrder} className="space-y-4 text-xs">
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 max-h-44 overflow-y-auto">
                 <p className="text-[11px] font-bold text-slate-700 uppercase">
-                  Mercadería que se sumará al stock ahora:
+                  Mercadería del pedido (el stock se suma al cargar la factura):
                 </p>
                 {receiveModalOrder.items.map((it) => (
                   <div key={it.id} className="flex items-center justify-between gap-2 text-xs py-0.5 border-b border-slate-100 last:border-none">
@@ -1930,7 +1931,7 @@ export const ReplenishmentPage: React.FC = () => {
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold flex items-center gap-1.5 cursor-pointer active:scale-96 transition-all"
                 >
                   {submittingReceive ? <Loader2 className="h-4 w-4 animate-spin" /> : <PackageCheck className="h-4 w-4" />}
-                  <span>Confirmar Llegada y Sumar al Stock</span>
+                  <span>Confirmar llegada</span>
                 </button>
               </div>
             </form>

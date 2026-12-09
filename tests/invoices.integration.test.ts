@@ -60,6 +60,7 @@ describe('Supplier Invoices & AI Intake Integration Tests', () => {
         displayName: 'Vendedor Test',
         role: 'seller',
         password: 'PasswordVendedor456',
+        mustChangePassword: false,
       }),
     });
     const createSellerRes = await worker.fetch(createSellerReq, env);

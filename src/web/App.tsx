@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { OfflineSyncProvider } from './offline/OfflineSyncProvider';
+import { TutorialProvider } from './components/OnboardingTutorial';
+import { ForcePasswordChange } from './components/ForcePasswordChange';
 import { CopilotProvider } from './context/CopilotContext';
 import { Layout } from './components/Layout';
 import { DashboardPage } from './pages/DashboardPage';
@@ -40,6 +43,10 @@ const ProtectedRoute: React.FC<{ children: React.ReactElement }> = ({ children }
 
   if (!user) {
     return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+
+  if (user.mustChangePassword) {
+    return <ForcePasswordChange />;
   }
 
   return children;
@@ -122,14 +129,26 @@ export const AppContent: React.FC = () => {
   );
 };
 
+/** Sincronización offline solo para usuarios que cobran en el POS. */
+const OfflineGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user } = useAuth();
+  const canPos =
+    !!user && (user.role === 'admin' || !user.allowedModules?.length || user.allowedModules.includes('pos'));
+  return <OfflineSyncProvider enabled={canPos}>{children}</OfflineSyncProvider>;
+};
+
 export const App: React.FC = () => {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <CopilotProvider>
-          <AppContent />
-        </CopilotProvider>
-      </BrowserRouter>
+      <OfflineGate>
+        <BrowserRouter>
+          <TutorialProvider>
+            <CopilotProvider>
+              <AppContent />
+            </CopilotProvider>
+          </TutorialProvider>
+        </BrowserRouter>
+      </OfflineGate>
     </AuthProvider>
   );
 };

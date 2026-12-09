@@ -61,7 +61,8 @@ authRoutes.post('/login', async (c) => {
   const ip = getClientIp(c);
 
   const user = await db.prepare(
-    `SELECT id, username, display_name, password_hash, role, active, failed_attempts, locked_until, max_discount_pct, allowed_modules
+    `SELECT id, username, display_name, password_hash, role, active, failed_attempts, locked_until, max_discount_pct, allowed_modules,
+            must_change_password, tutorial_completed_at, role_preset
      FROM users
      WHERE username = ?`,
   )
@@ -77,6 +78,9 @@ authRoutes.post('/login', async (c) => {
       locked_until: string | null;
       max_discount_pct: number | null;
       allowed_modules: string | null;
+      must_change_password: number | null;
+      tutorial_completed_at: string | null;
+      role_preset: string | null;
     }>();
 
   if (!user) {
@@ -149,6 +153,9 @@ authRoutes.post('/login', async (c) => {
       role: user.role,
       maxDiscountPct: user.role === 'admin' ? 100 : (user.max_discount_pct ?? 10),
       allowedModules: parseAllowedModules(user.allowed_modules),
+      mustChangePassword: user.must_change_password === 1,
+      tutorialCompleted: Boolean(user.tutorial_completed_at),
+      rolePreset: user.role_preset ?? null,
     },
     token, // También se entrega en JSON por si el cliente necesita enviarlo como Bearer
   });
@@ -162,6 +169,41 @@ authRoutes.post('/logout', async (c) => {
   }
   deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
   return c.json({ success: true });
+});
+
+// Cambio de contraseña del propio usuario (obligatorio en el primer ingreso de usuarios creados con clave inicial).
+authRoutes.post('/change-password', async (c) => {
+  const user = c.get('user');
+  if (!user) throw Errors.unauthorized();
+  const db = c.get('db') || c.env.DB;
+  const body = (await c.req.json().catch(() => ({}))) as { currentPassword?: string; newPassword?: string };
+  const next = String(body.newPassword ?? '');
+  if (next.length < 6) throw Errors.badRequest('La contraseña nueva debe tener al menos 6 caracteres.', 'WEAK_PASSWORD');
+  if (next.trim().toLowerCase() === user.username.toLowerCase()) {
+    throw Errors.badRequest('La contraseña nueva no puede ser igual al nombre de usuario.', 'WEAK_PASSWORD');
+  }
+  const row = await db.prepare('SELECT password_hash FROM users WHERE id = ?').bind(user.id).first<{ password_hash: string }>();
+  if (!row || !(await verifyPassword(String(body.currentPassword ?? ''), row.password_hash))) {
+    throw Errors.badRequest('La contraseña actual no es correcta.', 'WRONG_PASSWORD');
+  }
+  await db
+    .prepare('UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?')
+    .bind(await hashPassword(next), nowIso(), user.id)
+    .run();
+  // Cierra las otras sesiones abiertas con la clave anterior (por ejemplo, alguien que entró con la clave inicial).
+  const currentSession = c.get('sessionId');
+  await db.prepare('DELETE FROM sessions WHERE user_id = ? AND id <> ?').bind(user.id, currentSession ?? '').run();
+  await auditStmt({ db, user: { id: user.id }, ip: getClientIp(c) }, 'auth.password_change', 'users', user.id).run();
+  return c.json({ ok: true });
+});
+
+// Marca el tutorial de primer ingreso como visto u omitido.
+authRoutes.post('/tutorial-completed', async (c) => {
+  const user = c.get('user');
+  if (!user) throw Errors.unauthorized();
+  const db = c.get('db') || c.env.DB;
+  await db.prepare('UPDATE users SET tutorial_completed_at = ? WHERE id = ?').bind(nowIso(), user.id).run();
+  return c.json({ ok: true });
 });
 
 authRoutes.get('/me', (c) => {

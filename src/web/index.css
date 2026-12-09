@@ -32,3 +32,15 @@
     }
   }
 }
+
+/* Revisión de factura en celular: label de cada campo en las tarjetas y sin zoom automático de iOS en inputs */
+@media (max-width: 767px) {
+  .invoice-review td[data-label]::before {
+    content: attr(data-label);
+  }
+  .invoice-review input:not([type='checkbox']):not([type='radio']),
+  .invoice-review select,
+  .invoice-review textarea {
+    font-size: 16px;
+  }
+}

@@ -3,6 +3,7 @@ import type { InvoiceParsedHeader, InvoiceParsedItem } from '../../shared/schema
 import { extractText } from 'unpdf';
 import { callOpenAiJson } from '../lib/openai';
 import { callAnthropicStructured, ANTHROPIC_INVOICE_MODELS } from '../lib/anthropic';
+import { arTodayIso } from '../../shared/time';
 
 const CANDIDATE_MODELS = [
   'gemini-2.5-flash',
@@ -185,7 +186,7 @@ export function computeEffectiveDiscountPercent(
  * Normaliza cualquier fecha (DD/MM/YYYY, DD-MM-YY, YYYY-MM-DD) a YYYY-MM-DD válido.
  */
 export function normalizeInvoiceDateString(rawDate?: string | null): string {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = arTodayIso();
   const s = (rawDate || '').trim();
   if (!s) return today;
 

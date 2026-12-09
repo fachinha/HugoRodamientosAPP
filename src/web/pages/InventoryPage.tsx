@@ -28,10 +28,12 @@ import { parseCompositeSupplierProductCode } from '../../shared/partCodeUtils';
 import type { SupplierDetail } from '../../shared/replenishment';
 import type { MovementListItem } from '../../worker/services/stock.service';
 import type { InvoiceParsedHeader, InvoiceMatchedItem } from '../../shared/schemas';
+import { canUseModule } from '../../shared/roles';
 
 export const InventoryPage: React.FC = () => {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'admin';
+  // Admin o rol con Inventario (Encargado, Administrativo): carga stock y facturas de compra.
+  const isAdmin = canUseModule(user, 'inventory');
 
   // Pestaña activa: movimientos (kardex) vs facturas
   const [activeTab, setActiveTab] = useState<'movements' | 'invoices'>('movements');

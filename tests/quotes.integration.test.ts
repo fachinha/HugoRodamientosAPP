@@ -61,6 +61,7 @@ describe('Quotes & Presupuestos Integration Tests', () => {
         displayName: 'Manuel Sayago',
         role: 'seller',
         password: 'PasswordVendedor456',
+        mustChangePassword: false,
       }),
     });
     const createSellerRes = await worker.fetch(createSellerReq, env);
@@ -474,6 +475,7 @@ describe('Quotes & Presupuestos Integration Tests', () => {
           role: 'seller',
           maxDiscountPct: 10,
           allowedModules: ['pos', 'current-accounts', 'quotes', 'replenishment', 'catalogs'],
+          mustChangePassword: false,
         }),
       }),
       env,

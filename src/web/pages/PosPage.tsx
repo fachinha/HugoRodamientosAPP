@@ -30,7 +30,18 @@ import { formatARS } from '../../shared/money';
 import { formatDateTime } from '../../shared/time';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useOfflineSync } from '../offline/OfflineSyncProvider';
+import { searchLocal, findByCodeLocal, toPosProduct, decrementLocalStock } from '../offline/catalog';
+import { enqueueSale } from '../offline/outbox';
+import { getTerminalId, cacheJson } from '../offline/terminal';
+import { arTodayIso } from '../../shared/time';
 import { Logo } from '../components/Logo';
+import { ArcaInvoicePanel } from '../components/ArcaInvoicePanel';
+import { CashClosurePanel } from '../components/CashClosurePanel';
+import { RelatedProductsPanel } from '../components/RelatedProductsPanel';
+import { PosFiscalClient, DEFAULT_FISCAL, fiscalDataProblem, type PosFiscalData } from '../components/PosFiscalClient';
+import { normalizeCuit } from '../../shared/arca';
+import type { ArcaInvoiceRecord } from '../../shared/arca';
 import type { SaleDetail } from '../../worker/services/sales.service';
 
 interface CartItem {
@@ -51,6 +62,8 @@ interface CartItem {
 export const PosPage: React.FC = () => {
   const { user } = useAuth();
   const { isOnline } = useNetworkStatus();
+  const offlineSync = useOfflineSync();
+  const terminalId = getTerminalId();
 
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
@@ -70,7 +83,7 @@ export const PosPage: React.FC = () => {
   const [activePosTab, setActivePosTab] = useState<'pos' | 'cash_register'>('pos');
 
   // Estado de Caja del Día (Seguimiento diario de facturación)
-  const todayIsoDate = new Date().toISOString().slice(0, 10);
+  const todayIsoDate = arTodayIso();
   const [cashDateFilter, setCashDateFilter] = useState<string>(todayIsoDate);
   const [dailySales, setDailySales] = useState<SaleDetail[]>([]);
   const [loadingDailySales, setLoadingDailySales] = useState<boolean>(false);
@@ -100,6 +113,20 @@ export const PosPage: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [lastSale, setLastSale] = useState<SaleDetail | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
+  const [receiptArcaInvoice, setReceiptArcaInvoice] = useState<ArcaInvoiceRecord | null>(null);
+  // Condición del cliente ante ARCA, elegida al empezar el cobro (define Factura A o B).
+  const [fiscal, setFiscal] = useState<PosFiscalData>(DEFAULT_FISCAL);
+  const [emitInvoice, setEmitInvoice] = useState(true);
+  const [arcaAvailable, setArcaAvailable] = useState(false);
+  const [receiptFiscal, setReceiptFiscal] = useState<PosFiscalData | null>(null);
+  // Último artículo agregado: muestra sus complementarios (familias de productos).
+  const [relatedFor, setRelatedFor] = useState<{ id: number; name: string } | null>(null);
+  const [receiptInvoiceError, setReceiptInvoiceError] = useState<string | null>(null);
+  useEffect(() => {
+    apiFetch<{ configured: boolean }>('/arca/config')
+      .then((c) => setArcaAvailable(c.configured))
+      .catch(() => setArcaAvailable(false));
+  }, []);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Configuración de descuento máximo para vendedor (por defecto 5%) y autorización de supervisor
@@ -107,7 +134,17 @@ export const PosPage: React.FC = () => {
   const [supervisorAuthorized, setSupervisorAuthorized] = useState<boolean>(false);
   const [supervisorAuthorizedBy, setSupervisorAuthorizedBy] = useState<string>('');
   const [showSupervisorModal, setShowSupervisorModal] = useState<boolean>(false);
-  const [tempSupervisorName, setTempSupervisorName] = useState<string>('Supervisor de Ventas');
+  // El supervisor se identifica con su usuario y clave; el servidor devuelve un permiso de un solo uso.
+  const [supervisorUser, setSupervisorUser] = useState<string>('');
+  const [supervisorPass, setSupervisorPass] = useState<string>('');
+  const [approvalToken, setApprovalToken] = useState<string | null>(null);
+  const [approvalPct, setApprovalPct] = useState<number>(0);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [approving, setApproving] = useState<boolean>(false);
+  // Cliente al que se carga la venta cuando se cobra en Cuenta Corriente
+  const [accountCustomer, setAccountCustomer] = useState<{ id: number; name: string } | null>(null);
+  const [accountQuery, setAccountQuery] = useState<string>('');
+  const [accountResults, setAccountResults] = useState<{ id: number; name: string; cuit: string | null }[]>([]);
 
   // Carga manual de productos que no están en catálogo (ej. Retén de palier / solo en MercadoLibre)
   const [showManualModal, setShowManualModal] = useState<boolean>(false);
@@ -136,19 +173,35 @@ export const PosPage: React.FC = () => {
 
   useEffect(() => {
     // Cargar medios de pago, configuración y tipo de cambio
-    apiFetch<any[]>('/payment-methods').then((res) => {
+    const applyMethods = (res: any[]) => {
       const active = res.filter((m) => m.active);
       setPaymentMethods(active);
       if (active.length > 0) setSelectedPaymentMethodId(active[0].id);
-    });
+    };
+    apiFetch<any[]>('/payment-methods')
+      .then((res) => {
+        cacheJson('payment_methods', res);
+        applyMethods(res);
+      })
+      .catch(() => {
+        const cached = cacheJson<any[]>('payment_methods');
+        if (cached) applyMethods(cached);
+      });
 
-    apiFetch<any>('/settings').then((s) => {
-      setMaxSellerDiscount(user?.maxDiscountPct ?? s.maxSellerDiscountPct ?? 10);
-    });
+    apiFetch<any>('/settings')
+      .then((s) => {
+        cacheJson('max_seller_discount', s.maxSellerDiscountPct ?? 10);
+        setMaxSellerDiscount(user?.maxDiscountPct ?? s.maxSellerDiscountPct ?? 10);
+      })
+      .catch(() => {
+        setMaxSellerDiscount(user?.maxDiscountPct ?? cacheJson<number>('max_seller_discount') ?? 10);
+      });
 
     apiFetch<{ rate: number; buyRate?: number; mode?: 'auto' | 'manual' }>('/settings/exchange-rate')
+      .catch(() => cacheJson<{ rate: number; buyRate?: number; mode?: 'auto' | 'manual' }>('exchange_rate') ?? Promise.reject())
       .then((res) => {
         if (res?.rate) {
+          cacheJson('exchange_rate', res);
           setExchangeRateUsd(res.rate);
           setBuyRateUsd(res.buyRate ?? res.rate);
           setRateMode(res.mode ?? 'auto');
@@ -176,7 +229,7 @@ export const PosPage: React.FC = () => {
       const params = new URLSearchParams({
         from: dateStr,
         to: dateStr,
-        pageSize: '100',
+        pageSize: '500',
       });
       const res = await apiFetch<{ items: SaleDetail[] }>(`/sales?${params.toString()}`);
       setDailySales(res.items || []);
@@ -217,24 +270,38 @@ export const PosPage: React.FC = () => {
 
     const timer = setTimeout(async () => {
       setPredictiveLoading(true);
+      const q = predictiveQuery.trim();
       try {
-        const res = await apiFetch<any>(
-          `/products?q=${encodeURIComponent(predictiveQuery.trim())}&pageSize=25&active=1`
-        );
+        if (!isOnline) throw new ApiClientError(0, 'NETWORK_ERROR', 'offline');
+        const res = await apiFetch<any>(`/products?q=${encodeURIComponent(q)}&pageSize=25&active=1`);
         setPredictiveResults(res.items || []);
         setShowPredictiveDropdown(true);
-      } catch {
-        setPredictiveResults([]);
+      } catch (e) {
+        if (e instanceof ApiClientError && e.code === 'NETWORK_ERROR') {
+          if (isOnline) offlineSync.reportNetworkError();
+          const local = await searchLocal(q).catch(() => []);
+          setPredictiveResults(local.map(toPosProduct));
+          setShowPredictiveDropdown(true);
+        } else {
+          setPredictiveResults([]);
+        }
       } finally {
         setPredictiveLoading(false);
       }
     }, 200);
 
     return () => clearTimeout(timer);
-  }, [predictiveQuery]);
+  }, [predictiveQuery, isOnline]);
 
   const handleScanCode = async (code: string) => {
     setErrorMessage(null);
+    const tryLocal = async () => {
+      const local = await findByCodeLocal(code).catch(() => null);
+      if (!local) return false;
+      addToCart(toPosProduct(local));
+      return true;
+    };
+    if (!isOnline) return tryLocal();
     try {
       const res = await apiFetch<{ found: boolean; product: any }>(
         `/products/by-code/${encodeURIComponent(code)}`
@@ -245,22 +312,32 @@ export const PosPage: React.FC = () => {
       addToCart(res.product);
       return true;
     } catch (err: any) {
+      if (err instanceof ApiClientError && err.code === 'NETWORK_ERROR') {
+        offlineSync.reportNetworkError();
+        return tryLocal();
+      }
       setErrorMessage(err.message || 'Error al buscar producto por código.');
       return false;
     }
   };
 
   const addToCart = (product: any) => {
-    if (product.stock <= 0) {
+    // Sin conexión el stock local puede estar desactualizado: se avisa pero no se bloquea,
+    // porque el repuesto está físicamente en el mostrador.
+    if (product.stock <= 0 && isOnline) {
       setErrorMessage(`No hay stock disponible para "${product.name}" (${product.sku}).`);
       return;
     }
+    if (product.stock <= 0) {
+      setErrorMessage(`Sin conexión: "${product.name}" figura sin stock en esta PC. Se registra igual y se revisa al sincronizar.`);
+    }
+    if (isOnline && product.id) setRelatedFor({ id: product.id, name: product.name });
 
     setCart((prev) => {
       const existingIdx = prev.findIndex((item) => item.productId === product.id);
       if (existingIdx >= 0) {
         const item = prev[existingIdx];
-        if (item.quantity + 1 > product.stock) {
+        if (item.quantity + 1 > product.stock && isOnline) {
           setErrorMessage(`No podés agregar más de ${product.stock} unidad(es) de "${product.name}".`);
           return prev;
         }
@@ -295,7 +372,7 @@ export const PosPage: React.FC = () => {
     setCart((prev) =>
       prev.map((item) => {
         if (item.productId === productId) {
-          if (newQty > item.availableStock) {
+          if (newQty > item.availableStock && isOnline) {
             setErrorMessage(`Stock disponible alcanzado (${item.availableStock}) para "${item.name}".`);
             return { ...item, quantity: item.availableStock };
           }
@@ -315,6 +392,11 @@ export const PosPage: React.FC = () => {
     setDiscountPct(0);
     setSupervisorAuthorized(false);
     setSupervisorAuthorizedBy('');
+    setApprovalToken(null);
+    setApprovalPct(0);
+    setAccountCustomer(null);
+    setAccountQuery('');
+    setAccountResults([]);
     setInstallments(1);
     setSurchargePct(0);
     setNotes('');
@@ -372,6 +454,43 @@ export const PosPage: React.FC = () => {
 
   // Identificar medio de pago seleccionado
   const selectedPaymentMethod = paymentMethods.find((pm) => pm.id === selectedPaymentMethodId);
+  const isCurrentAccountSale = (selectedPaymentMethod?.name || '').toLowerCase().includes('cuenta corriente');
+
+  useEffect(() => {
+    if (!isCurrentAccountSale) return;
+    const q = accountQuery.trim();
+    if (q.length < 2) {
+      setAccountResults([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      apiFetch<{ items: { id: number; name: string; cuit: string | null }[] }>(`/crm/customers?q=${encodeURIComponent(q)}&pageSize=8`)
+        .then((r) => setAccountResults(r.items || []))
+        .catch(() => setAccountResults([]));
+    }, 250);
+    return () => clearTimeout(t);
+  }, [accountQuery, isCurrentAccountSale]);
+
+  const requestSupervisorApproval = async () => {
+    setApproving(true);
+    setApprovalError(null);
+    try {
+      const res = await apiFetch<{ token: string; approverName: string; maxPct: number }>('/sales/discount-approval', {
+        method: 'POST',
+        body: JSON.stringify({ username: supervisorUser.trim(), password: supervisorPass, discountPct }),
+      });
+      setApprovalToken(res.token);
+      setApprovalPct(res.maxPct);
+      setSupervisorAuthorized(true);
+      setSupervisorAuthorizedBy(res.approverName);
+      setShowSupervisorModal(false);
+    } catch (err: any) {
+      setApprovalError(err?.message || 'No se pudo autorizar el descuento.');
+    } finally {
+      setSupervisorPass('');
+      setApproving(false);
+    }
+  };
   const isCard =
     selectedPaymentMethod?.name.toLowerCase().includes('tarjeta') ||
     selectedPaymentMethod?.name.toLowerCase().includes('crédito') ||
@@ -416,62 +535,164 @@ export const PosPage: React.FC = () => {
 
   const handleConfirmSale = async () => {
     if (cart.length === 0) return;
-    if (!isOnline) {
-      setErrorMessage('Sin conexión a internet. No se puede confirmar la venta para evitar sobreventas.');
-      return;
-    }
     if (!isDiscountAllowed) {
       setErrorMessage(`El descuento supera el máximo autorizado para vendedores (${maxSellerDiscount}%). Pedile autorización al Supervisor.`);
+      return;
+    }
+    if (isCurrentAccountSale && !accountCustomer) {
+      setErrorMessage('Para vender en Cuenta Corriente elegí el cliente al que se le carga la venta.');
+      return;
+    }
+    const fiscalProblem = fiscalDataProblem(fiscal);
+    if (fiscalProblem) {
+      setErrorMessage(fiscalProblem);
       return;
     }
 
     setIsSubmitting(true);
     setErrorMessage(null);
+    const fiscalForSale: PosFiscalData = { ...fiscal };
+    setReceiptFiscal(fiscalForSale);
+    setReceiptInvoiceError(null);
 
     const idempotencyKey = `sale_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+    const payload = {
+      idempotencyKey,
+      paymentMethodId: selectedPaymentMethodId,
+      discountCents,
+      surchargeCents,
+      installments: isCard ? (cardType === 'debito' ? 1 : installments) : undefined,
+      cardType: isCard ? cardType : null,
+      cardBrand: isCard ? cardBrand : null,
+      exchangeRateUsd,
+      discountApprovalToken: supervisorAuthorized ? approvalToken : null,
+      notes: notes.trim() || undefined,
+      terminalId,
+      customerId: (isCurrentAccountSale ? accountCustomer?.id : null) ?? fiscalForSale.customerId ?? undefined,
+      items: cart.map((i) =>
+        i.isManual
+          ? {
+              isManual: true,
+              manualDescription: i.name,
+              manualBrand: i.brand,
+              manualReason: i.manualReason || 'Carga manual en mostrador',
+              quantity: i.quantity,
+              expectedUnitPriceCents: i.unitPriceCents,
+            }
+          : {
+              productId: i.productId,
+              quantity: i.quantity,
+              expectedUnitPriceCents: i.unitPriceCents,
+            },
+      ),
+    };
+
+    /** Sin conexión: la venta queda en la cola de esta PC y se sube sola al volver internet. */
+    const saveOffline = async () => {
+      const pm = paymentMethods.find((m) => m.id === selectedPaymentMethodId);
+      if (pm && pm.name.toLowerCase().includes('cuenta corriente')) {
+        setErrorMessage('Sin conexión no se puede vender en Cuenta Corriente: el saldo del cliente se controla en el servidor. Cobrá con otro medio o esperá a que vuelva internet.');
+        return;
+      }
+      const createdAt = new Date().toISOString();
+      await enqueueSale({
+        idempotencyKey,
+        createdAt,
+        terminalId,
+        userName: user?.displayName ?? '',
+        payload,
+        totalCents,
+      });
+      await decrementLocalStock(cart.filter((i) => !i.isManual).map((i) => ({ productId: i.productId, quantity: i.quantity })));
+      const hhmm = createdAt.slice(11, 19).replace(/:/g, '');
+      const provisional: SaleDetail = {
+        id: -Date.now(),
+        saleNumber: `PEND-${terminalId}-${hhmm}`,
+        idempotencyKey,
+        userId: user?.id ?? 0,
+        userName: user?.displayName ?? '',
+        paymentMethodId: selectedPaymentMethodId,
+        paymentMethodName: pm?.name ?? '',
+        subtotalCents,
+        discountCents,
+        surchargeCents,
+        installments: isCard ? (cardType === 'debito' ? 1 : installments) : 1,
+        cardType: isCard ? cardType : null,
+        cardBrand: isCard ? cardBrand : null,
+        exchangeRateUsd,
+        totalCents,
+        refundedCents: 0,
+        status: 'completed',
+        notes: notes.trim() || null,
+        createdAt,
+        terminalId,
+        offlineCreatedAt: createdAt,
+        items: cart.map((i, idx) => ({
+          id: idx + 1,
+          productId: i.productId,
+          sku: i.sku,
+          name: i.name,
+          unitPriceCents: i.unitPriceCents,
+          quantity: i.quantity,
+          lineTotalCents: i.unitPriceCents * i.quantity,
+          returnedQty: 0,
+          isManual: !!i.isManual,
+        })),
+      };
+      setLastSale(provisional);
+      setReceiptOpen(true);
+      clearCart();
+      setFiscal(DEFAULT_FISCAL);
+      await offlineSync.refreshCounts();
+    };
 
     try {
+      if (!isOnline) {
+        await saveOffline();
+        return;
+      }
       const sale = await apiFetch<SaleDetail>('/sales', {
         method: 'POST',
-        body: JSON.stringify({
-          idempotencyKey,
-          paymentMethodId: selectedPaymentMethodId,
-          discountCents,
-          surchargeCents,
-          installments: isCard ? (cardType === 'debito' ? 1 : installments) : undefined,
-          cardType: isCard ? cardType : null,
-          cardBrand: isCard ? cardBrand : null,
-          exchangeRateUsd,
-          supervisorAuthorized,
-          supervisorAuthorizedBy: supervisorAuthorized ? supervisorAuthorizedBy : null,
-          notes: notes.trim() || undefined,
-          items: cart.map((i) =>
-            i.isManual
-              ? {
-                  isManual: true,
-                  manualDescription: i.name,
-                  manualBrand: i.brand,
-                  manualReason: i.manualReason || 'Carga manual en mostrador',
-                  quantity: i.quantity,
-                  expectedUnitPriceCents: i.unitPriceCents,
-                }
-              : {
-                  productId: i.productId,
-                  quantity: i.quantity,
-                  expectedUnitPriceCents: i.unitPriceCents,
-                },
-          ),
-        }),
+        body: JSON.stringify(payload),
       });
+
+      // Factura electrónica en el mismo paso, con la condición elegida al empezar.
+      if (emitInvoice && arcaAvailable) {
+        const isCfNoId = fiscalForSale.condicionIvaReceptorId === 5 && !normalizeCuit(fiscalForSale.docNro);
+        try {
+          await apiFetch(`/sales/${sale.id}/arca/invoice`, {
+            method: 'POST',
+            body: JSON.stringify({
+              condicionIvaReceptorId: fiscalForSale.condicionIvaReceptorId,
+              docTipo: isCfNoId ? 99 : fiscalForSale.docTipo === 99 ? 80 : fiscalForSale.docTipo,
+              docNro: isCfNoId ? '0' : fiscalForSale.docNro,
+              receptorNombre: fiscalForSale.receptorNombre.trim() || null,
+              saveToCustomer: true,
+            }),
+          });
+        } catch (invErr: any) {
+          setReceiptInvoiceError(`La venta quedó registrada, pero ARCA no autorizó la factura: ${invErr?.message || 'error desconocido'}`);
+        }
+      }
 
       setLastSale(sale);
       setReceiptOpen(true);
       clearCart();
+      setFiscal(DEFAULT_FISCAL);
       if (activePosTab === 'cash_register') {
         fetchDailySales(cashDateFilter);
       }
     } catch (err: any) {
-      if (err instanceof ApiClientError && err.code === 'INSUFFICIENT_STOCK') {
+      if (err instanceof ApiClientError && err.code === 'NETWORK_ERROR') {
+        // Se cortó en el momento de cobrar: misma clave de idempotencia, así que si la venta
+        // llegó al servidor no se duplica al sincronizar.
+        offlineSync.reportNetworkError();
+        try {
+          await saveOffline();
+        } catch {
+          setErrorMessage('No se pudo guardar la venta en esta PC. Anotala en el talonario de contingencia.');
+        }
+      } else if (err instanceof ApiClientError && err.code === 'INSUFFICIENT_STOCK') {
         setErrorMessage(err.message);
       } else if (err instanceof ApiClientError && err.code === 'PRICE_CHANGED') {
         setErrorMessage(err.message);
@@ -862,6 +1083,13 @@ export const PosPage: React.FC = () => {
               </table>
             </div>
           )}
+          {cart.length > 0 && isOnline && (
+            <RelatedProductsPanel
+              product={relatedFor && cart.some((c) => c.productId === relatedFor.id) ? relatedFor : null}
+              inCartIds={cart.map((c) => c.productId)}
+              onAdd={(p) => addToCart(p)}
+            />
+          )}
         </div>
 
         {/* Panel de Cobro y Totales (1 columna) */}
@@ -891,14 +1119,16 @@ export const PosPage: React.FC = () => {
               <input
                 type="number"
                 min="0"
-                max={user?.role === 'admin' ? 100 : (user?.maxDiscountPct ?? maxSellerDiscount ?? 10)}
+                max={100}
                 value={discountPct}
                 onChange={(e) => {
-                  const limit =
-                    user?.role === 'admin' || supervisorAuthorized
-                      ? 100
-                      : (user?.maxDiscountPct ?? maxSellerDiscount ?? 10);
-                  setDiscountPct(Math.max(0, Math.min(limit, Number(e.target.value))));
+                  const next = Math.max(0, Math.min(100, Number(e.target.value)));
+                  // La autorización vale para el porcentaje autorizado; si se sube, hay que pedirla de nuevo.
+                  if (supervisorAuthorized && next > approvalPct) {
+                    setSupervisorAuthorized(false);
+                    setApprovalToken(null);
+                  }
+                  setDiscountPct(next);
                 }}
                 placeholder="0"
                 className="w-20 px-2 py-1.5 border border-slate-300 rounded-md text-xs text-center font-bold text-slate-900"
@@ -909,10 +1139,10 @@ export const PosPage: React.FC = () => {
               </span>
             </div>
 
-            {discountPct > (maxSellerDiscount || 5) && (
+            {user?.role !== 'admin' && discountPct > (maxSellerDiscount || 5) && (
               <div
                 className={`p-2 rounded-lg border text-[11px] space-y-1.5 ${
-                  supervisorAuthorized || user?.role === 'admin'
+                  supervisorAuthorized
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
                     : 'bg-amber-50 border-amber-300 text-amber-950'
                 }`}
@@ -926,6 +1156,7 @@ export const PosPage: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setSupervisorAuthorized(false);
+                        setApprovalToken(null);
                         setDiscountPct(maxSellerDiscount || 5);
                       }}
                       className="text-[10px] underline text-emerald-800 cursor-pointer"
@@ -940,7 +1171,10 @@ export const PosPage: React.FC = () => {
                     </span>
                     <button
                       type="button"
-                      onClick={() => setShowSupervisorModal(true)}
+                      onClick={() => {
+                        setApprovalError(null);
+                        setShowSupervisorModal(true);
+                      }}
                       className="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded text-[10px] shrink-0 cursor-pointer active:scale-95 transition-all"
                     >
                       Autorizar Supervisor
@@ -949,6 +1183,17 @@ export const PosPage: React.FC = () => {
                 )}
               </div>
             )}
+          </div>
+
+          {/* Cliente ante ARCA (primer paso del cobro) */}
+          <div className="pt-2 border-t border-slate-100">
+            <PosFiscalClient
+              value={fiscal}
+              onChange={setFiscal}
+              emitInvoice={emitInvoice}
+              onEmitInvoiceChange={setEmitInvoice}
+              arcaAvailable={arcaAvailable}
+            />
           </div>
 
           {/* Medio de Pago */}
@@ -971,6 +1216,55 @@ export const PosPage: React.FC = () => {
               ))}
             </div>
           </div>
+
+          {/* Cuenta corriente: la venta se carga a la cuenta del cliente */}
+          {isCurrentAccountSale && (
+            <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-xl space-y-2">
+              <span className="block text-xs font-bold text-sky-950">Cliente de la cuenta corriente</span>
+              {accountCustomer ? (
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-900">{accountCustomer.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAccountCustomer(null)}
+                    className="text-[11px] underline text-sky-800 cursor-pointer"
+                  >
+                    Cambiar
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <input
+                    value={accountQuery}
+                    onChange={(e) => setAccountQuery(e.target.value)}
+                    placeholder="Buscar por nombre, CUIT o teléfono"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:border-orange-500"
+                  />
+                  {accountResults.length > 0 && (
+                    <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg bg-white divide-y divide-slate-100">
+                      {accountResults.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setAccountCustomer({ id: c.id, name: c.name });
+                            setAccountResults([]);
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 text-xs hover:bg-slate-50 cursor-pointer"
+                        >
+                          <span className="font-semibold text-slate-900">{c.name}</span>
+                          {c.cuit && <span className="text-slate-500"> · {c.cuit}</span>}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-slate-500">
+                    Si no existe, dalo de alta en Clientes y cuentas corrientes.
+                  </p>
+                </>
+              )}
+            </div>
+          )}
 
           {/* Configuración de Tarjeta: Débito/Crédito, Marca (Visa/Mastercard) y Cuotas */}
           {isCard && (
@@ -1238,7 +1532,7 @@ export const PosPage: React.FC = () => {
           <button
             type="button"
             onClick={handleConfirmSale}
-            disabled={cart.length === 0 || isSubmitting || !isOnline}
+            disabled={cart.length === 0 || isSubmitting}
             className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm font-bold rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
           >
             {isSubmitting ? (
@@ -1249,7 +1543,7 @@ export const PosPage: React.FC = () => {
             ) : (
               <>
                 <Check className="h-4 w-4" />
-                <span>Confirmar venta y descontar stock</span>
+                <span>{isOnline ? 'Confirmar venta y descontar stock' : 'Confirmar venta sin conexión'}</span>
               </>
             )}
           </button>
@@ -1315,6 +1609,8 @@ export const PosPage: React.FC = () => {
                 Actualizar caja
               </button>
             </div>
+
+            <CashClosurePanel date={cashDateFilter} isAdmin={user?.role === 'admin'} refreshKey={dailySales.length} />
 
             {/* 4 Tarjetas de Arqueo Diario */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1411,6 +1707,8 @@ export const PosPage: React.FC = () => {
                               type="button"
                               onClick={() => {
                                 setLastSale(s);
+                                setReceiptFiscal(null);
+                                setReceiptInvoiceError(null);
                                 setReceiptOpen(true);
                               }}
                               className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-md font-semibold text-xs cursor-pointer active:scale-95"
@@ -1433,7 +1731,7 @@ export const PosPage: React.FC = () => {
       {/* Modal de Comprobante Interno de Venta (imprimible) */}
       {receiptOpen && lastSale && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-4 print:p-0 print:border-none print:shadow-none">
+          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-md w-full max-h-[94vh] overflow-y-auto p-6 space-y-4 print:p-0 print:border-none print:shadow-none print:max-h-none print:overflow-visible">
             {/* Cabecera del comprobante con Logo oficial */}
             <div className="text-center pb-3 border-b border-slate-200">
               <div className="flex justify-center mb-1">
@@ -1530,9 +1828,41 @@ export const PosPage: React.FC = () => {
               )}
             </div>
 
+            {/* Facturación electrónica ARCA (solo para ventas ya registradas en el servidor) */}
+            {lastSale.id > 0 ? (
+              <ArcaInvoicePanel
+                key={lastSale.id}
+                sale={lastSale}
+                isAdmin={user?.role === 'admin'}
+                onAuthorizedChange={setReceiptArcaInvoice}
+                prefill={
+                  receiptFiscal
+                    ? {
+                        condicionIvaReceptorId: receiptFiscal.condicionIvaReceptorId,
+                        docTipo:
+                          receiptFiscal.condicionIvaReceptorId === 5 && !normalizeCuit(receiptFiscal.docNro)
+                            ? 99
+                            : receiptFiscal.docTipo === 99
+                              ? 80
+                              : receiptFiscal.docTipo,
+                        docNro: receiptFiscal.docNro,
+                        receptorNombre: receiptFiscal.receptorNombre,
+                      }
+                    : null
+                }
+                initialError={receiptInvoiceError}
+              />
+            ) : (
+              <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5 no-print">
+                Venta guardada en esta PC sin conexión. Se sube sola cuando vuelva internet; después se puede facturar en ARCA desde Caja del Día.
+              </p>
+            )}
+
             {/* Pie de comprobante */}
             <div className="text-center text-[10px] text-slate-400 italic pt-1">
-              Comprobante interno sin validez fiscal. Guardá este ticket para reclamos o cambios.
+              {receiptArcaInvoice
+                ? 'Comprobante autorizado por ARCA. Guardá este ticket para reclamos o cambios.'
+                : 'Comprobante interno sin validez fiscal. Guardá este ticket para reclamos o cambios.'}
             </div>
 
             {/* Acciones del comprobante */}
@@ -1702,22 +2032,38 @@ export const PosPage: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-600">
-              El vendedor tiene un tope de hasta <strong>{maxSellerDiscount || 5}%</strong>. Para aplicar un{' '}
-              <strong>{discountPct}%</strong>, seleccioná qué supervisor autoriza esta operación:
+              Tu tope es <strong>{maxSellerDiscount || 5}%</strong>. Para aplicar un <strong>{discountPct}%</strong>, el
+              supervisor (Encargado o Dueño) ingresa su usuario y clave en esta PC.
             </p>
 
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-slate-700">Supervisor que autoriza *</label>
-              <select
-                value={tempSupervisorName}
-                onChange={(e) => setTempSupervisorName(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold"
-              >
-                <option value="Hugo Fernández (Supervisor General)">Hugo Fernández (Supervisor General)</option>
-                <option value="Supervisor de Ventas">Supervisor de Ventas</option>
-                <option value="Encargado de Salón">Encargado de Salón</option>
-              </select>
-            </div>
+            <form
+              className="space-y-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!approving) requestSupervisorApproval();
+              }}
+            >
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Usuario del supervisor</label>
+                <input
+                  value={supervisorUser}
+                  onChange={(e) => setSupervisorUser(e.target.value)}
+                  autoComplete="off"
+                  autoFocus
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Clave</label>
+                <input
+                  type="password"
+                  value={supervisorPass}
+                  onChange={(e) => setSupervisorPass(e.target.value)}
+                  autoComplete="off"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                />
+              </div>
+              {approvalError && <p className="text-[11px] text-red-700">{approvalError}</p>}
 
             <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
               <button
@@ -1728,17 +2074,14 @@ export const PosPage: React.FC = () => {
                 Cancelar
               </button>
               <button
-                type="button"
-                onClick={() => {
-                  setSupervisorAuthorized(true);
-                  setSupervisorAuthorizedBy(tempSupervisorName);
-                  setShowSupervisorModal(false);
-                }}
-                className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold cursor-pointer active:scale-95 transition-all"
+                type="submit"
+                disabled={approving || !supervisorUser.trim() || !supervisorPass}
+                className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg text-xs font-bold cursor-pointer active:scale-95 transition-all"
               >
-                Confirmar Autorización
+                {approving ? 'Verificando...' : 'Autorizar'}
               </button>
             </div>
+            </form>
           </div>
         </div>
       )}

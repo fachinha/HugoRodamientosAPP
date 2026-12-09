@@ -18,14 +18,17 @@ export class AnalyticsService {
    * Resuelve el rango de fechas en UTC para el período solicitado.
    */
   private resolvePeriodDates(query: AnalyticsPeriodQuery): { from: string; to: string; label: string } {
+    // Los períodos son de calendario argentino (UTC-3): el mes empieza a las 00:00 de Bariloche.
     const now = new Date();
-    const year = now.getFullYear();
-    const month = now.getMonth(); // 0-indexed
+    const arNow = new Date(now.getTime() - 3 * 60 * 60 * 1000);
+    const year = arNow.getUTCFullYear();
+    const month = arNow.getUTCMonth(); // 0-indexed
+    const arMidnight = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d, 3, 0, 0));
 
     if (query.period === 'custom' && query.from && query.to) {
       return {
-        from: `${query.from}T00:00:00.000Z`,
-        to: `${query.to}T23:59:59.999Z`,
+        from: new Date(`${query.from}T00:00:00.000-03:00`).toISOString(),
+        to: new Date(`${query.to}T23:59:59.999-03:00`).toISOString(),
         label: `${query.from} al ${query.to}`,
       };
     }
@@ -33,8 +36,8 @@ export class AnalyticsService {
     if (query.period === 'last_month') {
       const prevMonthYear = month === 0 ? year - 1 : year;
       const prevMonth = month === 0 ? 11 : month - 1;
-      const start = new Date(Date.UTC(prevMonthYear, prevMonth, 1));
-      const end = new Date(Date.UTC(prevMonthYear, prevMonth + 1, 0, 23, 59, 59, 999));
+      const start = arMidnight(prevMonthYear, prevMonth, 1);
+      const end = new Date(arMidnight(year, month, 1).getTime() - 1);
       const monthNames = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
       return {
         from: start.toISOString(),
@@ -62,7 +65,7 @@ export class AnalyticsService {
     }
 
     if (query.period === 'year_to_date') {
-      const start = new Date(Date.UTC(year, 0, 1));
+      const start = arMidnight(year, 0, 1);
       return {
         from: start.toISOString(),
         to: now.toISOString(),
@@ -71,7 +74,7 @@ export class AnalyticsService {
     }
 
     // Default: 'this_month'
-    const start = new Date(Date.UTC(year, month, 1));
+    const start = arMidnight(year, month, 1);
     const monthNames = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
     return {
       from: start.toISOString(),
@@ -128,7 +131,7 @@ export class AnalyticsService {
     const dailyRows = await this.ctx.db
       .prepare(
         `SELECT
-           date(s.created_at) AS sale_date,
+           date(s.created_at, '-3 hours') AS sale_date,
            COUNT(DISTINCT s.id) AS count,
            COALESCE(SUM(s.total_cents - s.refunded_cents), 0) AS daily_revenue,
            COALESCE(SUM((si.quantity - si.returned_qty) * COALESCE(si.unit_cost_cents, p.cost_cents, 0)), 0) AS daily_cost
@@ -136,7 +139,7 @@ export class AnalyticsService {
          JOIN sale_items si ON si.sale_id = s.id
          JOIN products p ON p.id = si.product_id
          WHERE s.created_at >= ? AND s.created_at <= ? AND s.status <> 'voided'
-         GROUP BY date(s.created_at)
+         GROUP BY date(s.created_at, '-3 hours')
          ORDER BY sale_date ASC`,
       )
       .bind(from, to)

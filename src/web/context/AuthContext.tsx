@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { apiFetch } from '../api/client';
+import { apiFetch, ApiClientError } from '../api/client';
+import { cacheJson } from '../offline/terminal';
 import type { Role } from '../../shared/schemas';
 
 export interface User {
@@ -9,6 +10,9 @@ export interface User {
   role: Role;
   maxDiscountPct?: number;
   allowedModules?: string[] | null;
+  mustChangePassword?: boolean;
+  tutorialCompleted?: boolean;
+  rolePreset?: string | null;
 }
 
 interface AuthContextType {
@@ -38,9 +42,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // 2. Sesión actual
         const meRes = await apiFetch<{ user: User | null }>('/auth/me');
         setUser(meRes.user);
+        cacheJson('user', meRes.user);
       }
-    } catch {
-      setUser(null);
+    } catch (e) {
+      // Sin conexión: se mantiene la última sesión de esta PC para poder seguir cobrando.
+      const cached = e instanceof ApiClientError && e.code === 'NETWORK_ERROR' ? cacheJson<User | null>('user') : null;
+      setUser(cached ?? null);
+      if (cached) setIsInitialized(true);
     } finally {
       setIsLoading(false);
     }
@@ -56,6 +64,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       body: JSON.stringify({ username, password }),
     });
     localStorage.setItem('rh_token', res.token);
+    cacheJson('user', res.user);
     setUser(res.user);
   };
 
@@ -66,6 +75,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Ignore
     } finally {
       localStorage.removeItem('rh_token');
+      cacheJson('user', null);
       setUser(null);
     }
   };

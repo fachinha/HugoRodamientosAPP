@@ -1,0 +1,84 @@
+# CLAUDE.md — HugoRodamientosAPP
+
+Sistema de gestión para **Rodamientos Hugo / Hugo Repuestos** (Bariloche): POS, stock, presupuestos, cuentas corrientes, proveedores, reposición, caja y lector de facturas con IA. Objetivo general: automatizar la mayor cantidad posible de procesos del local.
+
+**Contexto completo de negocio, estado de módulos y pendientes: leer `HANDOFF.md`** (traspaso desde Antigravity, dic-2026). La carpeta `docs/` tiene API, despliegue, guía de uso y supuestos.
+
+## Stack
+- Cloudflare Worker único (SPA + API `/api/*`), **Hono** en `src/worker/` (rutas en `routes/`, lógica en `services/*.service.ts`).
+- Frontend **React 19 + Vite + Tailwind 4 + React Router** en `src/web/`.
+- Contratos compartidos con **Zod** en `src/shared/`.
+- Auth propia: cookie `rh_session`, PBKDF2, CSRF (`src/worker/middleware/auth.ts`).
+- IA: Claude primero (`src/worker/lib/anthropic.ts`: `claude-sonnet-5-5` facturas, `claude-haiku-5-5` copiloto/mapeo), luego OpenAI y Gemini como fallback. La clase se sigue llamando `GeminiService` por historia.
+
+## Base de datos — CRÍTICO
+- **Producción usa Turso** (libSQL, São Paulo) vía `src/worker/lib/turso-adapter.ts`, que imita la interfaz `D1Database`. Se activa si existen `TURSO_DATABASE_URL` y `TURSO_AUTH_TOKEN`.
+- Local (`npm run dev`) y tests usan D1/SQLite de Miniflare.
+- **Las migraciones NO llegan solas a Turso.** `db:migrate:prod` apunta al D1 viejo. Toda migración nueva (`migrations/0018_...`) se aplica local **y** se ejecuta a mano contra Turso.
+- Updates masivos en `products` → en lotes de 200–500 (triggers FTS5).
+- Respetar los `CHECK` constraints (CUIT `NULL` o 10–20 chars, nunca `""`; `invoice_number` 3–50).
+
+## Reglas de negocio que no se rompen
+- Dinero siempre en **centavos enteros** (`*Cents`), con `formatARS` / `parseMoneyToCents` de `src/shared/money.ts`. Con la IA se habla en pesos y `reconcileInvoiceAmounts()` convierte.
+- **Pablo** (`seller`): máximo **10% de descuento** y **no ve ni edita rentabilidad**. Se valida en UI **y** backend (`quotes.service.ts`, `sales.service.ts`).
+- Presupuestos que se comparten con el cliente: se recortan desde "HUGO REPUESTOS" hacia abajo; lo de arriba es interno.
+- Código compuesto de mostrador `<artículo> <proveedor 3 dígitos>` (ej. `16265 018`); `description2` = código original canónico para el comparador.
+- No quitar la guarda `if (model === 'claude-sonnet-5-5')` para `thinking` en `anthropic.ts` (otros modelos dan 400).
+
+## UI (pedidos explícitos)
+- Sin eyebrows/badges/subtítulos arriba de los `h1/h2/h3`.
+- Sin emojis en la UI: íconos de `lucide-react`.
+- Botones con feedback `active:scale-96`.
+- Textos en español argentino natural (voseo: "Verificá", "Ingresá").
+
+## Convenciones
+- Código e identificadores en inglés; UI, comentarios, errores y prompts de IA en español argentino.
+- Conventional Commits (`feat(invoices): ...`, `fix(quotes): ...`).
+- Secretos solo en `.dev.vars` / Cloudflare secrets. Nunca commitear claves, tokens ni contraseñas de portales de proveedores.
+- El usuario trabaja en Windows/PowerShell: `npm.cmd` / `npx.cmd`, separar comandos con `;`.
+
+## Comandos
+```
+npm.cmd run dev            # desarrollo local
+npm.cmd run typecheck
+npm.cmd test               # vitest sobre workerd, D1 en memoria
+npm.cmd run db:migrate:local
+npm.cmd run build ; npx.cmd wrangler deploy   # deploy a producción (hugorodamientosapp)
+```
+A confirmar: `package.json` también tiene `deploy:prod` (`--env production`), pero según el HANDOFF el deploy real es `wrangler deploy` sin env.
+
+## Facturación electrónica ARCA
+- Código: `src/shared/arca.ts`, `src/worker/lib/arca/` (WSAA con firma CMS vía `node-forge`, WSFEv1 por SOAP armado a mano), `src/worker/services/arca.service.ts`, `src/web/components/ArcaInvoicePanel.tsx` (en el ticket del POS). Tests: `tests/arca.test.ts`.
+- Config por secretos `ARCA_ENV`, `ARCA_CUIT`, `ARCA_PTO_VTA`, `ARCA_CERT`, `ARCA_PRIVATE_KEY`. Puesta en marcha: `docs/arca-facturacion.md`.
+- No tocar el orden de elementos de `FECAEDetRequest` (lo exige el XSD) ni sacar `CondicionIVAReceptorId`.
+- Datos fiscales del emisor y certificado existente (rescatados de GestionFE10): ver tabla en `docs/arca-facturacion.md` §0. Pto. vta. WS en uso: 5.
+- Estado: código y tests listos; falta probar contra la homologación real de ARCA (pendiente del certificado) y el formato de factura impresa.
+
+## POS offline, caja y corte de sistema
+- Offline: `src/web/offline/` (IndexedDB, catálogo incremental desde `GET /api/offline/catalog`, cola de ventas con idempotencia), `public/sw.js` (app abre sin internet). Ventas sincronizadas llevan `offlineCreatedAt` y `terminalId`; el servidor no las rechaza por precio/stock y registra `sale_sync_issues`.
+- Caja: `cash.service.ts`, `CashClosurePanel.tsx`, tabla `cash_closures`. Días = días de Argentina (`arDayRangeUtc` en `src/shared/time.ts`), nunca UTC.
+- Corte: saldos (`POST /current-accounts/cutoff-balances`, registra solo la diferencia) y stock (`setStockToCutoff` en el importador).
+- Impresión fiscal: `src/shared/fiscal-print.ts` (A4 y ticket 80 mm), emisor en `settings.fiscal_issuer`. Ejemplos en `docs/ejemplos/`.
+- Artículos: la migración vieja NO leyó los .tps; ver `docs/auditoria-productos.md`. Instalación y corte: `docs/instalacion-pc-cobro.md`.
+
+## Roles, tutorial y familias de productos
+- Roles del local en `src/shared/roles.ts` (venta, caja, encargado, administrativo, dueño): módulos, tope de descuento y puesto. Al crear/editar usuarios con `rolePreset` el servidor aplica el rol (no confiar en `role` del formulario).
+- Usuarios iniciales por rol en migración 0021 (contraseña = usuario, `must_change_password = 1`). Cambio obligatorio: `POST /auth/change-password`; tutorial: `OnboardingTutorial.tsx` + `POST /auth/tutorial-completed`.
+- Familias: `src/shared/productFamilies.ts` (tipo de repuesto + vehículo), `related-products.service.ts` (FTS), vínculos manuales en `product_relations`. Panel "Suele llevar también" en el POS.
+- Presupuestos por mail: Gmail API con botón "Conectar Gmail" (`gmail-oauth.ts`), ver `docs/mail-gmail.md`.
+- Migraciones pendientes de aplicar en Turso: 0018, 0019, 0020, 0021, 0022, 0023.
+
+## Reglas agregadas en la revisión general (2026-12-09)
+- Permisos: el servidor bloquea toda la API (`PASSWORD_CHANGE_REQUIRED`) mientras el usuario tenga la clave inicial. Rutas de un módulo usan `requireModule(...)` (admin o rol con ese módulo), no `requireAdmin`, cuando el rol del local las necesita (stock e Inventario, facturas de compra, métricas). Los prefijos de cada módulo se controlan en el middleware de `api.ts`.
+- Descuento sobre el tope del vendedor: solo con `discountApprovalToken` emitido por `POST /sales/discount-approval` (usuario y clave de otro usuario con tope suficiente, un solo uso, 15 min). `supervisorAuthorized` del cliente se ignora.
+- Venta en Cuenta Corriente: exige `customerId` y crea el compromiso `CMP-V<venta>` en el mismo batch. Anulación o devolución crean un recibo de ajuste (`payment_format` NULL). Los recibos con `payment_format` NULL son ajustes, no plata: cash flow y caja los excluyen.
+- Una venta con factura ARCA autorizada en producción no se anula sin nota de crédito.
+- Productos de carga manual se crean recién después de validar la venta. La conversión de presupuesto los manda como ítems manuales, respeta el precio mientras el presupuesto esté vigente y usa la clave `quote_conv_<id>`.
+- Facturas de proveedor: misma factura (número + CUIT o nombre) no se carga dos veces. Un costo 0 no pisa el costo guardado.
+- Stock de compras: entra **solo** al cargar la factura de compra (IA en Inventario). Recibir un pedido a proveedor registra la llegada y avisa las señas, sin tocar el stock. Recibir es atómico y un pedido recibido no vuelve a otro estado.
+- Fechas: "hoy" siempre con `arTodayIso()`; en SQL, día argentino con `date(created_at, '-3 hours')`.
+
+## Próximos pasos (detalle en HANDOFF §7)
+1. ARCA: probar en homologación con el certificado real y armar la factura impresa con datos fiscales.
+2. Payway: cupones del POS → `payway_reconciliations` + importar liquidaciones de Mi Payway.
+3. Conectores a portales web de proveedores (esperando URLs y credenciales).

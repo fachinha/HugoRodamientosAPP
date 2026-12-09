@@ -1,4 +1,5 @@
 import type { ServiceContext } from '../env';
+import { encryptSecret } from '../lib/secret-box';
 import { Errors } from '../lib/errors';
 import { auditStmt, nowIso, bool } from '../lib/db';
 import { parseSmartSearchQuery } from '../../shared/smartSearch';
@@ -21,6 +22,7 @@ import {
   type PurchaseOrderDetail,
   formatEstimatedBarilocheArrival,
 } from '../../shared/replenishment';
+import { arTodayIso } from '../../shared/time';
 
 function extractTechnicalSearchCodes(sku: string, name: string, supplierCode: string | null): string[] {
   const codes: string[] = [];
@@ -212,7 +214,7 @@ export class ReplenishmentService {
         input.notes?.trim() || null,
         input.portalUrl?.trim() || null,
         input.portalUser?.trim() || null,
-        input.portalPass?.trim() || null,
+        input.portalPass?.trim() ? await encryptSecret(input.portalPass.trim(), this.ctx.portalCredentialsKey) : null,
         now,
         now,
       )
@@ -294,7 +296,7 @@ export class ReplenishmentService {
       input.portalUser !== undefined ? input.portalUser?.trim() || null : existing.portal_user;
     const nextPortalPass =
       input.portalPass !== undefined && input.portalPass !== null && input.portalPass !== ''
-        ? input.portalPass.trim()
+        ? await encryptSecret(input.portalPass.trim(), this.ctx.portalCredentialsKey)
         : existing.portal_pass;
 
     await this.ctx.db
@@ -1014,7 +1016,7 @@ export class ReplenishmentService {
     suppliers: SupplierDetail[];
     candidates: ReplenishmentCandidateItem[];
   }> {
-    const targetDate = params.date || new Date().toISOString().slice(0, 10);
+    const targetDate = params.date || arTodayIso();
     const [suppliers, usersRes] = await Promise.all([
       this.listSuppliers(),
       this.ctx.db
@@ -1509,8 +1511,8 @@ export class ReplenishmentService {
 
   /**
    * 6. Cambia el estado de una Orden de Pedido.
-   *    Cuando pasa a 'received' (Llegó al local), registra quién confirma la llegada,
-   *    suma automáticamente el stock en `products` y genera los movimientos en Kardex (`stock_movements`).
+   *    Cuando pasa a 'received' (Llegó al local), registra quién confirma la llegada y marca las señas
+   *    como llegadas. El stock no se suma acá: entra al cargar la factura de compra.
    */
   async updatePurchaseOrderStatus(
     id: number,
@@ -1523,71 +1525,39 @@ export class ReplenishmentService {
     if (existing.status === 'received' && status === 'received') {
       return existing;
     }
+    if (existing.status === 'received') {
+      // Un pedido recibido es definitivo (las señas ya se avisaron como llegadas).
+      throw Errors.badRequest('Este pedido ya se marcó como recibido y no puede volver a otro estado.', 'ORDER_ALREADY_RECEIVED');
+    }
 
     const now = nowIso();
     const stmts: D1PreparedStatement[] = [];
 
-    if (status === 'received' && existing.status !== 'received') {
+    if (status === 'received') {
       const confirmedBy = (input.receivedByName || '').trim() || this.ctx.user.displayName;
       const receptionNotes = input.receptionNotes?.trim() || null;
 
-      stmts.push(
-        this.ctx.db
-          .prepare(
-            `UPDATE supplier_purchase_orders
-             SET status = 'received',
-                 received_by_user_id = ?,
-                 received_by_name = ?,
-                 received_at = ?,
-                 reception_notes = ?,
-                 updated_at = ?
-             WHERE id = ?`,
-          )
-          .bind(this.ctx.user.id, confirmedBy, now, receptionNotes, now, id),
-      );
+      // Se marca recibido solo si nadie lo hizo antes (dos clics o dos PCs a la vez).
+      const claim = await this.ctx.db
+        .prepare(
+          `UPDATE supplier_purchase_orders
+           SET status = 'received',
+               received_by_user_id = ?,
+               received_by_name = ?,
+               received_at = ?,
+               reception_notes = ?,
+               updated_at = ?
+           WHERE id = ? AND status <> 'received'`,
+        )
+        .bind(this.ctx.user.id, confirmedBy, now, receptionNotes, now, id)
+        .run();
+      if (!claim.meta.changes) {
+        return (await this.getPurchaseOrderById(id))!;
+      }
 
+      // El stock entra solo al cargar la factura de compra (módulo de IA en Inventario).
+      // Recibir el pedido registra la llegada y avisa las señas, sin tocar el stock, para no duplicarlo.
       for (const it of existing.items) {
-        if (it.productId) {
-          const prod = await this.ctx.db
-            .prepare('SELECT stock, cost_cents FROM products WHERE id = ?')
-            .bind(it.productId)
-            .first<{ stock: number; cost_cents: number | null }>();
-
-          if (prod) {
-            const stockBefore = prod.stock;
-            const stockAfter = stockBefore + it.quantity;
-            const nextCost = it.unitCostCents > 0 ? it.unitCostCents : prod.cost_cents ?? 0;
-
-            stmts.push(
-              this.ctx.db
-                .prepare(
-                  `UPDATE products
-                   SET stock = stock + ?, cost_cents = ?, freight_pct = ?, last_purchase_at = ?, last_movement_at = ?, updated_at = ?
-                   WHERE id = ?`,
-                )
-                .bind(it.quantity, nextCost, it.freightPct, now, now, now, it.productId),
-            );
-
-            stmts.push(
-              this.ctx.db
-                .prepare(
-                  `INSERT INTO stock_movements (
-                    product_id, type, quantity, stock_before, stock_after, user_id, reason, ref_type, created_at
-                  ) VALUES (?, 'purchase', ?, ?, ?, ?, ?, 'manual', ?)`,
-                )
-                .bind(
-                  it.productId,
-                  it.quantity,
-                  stockBefore,
-                  stockAfter,
-                  this.ctx.user.id,
-                  `Llegada Pedido ${existing.orderNumber} (${existing.supplierName}) · Confirmó: ${confirmedBy}`,
-                  now,
-                ),
-            );
-          }
-        }
-
         if (it.depositId) {
           stmts.push(
             this.ctx.db

@@ -25,6 +25,7 @@ import {
   Edit2,
   Car,
   ShoppingCart,
+  Scale,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatARS, parseMoneyToCents } from '../../shared/money';
@@ -46,9 +47,13 @@ import type { CustomerProfileDetail } from '../../shared/crm';
 import { CustomerEditorModal } from '../components/CustomerEditorModal';
 import { QuotePrintModal } from '../components/QuotePrintModal';
 import { Logo } from '../components/Logo';
+import { CutoffBalancesModal } from '../components/CutoffBalancesModal';
+import { useAuth } from '../context/AuthContext';
 
 export const CurrentAccountsPage: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const [cutoffOpen, setCutoffOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'clients' | 'overdue' | 'movements' | 'deposits'>('clients');
 
@@ -517,6 +522,7 @@ export const CurrentAccountsPage: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-5">
+      {cutoffOpen && <CutoffBalancesModal onClose={() => setCutoffOpen(false)} onApplied={() => refreshAll()} />}
       {/* Encabezado directo sin eyebrow tags */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
@@ -562,6 +568,17 @@ export const CurrentAccountsPage: React.FC = () => {
             <PackageCheck className="h-3.5 w-3.5 text-orange-600" />
             <span>Nueva Seña</span>
           </button>
+
+          {user?.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setCutoffOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-semibold rounded-lg shadow-2xs active:scale-96 transition-all cursor-pointer"
+            >
+              <Scale className="h-3.5 w-3.5 text-slate-600" />
+              <span>Saldos de corte</span>
+            </button>
+          )}
         </div>
       </div>
 

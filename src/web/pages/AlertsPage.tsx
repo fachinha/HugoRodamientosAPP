@@ -27,10 +27,12 @@ import { apiFetch } from '../api/client';
 import { formatARS } from '../../shared/money';
 import type { StockAlertItem, DataQualityReport } from '../../worker/services/alerts.service';
 import { useAuth } from '../context/AuthContext';
+import { canUseModule } from '../../shared/roles';
 
 export const AlertsPage: React.FC = () => {
   const { user } = useAuth();
-  const isAdmin = user?.role === 'admin';
+  // Carga rápida de stock desde alertas: Dueño o rol con Inventario.
+  const isAdmin = canUseModule(user, 'inventory');
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialTab = searchParams.get('tab') === 'data-quality' ? 'data-quality' : 'stock';

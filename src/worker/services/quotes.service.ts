@@ -11,8 +11,14 @@ import {
   type QuoteStatus,
   formatQuoteNumber,
   isQuoteExpired,
+  buildEmailQuoteSubject,
+  buildEmailQuoteBody,
+  buildEmailQuoteHtml,
 } from '../../shared/quotes';
+import { sendGmail, type GmailConfig } from '../lib/gmail';
 import { SalesService } from './sales.service';
+import type { SaleCreateInput } from '../../shared/schemas';
+import { arTodayIso } from '../../shared/time';
 
 export class QuotesService {
   constructor(private ctx: ServiceContext) {}
@@ -189,7 +195,7 @@ export class QuotesService {
 
     // Fecha límite de validez
     const validUntilDate = new Date(Date.now() + input.validDays * 24 * 60 * 60 * 1000);
-    const validUntil = validUntilDate.toISOString().slice(0, 10);
+    const validUntil = arTodayIso(validUntilDate);
 
     // Obtener número de vendedor del usuario actual si no se especificó
     const userRow = await this.ctx.db
@@ -310,7 +316,7 @@ export class QuotesService {
     const { subtotalCents, discountCents, taxCents, totalCents } = this.calculateTotals(input.items, input.includesTax);
 
     const validUntilDate = new Date(Date.now() + input.validDays * 24 * 60 * 60 * 1000);
-    const validUntil = validUntilDate.toISOString().slice(0, 10);
+    const validUntil = arTodayIso(validUntilDate);
     const newStatus = input.status || existing.status;
 
     await this.ctx.db
@@ -413,6 +419,41 @@ export class QuotesService {
   /**
    * Obtiene una cotización completa por su ID.
    */
+  /**
+   * Envía el presupuesto por mail desde la cuenta del negocio. Registra el resultado en la
+   * cotización (enviado o error) para que se vea en el listado.
+   */
+  async sendQuoteEmail(
+    id: number,
+    gmail: GmailConfig,
+    overrideTo?: string,
+    fetchImpl: typeof fetch = fetch,
+  ): Promise<{ sent: boolean; to: string; quote: QuoteDetail }> {
+    const quote = await this.getQuoteById(id);
+    if (!quote) throw Errors.notFound(`La cotización #${id}`);
+    const to = (overrideTo ?? quote.customerEmail ?? '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+      throw Errors.badRequest('El presupuesto no tiene un mail válido del cliente.', 'INVALID_EMAIL');
+    }
+    try {
+      await sendGmail(
+        gmail,
+        { to, subject: buildEmailQuoteSubject(quote), text: buildEmailQuoteBody(quote), html: buildEmailQuoteHtml(quote) },
+        fetchImpl,
+      );
+    } catch (e) {
+      const msg = (e as Error).message.slice(0, 500);
+      await this.ctx.db.prepare('UPDATE quotes SET email_error = ? WHERE id = ?').bind(msg, id).run();
+      throw Errors.badRequest(msg, 'EMAIL_SEND_FAILED');
+    }
+    await this.ctx.db
+      .prepare('UPDATE quotes SET email_sent_at = ?, email_sent_to = ?, email_error = NULL WHERE id = ?')
+      .bind(nowIso(), to, id)
+      .run();
+    await auditStmt(this.ctx, 'quote.email_sent', 'quotes', id, { to }).run();
+    return { sent: true, to, quote: (await this.getQuoteById(id))! };
+  }
+
   async getQuoteById(id: number): Promise<QuoteDetail | null> {
     const q = await this.ctx.db
       .prepare(
@@ -494,6 +535,9 @@ export class QuotesService {
       status: q.status,
       convertedSaleId: q.converted_sale_id,
       createdAt: q.created_at,
+      emailSentAt: q.email_sent_at ?? null,
+      emailSentTo: q.email_sent_to ?? null,
+      emailError: q.email_error ?? null,
       updatedAt: q.updated_at,
       items,
     };
@@ -594,7 +638,7 @@ export class QuotesService {
     const page = Math.max(1, query.page || 1);
     const pageSize = Math.min(100, Math.max(1, query.pageSize || 20));
     const offset = (page - 1) * pageSize;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = arTodayIso();
 
     const whereClauses: string[] = ['1=1'];
     const params: any[] = [];
@@ -766,6 +810,9 @@ export class QuotesService {
       status: q.status,
       convertedSaleId: q.converted_sale_id,
       createdAt: q.created_at,
+      emailSentAt: q.email_sent_at ?? null,
+      emailSentTo: q.email_sent_to ?? null,
+      emailError: q.email_error ?? null,
       updatedAt: q.updated_at,
       items: itemsByQuote.get(q.id) || [],
     }));
@@ -804,52 +851,52 @@ export class QuotesService {
 
     const now = nowIso();
 
-    // 1. Resolver los productIds para cada ítem
-    const saleItemsInput: { productId: number; quantity: number; expectedUnitPriceCents: number }[] = [];
+    // 1. Ítems: los del catálogo con el precio pactado en el presupuesto; los que no están en el
+    //    catálogo van como carga manual (la venta crea el artículo solo si se concreta).
+    const saleItemsInput: SaleCreateInput['items'] = quote.items.map((it) =>
+      it.productId
+        ? { productId: it.productId, quantity: it.quantity, expectedUnitPriceCents: it.unitPriceCents }
+        : {
+            isManual: true,
+            manualDescription: it.description.trim().slice(0, 200) || 'Repuesto de presupuesto',
+            manualBrand: it.brand?.trim().slice(0, 80) || null,
+            manualReason: `Presupuesto ${quote.quoteNumber}`,
+            quantity: it.quantity,
+            expectedUnitPriceCents: it.unitPriceCents,
+          },
+    );
 
-    for (const it of quote.items) {
-      let prodId = it.productId;
-
-      // Si el ítem no tiene producto asociado en catálogo, creamos uno al vuelo
-      if (!prodId) {
-        const generatedSku = it.sku || `COT-${Date.now().toString(36).slice(-4)}-${Math.random().toString(36).slice(2, 5)}`.toUpperCase();
-        const prodInsert = await this.ctx.db
-          .prepare(
-            `INSERT INTO products (
-              sku, name, brand, category_id, unit, price_cents, cost_cents, stock, min_stock, active, created_at, updated_at
-            ) VALUES (?, ?, ?, NULL, 'unidad', ?, NULL, ?, NULL, 1, ?, ?)`,
-          )
-          .bind(
-            generatedSku,
-            it.description.trim(),
-            it.brand?.trim() || null,
-            it.unitPriceCents,
-            it.quantity, // Stock inicial suficiente para la venta inmediata
-            now,
-            now,
-          )
-          .run();
-        prodId = prodInsert.meta.last_row_id;
-      }
-
-      saleItemsInput.push({
-        productId: prodId,
-        quantity: it.quantity,
-        expectedUnitPriceCents: it.unitPriceCents,
-      });
-    }
-
-    // 2. Crear la venta mediante el SalesService oficial
+    // 2. Crear la venta mediante el SalesService oficial. La clave fija por presupuesto evita
+    //    que un doble clic genere dos ventas.
     const salesService = new SalesService(this.ctx);
-    const idempotencyKey = `quote_conv_${id}_${Date.now()}`;
+    const idempotencyKey = `quote_conv_${id}`;
 
-    const sale = await salesService.createSale({
-      idempotencyKey,
-      paymentMethodId,
-      discountCents: quote.discountCents,
-      notes: `Venta originada de Presupuesto ${quote.quoteNumber} (${quote.customerName}${quote.vehiclePlate ? ` - ${quote.vehiclePlate}` : ''})`,
-      items: saleItemsInput,
-    });
+    let sale;
+    try {
+      sale = await salesService.createSale(
+      {
+        idempotencyKey,
+        paymentMethodId,
+        customerId: quote.customerId ?? null,
+        // Mismo total que el presupuesto: descuentos por renglón y, si se cotizó "+ IVA", el IVA como recargo.
+        discountCents: quote.discountCents,
+        surchargeCents: quote.includesTax ? 0 : quote.taxCents,
+        notes: `Venta originada de Presupuesto ${quote.quoteNumber} (${quote.customerName}${quote.vehiclePlate ? ` - ${quote.vehiclePlate}` : ''})${quote.includesTax ? '' : ' · Incluye IVA cotizado aparte'}`,
+        items: saleItemsInput,
+      },
+      // El precio del presupuesto se respeta mientras esté vigente; vencido, rige la lista actual.
+      { honorExpectedPrices: !quote.isExpired },
+    );
+    } catch (e: any) {
+      if (e?.code === 'PRICE_CHANGED') {
+        throw Errors.conflict(
+          'PRICE_CHANGED',
+          `El presupuesto ${quote.quoteNumber} está vencido y cambió el precio de un artículo. Actualizá el presupuesto con los precios de hoy antes de convertirlo.`,
+          e.details,
+        );
+      }
+      throw e;
+    }
 
     // 3. Marcar la cotización como convertida y acreditada, y vincular el cliente a la venta
     const updateBatch = [
@@ -857,13 +904,6 @@ export class QuotesService {
         .prepare('UPDATE quotes SET status = ?, follow_up_status = ?, converted_sale_id = ?, updated_at = ? WHERE id = ?')
         .bind('converted', 'accredited', sale.id, now, id),
     ];
-    if (quote.customerId) {
-      updateBatch.push(
-        this.ctx.db
-          .prepare('UPDATE sales SET customer_id = ? WHERE id = ?')
-          .bind(quote.customerId, sale.id),
-      );
-    }
     await this.ctx.db.batch(updateBatch);
 
     // Auditoría

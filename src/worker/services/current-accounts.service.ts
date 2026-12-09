@@ -14,7 +14,11 @@ import type {
   OverdueFollowUpItem,
   Client360Profile,
   ClientQuoteSummaryItem,
+  CutoffBalancesRequest,
+  CutoffBalancesResult,
+  CutoffBalanceResultRow,
 } from '../../shared/current-accounts';
+import { arTodayIso } from '../../shared/time';
 
 export class CurrentAccountsService {
   constructor(private ctx: ServiceContext) {}
@@ -251,68 +255,70 @@ export class CurrentAccountsService {
     customerBalances: CustomerAccountBalanceItem[];
     movements: AccountMovementDetail[];
   }> {
+    // Movimientos para el listado: los últimos 300, o todos los del cliente si se filtra por cliente.
+    const targetCustomer = query.customerName?.trim().toLowerCase() || null;
     const allRows = await this.ctx.db
       .prepare(
         `SELECT m.*, u.display_name AS user_name
          FROM customer_account_movements m
          JOIN users u ON u.id = m.user_id
+         ${targetCustomer ? 'WHERE lower(trim(m.customer_name)) = ?' : ''}
          ORDER BY m.created_at DESC, m.id DESC
-         LIMIT 300`,
+         LIMIT ${targetCustomer ? 2000 : 300}`,
       )
+      .bind(...(targetCustomer ? [targetCustomer] : []))
       .all<any>();
 
     const allMovements = (allRows.results || []).map((r) => this.mapMovementRow(r));
 
-    // Agrupar saldos por cliente
-    const balanceMap = new Map<string, CustomerAccountBalanceItem>();
-    let totalChequesReceivedCents = 0;
+    // Saldos calculados sobre TODOS los movimientos (no sobre el listado limitado).
+    const balanceRows = await this.ctx.db
+      .prepare(
+        `SELECT lower(trim(customer_name)) AS k,
+                MAX(customer_name) AS customer_name,
+                MAX(customer_id) AS customer_id,
+                MAX(customer_phone) AS customer_phone,
+                MAX(customer_cuit) AS customer_cuit,
+                SUM(CASE WHEN movement_type = 'commitment' THEN amount_cents ELSE 0 END) AS commitments,
+                SUM(CASE WHEN movement_type = 'receipt' THEN amount_cents ELSE 0 END) AS receipts,
+                COUNT(*) AS movements_count,
+                MAX(created_at) AS last_movement_at,
+                MIN(CASE WHEN movement_type = 'commitment' THEN promised_payment_date END) AS next_promised
+         FROM customer_account_movements
+         GROUP BY lower(trim(customer_name))`,
+      )
+      .all<any>();
 
-    for (const mov of allMovements) {
-      const key = mov.customerName.trim().toLowerCase();
-      let entry = balanceMap.get(key);
-      if (!entry) {
-        entry = {
-          customerName: mov.customerName,
-          customerId: mov.customerId,
-          customerPhone: mov.customerPhone,
-          customerCuit: mov.customerCuit,
-          totalCommitmentsCents: 0,
-          totalReceiptsCents: 0,
-          balanceCents: 0,
-          movementsCount: 0,
-          lastMovementAt: mov.createdAt,
-          nextPromisedDate: null,
-        };
-        balanceMap.set(key, entry);
-      }
+    const chequeRow = await this.ctx.db
+      .prepare(
+        `SELECT
+           COALESCE((SELECT SUM(json_extract(j.value, '$.amountCents'))
+                     FROM customer_account_movements m, json_each(m.payment_breakdown_json) j
+                     WHERE m.movement_type = 'receipt' AND m.payment_breakdown_json IS NOT NULL
+                       AND json_valid(m.payment_breakdown_json)
+                       AND json_extract(j.value, '$.format') = 'cheque'), 0)
+         + COALESCE((SELECT SUM(amount_cents) FROM customer_account_movements
+                     WHERE movement_type = 'receipt' AND payment_format = 'cheque'
+                       AND (payment_breakdown_json IS NULL OR NOT json_valid(payment_breakdown_json)
+                            OR json_array_length(payment_breakdown_json) = 0)), 0) AS total`,
+      )
+      .first<{ total: number }>();
+    const totalChequesReceivedCents = Number(chequeRow?.total || 0);
 
-      entry.movementsCount += 1;
-      if (!entry.customerPhone && mov.customerPhone) entry.customerPhone = mov.customerPhone;
-      if (!entry.customerCuit && mov.customerCuit) entry.customerCuit = mov.customerCuit;
-
-      if (mov.movementType === 'commitment') {
-        entry.totalCommitmentsCents += mov.amountCents;
-        if (mov.promisedPaymentDate) {
-          if (!entry.nextPromisedDate || mov.promisedPaymentDate < entry.nextPromisedDate) {
-            entry.nextPromisedDate = mov.promisedPaymentDate;
-          }
-        }
-      } else {
-        entry.totalReceiptsCents += mov.amountCents;
-        // Sumar cheques recibidos
-        if (mov.paymentBreakdown && mov.paymentBreakdown.length > 0) {
-          for (const b of mov.paymentBreakdown) {
-            if (b.format === 'cheque') totalChequesReceivedCents += b.amountCents;
-          }
-        } else if (mov.paymentFormat === 'cheque') {
-          totalChequesReceivedCents += mov.amountCents;
-        }
-      }
-
-      entry.balanceCents = entry.totalCommitmentsCents - entry.totalReceiptsCents;
-    }
-
-    const customerBalances = Array.from(balanceMap.values()).sort((a, b) => b.balanceCents - a.balanceCents);
+    const customerBalances: CustomerAccountBalanceItem[] = (balanceRows.results || [])
+      .map((r) => ({
+        customerName: r.customer_name,
+        customerId: r.customer_id ?? null,
+        customerPhone: r.customer_phone ?? null,
+        customerCuit: r.customer_cuit ?? null,
+        totalCommitmentsCents: Number(r.commitments || 0),
+        totalReceiptsCents: Number(r.receipts || 0),
+        balanceCents: Number(r.commitments || 0) - Number(r.receipts || 0),
+        movementsCount: Number(r.movements_count || 0),
+        lastMovementAt: r.last_movement_at,
+        nextPromisedDate: r.next_promised ?? null,
+      }))
+      .sort((x, y) => y.balanceCents - x.balanceCents);
 
     let totalReceivableCents = 0;
     let totalCreditInFavorCents = 0;
@@ -329,10 +335,6 @@ export class CurrentAccountsService {
 
     // Filtrar movimientos según búsqueda
     let filteredMovements = allMovements;
-    if (query.customerName && query.customerName.trim()) {
-      const target = query.customerName.trim().toLowerCase();
-      filteredMovements = filteredMovements.filter((m) => m.customerName.trim().toLowerCase() === target);
-    }
     if (query.movementType && query.movementType !== 'all') {
       filteredMovements = filteredMovements.filter((m) => m.movementType === query.movementType);
     }
@@ -359,6 +361,125 @@ export class CurrentAccountsService {
       customerBalances,
       movements: filteredMovements,
     };
+  }
+
+  /**
+   * Deja el saldo de cada cliente igual al de GestionFE el día del corte.
+   * Calcula el saldo actual (todos los movimientos) y registra solo la diferencia como
+   * ajuste, así no se duplica con saldos migrados antes. Repetirlo no cambia nada.
+   */
+  async reconcileCutoffBalances(input: CutoffBalancesRequest): Promise<CutoffBalancesResult> {
+    const [y, m, d] = input.cutoffDate.split('-');
+    const label = `${d}/${m}/${y}`;
+    const results: CutoffBalanceResultRow[] = [];
+    let newCustomers = 0;
+    let adjustmentsCount = 0;
+    let targetReceivableCents = 0;
+
+    for (const row of input.rows) {
+      const cuitDigits = (row.cuit || '').replace(/\D/g, '');
+      const usableCuit = cuitDigits.length === 11 && !/^0+$/.test(cuitDigits) ? cuitDigits : null;
+      let customer: { id: number; name: string } | null = null;
+      let matchedBy: CutoffBalanceResultRow['matchedBy'] = 'new';
+      if (usableCuit) {
+        customer = await this.ctx.db
+          .prepare(
+            `SELECT id, name FROM customers WHERE replace(replace(replace(cuit, '-', ''), ' ', ''), '.', '') = ? ORDER BY id LIMIT 1`,
+          )
+          .bind(usableCuit)
+          .first<{ id: number; name: string }>();
+        if (customer) matchedBy = 'cuit';
+      }
+      if (!customer) {
+        customer = await this.ctx.db
+          .prepare('SELECT id, name FROM customers WHERE lower(trim(name)) = lower(trim(?)) ORDER BY id LIMIT 1')
+          .bind(row.name)
+          .first<{ id: number; name: string }>();
+        if (customer) matchedBy = 'name';
+      }
+
+      const nameForMovements = customer?.name ?? row.name;
+      const bal = await this.ctx.db
+        .prepare(
+          `SELECT COALESCE(SUM(CASE WHEN movement_type = 'commitment' THEN amount_cents ELSE -amount_cents END), 0) AS b
+           FROM customer_account_movements
+           WHERE lower(trim(customer_name)) = lower(trim(?))`,
+        )
+        .bind(nameForMovements)
+        .first<{ b: number }>();
+      const current = Number(bal?.b || 0);
+      const adjustment = row.balanceCents - current;
+      const action: CutoffBalanceResultRow['action'] =
+        Math.abs(adjustment) < 1 ? 'none' : adjustment > 0 ? 'commitment' : 'receipt';
+      if (row.balanceCents > 0) targetReceivableCents += row.balanceCents;
+
+      let customerId = customer?.id ?? null;
+      if (input.commit && action !== 'none') {
+        if (!customerId) {
+          const now = nowIso();
+          const ins = await this.ctx.db
+            .prepare(
+              `INSERT INTO customers (name, customer_type, cuit, city, notes, created_at, updated_at)
+               VALUES (?, ?, ?, 'San Carlos de Bariloche', ?, ?, ?)`,
+            )
+            .bind(
+              row.name,
+              usableCuit && ['30', '33', '34'].includes(usableCuit.slice(0, 2)) ? 'empresa' : 'particular',
+              row.cuit?.trim() || null,
+              `Alta por saldos de corte GestionFE10 ${label}${row.legacyId ? ` (cliente #${row.legacyId})` : ''}.`,
+              now,
+              now,
+            )
+            .run();
+          customerId = Number(ins.meta.last_row_id);
+          newCustomers += 1;
+        }
+        const movementNumber = await this.getNextMovementNumber(action === 'commitment' ? 'CMP' : 'REC');
+        const note = `Ajuste de saldo al corte GestionFE10 del ${label}. Saldo en GestionFE: $ ${(row.balanceCents / 100).toFixed(2)}.`;
+        const res = await this.ctx.db
+          .prepare(
+            `INSERT INTO customer_account_movements (
+               movement_number, customer_id, customer_name, customer_cuit, movement_type,
+               items_summary, amount_cents, notes, user_id, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            movementNumber,
+            customerId,
+            nameForMovements,
+            row.cuit?.trim() || null,
+            action,
+            action === 'commitment' ? `Saldo de corte GestionFE10 ${label}` : null,
+            Math.abs(adjustment),
+            note,
+            this.ctx.user.id,
+            nowIso(),
+          )
+          .run();
+        await auditStmt(this.ctx, 'current_account.cutoff_adjustment', 'customer_account_movements', Number(res.meta.last_row_id), {
+          customer: nameForMovements,
+          currentCents: current,
+          targetCents: row.balanceCents,
+        }).run();
+        adjustmentsCount += 1;
+      } else if (action !== 'none') {
+        adjustmentsCount += 1;
+        if (!customerId) newCustomers += 1;
+      }
+
+      results.push({
+        name: row.name,
+        cuit: row.cuit ?? null,
+        matchedCustomerId: customerId,
+        matchedBy,
+        currentBalanceCents: current,
+        targetBalanceCents: row.balanceCents,
+        adjustmentCents: adjustment,
+        action,
+      });
+    }
+
+    return { committed: input.commit, rows: results, totals: { targetReceivableCents, adjustmentsCount, newCustomers } };
   }
 
   /**
@@ -598,7 +719,7 @@ export class CurrentAccountsService {
     clients: ClientDirectoryItem[];
     overdueFollowUps: OverdueFollowUpItem[];
   }> {
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = arTodayIso();
     const nowMs = Date.now();
 
     const [custRes, movRes, quoteRes, depRes, vehRes] = await Promise.all([
@@ -888,7 +1009,7 @@ export class CurrentAccountsService {
 
     if (!cust) throw Errors.notFound(`El cliente #${customerId}`);
 
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = arTodayIso();
     const nowMs = Date.now();
 
     const [vehRes, movRes, quoteRes, depRes, salesRes] = await Promise.all([

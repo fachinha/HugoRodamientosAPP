@@ -12,6 +12,7 @@ import { apiFetch } from '../api/client';
 import { formatDateTime } from '../../shared/time';
 import type { MovementListItem } from '../../worker/services/stock.service';
 import { useAuth } from '../context/AuthContext';
+import { arTodayIso } from '../../shared/time';
 
 export const MovementsPage: React.FC = () => {
   const { user } = useAuth();
@@ -62,7 +63,7 @@ export const MovementsPage: React.FC = () => {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `movimientos-stock-${new Date().toISOString().substring(0, 10)}.csv`;
+      link.download = `movimientos-stock-${arTodayIso()}.csv`;
       link.click();
       URL.revokeObjectURL(url);
     } catch (err: any) {

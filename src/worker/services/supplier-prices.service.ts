@@ -1,4 +1,5 @@
 import type { ServiceContext } from '../env';
+import { decryptSecret } from '../lib/secret-box';
 import { Errors } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
 import {
@@ -71,7 +72,7 @@ export class SupplierPricesService {
       leadTimeLabel: sup.lead_time_label ?? null,
       portalUrl: sup.portal_url ?? null,
       portalUser: sup.portal_user ?? null,
-      portalPass: sup.portal_pass ?? null,
+      portalPass: await decryptSecret(sup.portal_pass, this.ctx.portalCredentialsKey),
       hasCredentials: Boolean(sup.portal_url && sup.portal_user && sup.portal_pass),
       lastPriceSyncAt: sup.last_price_sync_at ?? null,
     };

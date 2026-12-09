@@ -29,6 +29,10 @@ import { Logo } from './Logo';
 import { CopilotDrawer } from './CopilotDrawer';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useOfflineSync } from '../offline/OfflineSyncProvider';
+import { useTutorial } from './OnboardingTutorial';
+import { ROLE_PRESETS, type RolePreset } from '../../shared/roles';
+import { GraduationCap } from 'lucide-react';
 import { formatDate } from '../../shared/time';
 import { apiFetch } from '../api/client';
 
@@ -38,7 +42,9 @@ interface LayoutProps {
 
 export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
   const { user, logout } = useAuth();
+  const tutorial = useTutorial();
   const { isOnline } = useNetworkStatus();
+  const offlineSync = useOfflineSync();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [exchangeRateUsd, setExchangeRateUsd] = useState<number>(1575);
   const [buyRateUsd, setBuyRateUsd] = useState<number>(1555);
@@ -176,7 +182,20 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
         <div className="bg-amber-600 text-white px-4 py-2 text-sm font-medium flex items-center justify-center gap-2 shadow-sm no-print sticky top-0 z-50">
           <WifiOff className="h-4 w-4 shrink-0 animate-pulse" />
           <span>
-            Sin conexión a internet. La confirmación de ventas y ajustes queda pausada para garantizar la consistencia del stock central.
+            Sin conexión. El punto de venta sigue cobrando con la copia local
+            {offlineSync.catalogCount > 0 ? ` (${offlineSync.catalogCount.toLocaleString('es-AR')} artículos)` : ''}; el resto de las pantallas necesita internet.
+            {offlineSync.pendingSales > 0 ? ` ${offlineSync.pendingSales} venta(s) esperando para subir.` : ''}
+          </span>
+        </div>
+      )}
+      {isOnline && (offlineSync.pendingSales > 0 || offlineSync.failedSales > 0 || offlineSync.catalogProgress !== null) && (
+        <div className="bg-slate-800 text-white px-4 py-1.5 text-xs font-medium flex items-center justify-center gap-2 no-print">
+          <span>
+            {offlineSync.catalogProgress !== null
+              ? `Preparando esta PC para trabajar sin conexión: ${offlineSync.catalogProgress.toLocaleString('es-AR')} artículos descargados...`
+              : offlineSync.pendingSales > 0
+                ? `Subiendo ${offlineSync.pendingSales} venta(s) hechas sin conexión...`
+                : `${offlineSync.failedSales} venta(s) sin conexión no se pudieron subir. Revisalas en Punto de Venta > Caja del Día.`}
           </span>
         </div>
       )}
@@ -230,10 +249,18 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-white truncate">{user?.displayName}</p>
                   <p className="text-[10px] text-slate-400 uppercase tracking-wider">
-                    {user?.role === 'admin' ? 'Administrador' : 'Vendedor'}
+                    {user?.rolePreset ? ROLE_PRESETS[user.rolePreset as RolePreset]?.label : user?.role === 'admin' ? 'Administrador' : 'Vendedor'}
                   </p>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={tutorial.open}
+                title="Ver tutorial"
+                className="p-1.5 text-slate-400 hover:text-orange-400 hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
+              >
+                <GraduationCap className="h-4 w-4" />
+              </button>
               <button
                 type="button"
                 onClick={handleLogout}
@@ -290,6 +317,9 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
               ))}
               <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
                 <span className="text-xs text-slate-400">{user?.displayName} ({user?.role})</span>
+                <button type="button" onClick={tutorial.open} className="text-xs text-orange-400 font-medium hover:underline">
+                  Ver tutorial
+                </button>
                 <button
                   type="button"
                   onClick={handleLogout}

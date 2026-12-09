@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { AppEnv, ServiceContext } from '../env';
-import { requireAuth, requireAdmin, getClientIp } from '../middleware/auth';
+import { requireAuth, requireAdmin, requireModule, getClientIp } from '../middleware/auth';
 import { ProductsService } from '../services/products.service';
 import { StockService } from '../services/stock.service';
 import { SalesService } from '../services/sales.service';
@@ -9,7 +9,7 @@ import { DashboardService } from '../services/dashboard.service';
 import { SettingsService } from '../services/settings.service';
 import { ImportExportService } from '../services/import-export.service';
 import { InvoicesService } from '../services/invoices.service';
-import { Errors, parseOrThrow } from '../lib/errors';
+import { AppError, Errors, parseOrThrow } from '../lib/errors';
 import { invalidateReadCache, invalidatePersistentCache } from '../lib/cache';
 import { resolveOpenAiConfig, maskApiKey } from '../lib/openai';
 import { resolveAnthropicConfig } from '../lib/anthropic';
@@ -24,6 +24,7 @@ import {
   saleCreateSchema,
   saleVoidSchema,
   saleReturnSchema,
+  discountApprovalSchema,
   saleListQuerySchema,
   alertsQuerySchema,
   settingsSchema,
@@ -39,6 +40,14 @@ import {
   formatWhatsAppPhone,
 } from '../../shared/schemas';
 import { QuotesService } from '../services/quotes.service';
+import { ArcaService, resolveArcaConfig } from '../services/arca.service';
+import { arcaInvoiceRequestSchema } from '../../shared/arca';
+import { cutoffBalancesRequestSchema } from '../../shared/current-accounts';
+import { CashService } from '../services/cash.service';
+import { cashCloseSchema } from '../../shared/cash';
+import { OfflineService } from '../services/offline.service';
+import { RelatedProductsService } from '../services/related-products.service';
+import { loadGmailConfig, startGmailOAuth, finishGmailOAuth, disconnectGmail } from '../lib/gmail-oauth';
 import { AnalyticsService } from '../services/analytics.service';
 import { CrmService } from '../services/crm.service';
 import { CopilotService } from '../services/copilot.service';
@@ -80,10 +89,33 @@ export const apiRoutes = new Hono<AppEnv>();
 apiRoutes.use('*', requireAuth);
 apiRoutes.use('*', async (c, next) => {
   const user = c.get('user');
+  // Clave inicial (igual al nombre de usuario): hasta que la cambie no puede usar nada más.
+  if (user?.mustChangePassword && c.req.path !== '/api/health') {
+    throw new AppError(403, 'PASSWORD_CHANGE_REQUIRED', 'Tenés que cambiar tu contraseña antes de seguir.');
+  }
   const allowed = user?.allowedModules;
   if (user && user.role !== 'admin' && Array.isArray(allowed) && allowed.length > 0) {
     const subPath = c.req.path.replace(/^\/api/, '');
     const has = (...mods: string[]) => mods.some((m) => allowed.includes(m));
+    const isGet = c.req.method === 'GET';
+    const deny = (label: string) => {
+      throw Errors.forbidden(`Tu usuario no tiene acceso al módulo ${label}.`);
+    };
+    if ((subPath.startsWith('/current-accounts') || subPath.startsWith('/deposits') || subPath.startsWith('/clients')) && !has('current-accounts')) {
+      deny('Clientes y cuentas corrientes');
+    }
+    if (subPath.startsWith('/quotes') && !has('quotes', 'current-accounts')) deny('Presupuestos');
+    if ((subPath.startsWith('/replenishment') || subPath.startsWith('/purchase-orders')) && !has('replenishment', 'alerts')) {
+      deny('Pedidos a Proveedores');
+    }
+    if (subPath.startsWith('/suppliers') && !has('replenishment', 'inventory', isGet ? 'products' : 'replenishment')) {
+      deny('Pedidos a Proveedores');
+    }
+    if (subPath.startsWith('/catalogs') && !has('catalogs')) deny('Catálogos Técnicos');
+    if (subPath.startsWith('/invoices') && !has('inventory')) deny('Inventario');
+    if (subPath.startsWith('/cash') && !has('pos')) deny('Punto de venta');
+    if (subPath.startsWith('/sales') && !has('pos')) deny('Punto de venta');
+    if (subPath.startsWith('/crm/') && !has('crm', 'current-accounts', 'quotes', 'pos')) deny('Clientes');
     if (subPath.startsWith('/dashboard') && !has('dashboard')) {
       throw Errors.forbidden('Tu usuario no tiene acceso al módulo Inicio.');
     }
@@ -132,6 +164,7 @@ function createCtx(c: any): ServiceContext {
     openaiModel: c.env.OPENAI_MODEL,
     anthropicApiKey: c.env.ANTHROPIC_API_KEY,
     anthropicModel: c.env.ANTHROPIC_MODEL,
+    portalCredentialsKey: c.env.PORTAL_CREDENTIALS_KEY,
   };
 }
 
@@ -184,6 +217,24 @@ apiRoutes.get('/products/by-code/:code', async (c) => {
     return c.json({ found: false, product: null });
   }
   return c.json({ found: true, product });
+});
+
+// Artículos relacionados (familias de productos + vínculos manuales)
+apiRoutes.get('/products/:id/related', async (c) => {
+  return c.json(await new RelatedProductsService(createCtx(c)).getRelated(Number(c.req.param('id'))));
+});
+
+apiRoutes.post('/products/:id/related', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { relatedProductId?: number };
+  const other = Number(body.relatedProductId);
+  if (!Number.isInteger(other) || other <= 0) throw Errors.badRequest('Falta el artículo a vincular.');
+  await new RelatedProductsService(createCtx(c)).link(Number(c.req.param('id')), other);
+  return c.json({ ok: true }, 201);
+});
+
+apiRoutes.delete('/products/:id/related/:otherId', async (c) => {
+  await new RelatedProductsService(createCtx(c)).unlink(Number(c.req.param('id')), Number(c.req.param('otherId')));
+  return c.json({ ok: true });
 });
 
 apiRoutes.get('/products/:id', async (c) => {
@@ -246,14 +297,14 @@ apiRoutes.get('/products/:id/movements', async (c) => {
   return c.json(data);
 });
 
-apiRoutes.post('/stock/entries', requireAdmin, async (c) => {
+apiRoutes.post('/stock/entries', requireModule('inventory'), async (c) => {
   const body = parseOrThrow(stockEntrySchema, await c.req.json());
   const service = new StockService(createCtx(c));
   const result = await service.registerEntry(body);
   return c.json(result, 201);
 });
 
-apiRoutes.post('/stock/adjustments', requireAdmin, async (c) => {
+apiRoutes.post('/stock/adjustments', requireModule('inventory'), async (c) => {
   const body = parseOrThrow(stockAdjustmentSchema, await c.req.json());
   const service = new StockService(createCtx(c));
   const result = await service.registerAdjustment(body);
@@ -283,6 +334,92 @@ apiRoutes.get('/sales/:id', async (c) => {
   const sale = await service.getSaleById(id);
   if (!sale) return c.json({ error: { code: 'NOT_FOUND', message: 'Venta no encontrada.' } }, 404);
   return c.json(sale);
+});
+
+// ---------------------------------------------------------------------------
+// Caja diaria y cierre por cajero/PC
+// ---------------------------------------------------------------------------
+apiRoutes.get('/cash/summary', async (c) => {
+  const date = c.req.query('date') || '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Errors.badRequest('Fecha inválida (AAAA-MM-DD).');
+  const user = c.get('user');
+  const terminalId = c.req.query('terminalId') || null;
+  // El vendedor solo ve su propia caja; el admin puede ver todo o filtrar por cajero.
+  const userIdParam = c.req.query('userId');
+  const userId = user.role === 'admin' ? (userIdParam ? Number(userIdParam) : null) : user.id;
+  return c.json(await new CashService(createCtx(c)).summary(date, { userId, terminalId }));
+});
+
+apiRoutes.post('/cash/closures', async (c) => {
+  const body = parseOrThrow(cashCloseSchema, await c.req.json());
+  return c.json(await new CashService(createCtx(c)).close(body), 201);
+});
+
+apiRoutes.get('/sync-issues', requireAdmin, async (c) => {
+  return c.json({ items: await new CashService(createCtx(c)).listSyncIssues(c.req.query('all') !== '1') });
+});
+
+apiRoutes.post('/sync-issues/:id/resolve', requireAdmin, async (c) => {
+  await new CashService(createCtx(c)).resolveSyncIssue(Number(c.req.param('id')));
+  return c.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Catálogo para el POS offline (sincronización incremental por PC)
+// ---------------------------------------------------------------------------
+apiRoutes.get('/offline/catalog', async (c) => {
+  const since = c.req.query('since') || '';
+  const afterId = Number(c.req.query('afterId') || 0);
+  const limit = Math.min(5000, Math.max(100, Number(c.req.query('limit') || 3000)));
+  return c.json(await new OfflineService(createCtx(c)).catalogPage(since, afterId, limit));
+});
+
+apiRoutes.get('/health', async (c) => c.json({ ok: true, time: new Date().toISOString() }));
+
+// ---------------------------------------------------------------------------
+// Facturación electrónica ARCA (ex AFIP)
+// ---------------------------------------------------------------------------
+function createArca(c: any): ArcaService {
+  return new ArcaService(createCtx(c), resolveArcaConfig(c.env));
+}
+
+apiRoutes.get('/arca/status', requireAdmin, async (c) => {
+  return c.json(await createArca(c).status());
+});
+
+apiRoutes.get('/arca/config', async (c) => {
+  const cfg = resolveArcaConfig(c.env);
+  const db = c.get('db') || c.env.DB;
+  const row = await db.prepare(`SELECT value FROM settings WHERE key = 'fiscal_issuer'`).first<{ value: string }>();
+  let issuer = null;
+  try {
+    issuer = row ? JSON.parse(row.value) : null;
+  } catch {
+    issuer = null;
+  }
+  return c.json({ environment: cfg.environment, configured: cfg.configured, cuit: cfg.cuit || null, ptoVta: cfg.ptoVta || null, issuer });
+});
+
+apiRoutes.get('/sales/:id/arca', async (c) => {
+  const id = Number(c.req.param('id'));
+  return c.json({ items: await createArca(c).listForSale(id) });
+});
+
+apiRoutes.post('/sales/:id/arca/invoice', async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = parseOrThrow(arcaInvoiceRequestSchema, await c.req.json());
+  return c.json(await createArca(c).emitInvoice(id, body), 201);
+});
+
+apiRoutes.post('/sales/:id/arca/credit-note', requireAdmin, async (c) => {
+  const id = Number(c.req.param('id'));
+  return c.json(await createArca(c).emitCreditNote(id), 201);
+});
+
+apiRoutes.post('/sales/discount-approval', async (c) => {
+  const body = parseOrThrow(discountApprovalSchema, await c.req.json());
+  const service = new SalesService(createCtx(c));
+  return c.json(await service.approveDiscount(body));
 });
 
 apiRoutes.post('/sales/:id/void', requireAdmin, async (c) => {
@@ -543,6 +680,7 @@ apiRoutes.post('/imports/products/commit', requireAdmin, async (c) => {
     rows: body.rows,
     updateExisting: body.updateExisting,
     skipInvalid: body.skipInvalid,
+    setStockToCutoff: body.setStockToCutoff,
   });
   return c.json(result);
 });
@@ -573,7 +711,7 @@ apiRoutes.get('/exports/movements.csv', requireAdmin, async (c) => {
 // ---------------------------------------------------------------------------
 // Facturas de proveedores (Ingreso inteligente con IA: PDF, JPEG, JPG y PNG)
 // ---------------------------------------------------------------------------
-apiRoutes.post('/invoices/parse', requireAdmin, async (c) => {
+apiRoutes.post('/invoices/parse', requireModule('inventory'), async (c) => {
   const formData = await c.req.formData();
   const file = formData.get('file');
 
@@ -626,14 +764,14 @@ apiRoutes.post('/invoices/parse', requireAdmin, async (c) => {
   return c.json(result);
 });
 
-apiRoutes.post('/invoices/confirm', requireAdmin, async (c) => {
+apiRoutes.post('/invoices/confirm', requireModule('inventory'), async (c) => {
   const body = parseOrThrow(invoiceConfirmRequestSchema, await c.req.json());
   const service = new InvoicesService(createCtx(c));
   const result = await service.confirmIntake(body);
   return c.json(result, 201);
 });
 
-apiRoutes.get('/invoices', requireAdmin, async (c) => {
+apiRoutes.get('/invoices', requireModule('inventory'), async (c) => {
   const page = c.req.query('page') ? Number(c.req.query('page')) : 1;
   const pageSize = c.req.query('pageSize') ? Number(c.req.query('pageSize')) : 20;
   const service = new InvoicesService(createCtx(c));
@@ -641,7 +779,7 @@ apiRoutes.get('/invoices', requireAdmin, async (c) => {
   return c.json(data);
 });
 
-apiRoutes.get('/invoices/:id', requireAdmin, async (c) => {
+apiRoutes.get('/invoices/:id', requireModule('inventory'), async (c) => {
   const id = Number(c.req.param('id'));
   const service = new InvoicesService(createCtx(c));
   const data = await service.getInvoiceById(id);
@@ -678,6 +816,49 @@ apiRoutes.get('/quotes/:id', async (c) => {
   const quote = await service.getQuoteById(id);
   if (!quote) throw Errors.notFound(`La cotización #${id}`);
   return c.json(quote);
+});
+
+apiRoutes.get('/mail/config', async (c) => {
+  const cfg = await loadGmailConfig(c.env, c.get('db') || c.env.DB);
+  return c.json({ configured: cfg.configured, sender: cfg.sender, connectedEmail: cfg.connectedEmail, canConnect: cfg.canConnect });
+});
+
+// "Conectar Gmail": el admin autoriza en Google y el sistema guarda la autorización cifrada.
+apiRoutes.get('/mail/oauth/start', requireAdmin, async (c) => {
+  const origin = new URL(c.req.url).origin;
+  try {
+    return c.json({ url: await startGmailOAuth(c.env, c.get('db') || c.env.DB, origin, c.get('user').id) });
+  } catch (e) {
+    throw Errors.badRequest((e as Error).message, 'GMAIL_NOT_READY');
+  }
+});
+
+apiRoutes.get('/mail/oauth/callback', requireAdmin, async (c) => {
+  const origin = new URL(c.req.url).origin;
+  try {
+    await finishGmailOAuth(
+      c.env,
+      c.get('db') || c.env.DB,
+      origin,
+      { code: c.req.query('code') ?? null, state: c.req.query('state') ?? null, error: c.req.query('error') ?? null },
+      c.get('user').id,
+    );
+    return c.redirect('/settings?gmail=ok');
+  } catch (e) {
+    return c.redirect(`/settings?gmail=error&msg=${encodeURIComponent((e as Error).message)}`);
+  }
+});
+
+apiRoutes.post('/mail/disconnect', requireAdmin, async (c) => {
+  await disconnectGmail(c.get('db') || c.env.DB);
+  return c.json({ ok: true });
+});
+
+apiRoutes.post('/quotes/:id/send-email', async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = (await c.req.json().catch(() => ({}))) as { to?: string };
+  const service = new QuotesService(createCtx(c));
+  return c.json(await service.sendQuoteEmail(id, await loadGmailConfig(c.env, c.get('db') || c.env.DB), body.to));
 });
 
 apiRoutes.put('/quotes/:id', async (c) => {
@@ -738,14 +919,14 @@ apiRoutes.get('/quotes/:id/whatsapp', async (c) => {
 // ---------------------------------------------------------------------------
 // Analítica de Rentabilidad y Rendimiento (Solo Admin)
 // ---------------------------------------------------------------------------
-apiRoutes.get('/analytics/store', requireAdmin, async (c) => {
+apiRoutes.get('/analytics/store', requireModule('crm'), async (c) => {
   const query = parseOrThrow(analyticsPeriodQuerySchema, c.req.query());
   const service = new AnalyticsService(createCtx(c));
   const data = await service.getStorePerformance(query);
   return c.json(data);
 });
 
-apiRoutes.get('/analytics/products', requireAdmin, async (c) => {
+apiRoutes.get('/analytics/products', requireModule('crm'), async (c) => {
   const query = parseOrThrow(analyticsPeriodQuerySchema, c.req.query());
   const page = Number(c.req.query('page')) || 1;
   const pageSize = Number(c.req.query('pageSize')) || 25;
@@ -757,7 +938,7 @@ apiRoutes.get('/analytics/products', requireAdmin, async (c) => {
   return c.json(data);
 });
 
-apiRoutes.get('/analytics/export', requireAdmin, async (c) => {
+apiRoutes.get('/analytics/export', requireModule('crm'), async (c) => {
   const query = parseOrThrow(analyticsPeriodQuerySchema, c.req.query());
   const service = new AnalyticsService(createCtx(c));
   const csv = await service.exportCsv(query);
@@ -877,6 +1058,22 @@ apiRoutes.post('/catalogs/ai-search', async (c) => {
 // ---------------------------------------------------------------------------
 // Bloque 2: Clientes (Ficha 360°, Cuentas Corrientes, Señas y Seguimientos Atrasados)
 // ---------------------------------------------------------------------------
+// Búsqueda rápida por CUIT/DNI para el POS (condición de IVA y nombre del cliente al facturar).
+apiRoutes.get('/customers/by-doc/:doc', async (c) => {
+  const digits = c.req.param('doc').replace(/\D/g, '');
+  if (digits.length < 7) return c.json({ found: false });
+  const db = c.get('db') || c.env.DB;
+  const row = await db
+    .prepare(
+      `SELECT id, name, cuit, iva_condition_id FROM customers
+       WHERE replace(replace(replace(cuit, '-', ''), ' ', ''), '.', '') = ? ORDER BY id LIMIT 1`,
+    )
+    .bind(digits)
+    .first<{ id: number; name: string; cuit: string; iva_condition_id: number | null }>();
+  if (!row) return c.json({ found: false });
+  return c.json({ found: true, customer: { id: row.id, name: row.name, cuit: row.cuit, ivaConditionId: row.iva_condition_id } });
+});
+
 apiRoutes.get('/clients/directory', async (c) => {
   const q = c.req.query('q');
   const filter = c.req.query('filter');
@@ -906,6 +1103,12 @@ apiRoutes.post('/current-accounts/commitments', async (c) => {
   const service = new CurrentAccountsService(createCtx(c));
   const created = await service.createCommitment(body);
   return c.json(created, 201);
+});
+
+apiRoutes.post('/current-accounts/cutoff-balances', requireAdmin, async (c) => {
+  const body = parseOrThrow(cutoffBalancesRequestSchema, await c.req.json());
+  const service = new CurrentAccountsService(createCtx(c));
+  return c.json(await service.reconcileCutoffBalances(body));
 });
 
 apiRoutes.post('/current-accounts/receipts', async (c) => {
