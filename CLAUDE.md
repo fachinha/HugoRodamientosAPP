@@ -82,3 +82,21 @@ A confirmar: `package.json` también tiene `deploy:prod` (`--env production`), p
 1. ARCA: probar en homologación con el certificado real y armar la factura impresa con datos fiscales.
 2. Payway: cupones del POS → `payway_reconciliations` + importar liquidaciones de Mi Payway.
 3. Conectores a portales web de proveedores (esperando URLs y credenciales).
+
+## Estado y pendientes (09/12/2026, al pasar de Claude app a Claude Code)
+Todo el trabajo está en la rama **`sistema-listo-para-corte`** (sin push todavía; `main` no se tocó).
+
+**Primero: deploy** con `powershell -ExecutionPolicy Bypass -File scripts\deploy-corte.ps1` (npm install, tests, migraciones local + Turso 0018–0023 con `scripts/migrate-turso.mjs`, PORTAL_CREDENTIALS_KEY, certificado ARCA si existe, `deploy:prod`, push). La primera corrida frenó solo por un test del Copiloto que llamaba a la IA real; ya corregido (vitest.config.ts vacía las claves).
+
+**Corte con GestionFE10 (hoy, en la PC1):**
+1. Exportar artículos con stock desde GestionFE (Artículos → Listados → Salida a Excel) o convertir los .tps de `C:\Gestion\Datos` con tps-to-csv (autorizado). Comparar con `scripts/compare_gestionfe_products.py` (Hugo dice que faltan VKMA) e importar con "Actualizar existentes" + "Stock de corte".
+2. Saldos de cuentas corrientes al corte: Cuentas corrientes → "Saldos de corte".
+3. Instalación de las 3 PC: impresora de tickets en COM3, lectores, Payway, Chrome con `--kiosk-printing`, nombre de cada caja, prueba sin internet. Ver docs/instalacion-pc-cobro.md.
+
+**ARCA:** certificado propio del sistema ya generado en `arca-sistema/` (hugo_arca.key + .csr, fuera de git; nunca commitear la clave). Hugo, con clave fiscal: subir el .csr en Administración de Certificados Digitales (alias hugorodamientosapp), delegar wsfe, y crear un punto de venta nuevo RECE (no compartir el 5 de GestionFE). Guardar el .crt en `arca-sistema/` y correr el script. Primera factura B chica real → verificar en "Mis Comprobantes" → recién ahí dejar de facturar en GestionFE.
+
+**Gmail (presupuestos por mail):** falta activar la verificación en 2 pasos en rodamientoshugo@gmail.com, crear el proyecto de Google Cloud con Gmail API + OAuth (pedir OK antes de crear credenciales) y tocar "Conectar Gmail" en Configuración. Ver docs/mail-gmail.md.
+
+**Conectores de precios:** los 7 programados (docs/conectores-proveedores.md). Probar cada uno después del deploy con las credenciales cargadas en cada proveedor (Pedidos a Proveedores → editar; quedan cifradas). Sin probar con sesión real desde el servidor: Icepar, Arcore (puerto 37001) y el login de los tres de búsqueda. Cedisa da precio de venta público: cargar el descuento del local. Confirmar con Lucas que la cuenta de Papierttei ("SOLAUT S.A.") es la correcta.
+
+**Reglas que pidió Lucas:** no commitear ni deployar sin que lo pida; nunca escribir contraseñas de portales en código, docs ni chat; no abrir `Certs/.../Cuit y Clave.txt` de GestionFE; textos de la app en español rioplatense, sin emojis.
