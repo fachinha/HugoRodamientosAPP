@@ -1,4 +1,4 @@
-# Publica el sistema en producción (Cloudflare + Turso). Correr desde la carpeta del proyecto, en PowerShell:
+﻿# Publica el sistema en producción (Cloudflare + Turso). Correr desde la carpeta del proyecto, en PowerShell:
 #   powershell -ExecutionPolicy Bypass -File scripts\deploy-corte.ps1
 # Pide lo que necesita y frena ante cualquier error.
 $ErrorActionPreference = 'Stop'

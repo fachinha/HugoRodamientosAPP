@@ -16,6 +16,17 @@ export default defineConfig(async () => {
           bindings: {
             TEST_MIGRATIONS: migrations,
             SETUP_TOKEN: 'cambiar-por-un-valor-aleatorio-largo',
+            // Los tests nunca llaman a servicios reales aunque .dev.vars tenga claves:
+            // la IA respondería lento (o cobraría) y Turso sería la base de producción.
+            GEMINI_API_KEY: '',
+            ANTHROPIC_API_KEY: '',
+            OPENAI_API_KEY: '',
+            TURSO_DATABASE_URL: '',
+            TURSO_AUTH_TOKEN: '',
+            ARCA_CERT: '',
+            ARCA_PRIVATE_KEY: '',
+            GMAIL_CLIENT_ID: '',
+            GMAIL_CLIENT_SECRET: '',
           },
         },
       }),
