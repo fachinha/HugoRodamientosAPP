@@ -9,7 +9,7 @@ import {
   ANTHROPIC_INVOICE_MODELS,
 } from '../lib/anthropic';
 import { isolateCanonicalPartCode } from '../../shared/partCodeUtils';
-import { findConnector, PortalHttp, PortalError, type PortalFile } from '../lib/portal-connectors';
+import { findConnector, findSearchConnector, searchCodes, PortalHttp, PortalError, type PortalFile, type SearchRow } from '../lib/portal-connectors';
 
 export interface PriceColumnMap {
   codeKey: string;
@@ -91,13 +91,57 @@ export class SupplierPricesService {
   async portalConnector(supplierId: number) {
     const info = await this.getPortalInfoForAdmin(supplierId);
     const c = findConnector(info.portalUrl, info.name);
+    const sc = c ? null : findSearchConnector(info.portalUrl, info.name);
+    const hasCreds = Boolean(info.portalUser && info.portalPass);
     return {
-      supported: Boolean(c),
-      connectorId: c?.id ?? null,
-      label: c?.label ?? null,
-      needsLogin: c?.needsLogin ?? false,
-      ready: Boolean(c) && (!c!.needsLogin || Boolean(info.portalUser && info.portalPass)),
+      supported: Boolean(c || sc),
+      /** 'file': baja la lista completa; 'search': busca artículo por artículo los códigos del local. */
+      mode: c ? ('file' as const) : sc ? ('search' as const) : null,
+      connectorId: c?.id ?? sc?.id ?? null,
+      label: c?.label ?? sc?.label ?? null,
+      needsLogin: c ? c.needsLogin : Boolean(sc),
+      ready: c ? !c.needsLogin || hasCreds : Boolean(sc) && hasCreds,
     };
+  }
+
+  /** Códigos de los artículos del local que se compran a este proveedor (para buscarlos en su portal). */
+  async portalCodes(supplierId: number): Promise<string[]> {
+    const sup = await this.ctx.db.prepare('SELECT id, name FROM suppliers WHERE id = ?').bind(supplierId).first<{ id: number; name: string }>();
+    if (!sup) throw Errors.notFound('El proveedor');
+    const rows = await this.ctx.db
+      .prepare(
+        `SELECT pso.supplier_code AS code, p.description2 AS d2
+         FROM product_supplier_options pso JOIN products p ON p.id = pso.product_id
+         WHERE pso.supplier_id = ? AND p.active = 1
+         UNION
+         SELECT p.supplier_code AS code, p.description2 AS d2
+         FROM products p
+         WHERE p.active = 1 AND lower(trim(p.supplier_name)) = lower(trim(?))
+         LIMIT 4000`,
+      )
+      .bind(sup.id, sup.name)
+      .all<{ code: string | null; d2: string | null }>();
+    const out = new Set<string>();
+    for (const r of rows.results) {
+      const code = (r.code || r.d2 || '').trim();
+      if (code.length >= 3) out.add(code);
+    }
+    return [...out];
+  }
+
+  /** Busca en el portal del proveedor una tanda de códigos (hasta 25 por pedido). */
+  async searchPortal(supplierId: number, codes: string[], fetchImpl: typeof fetch = fetch): Promise<{ rows: SearchRow[]; notFound: string[] }> {
+    const info = await this.getPortalInfoForAdmin(supplierId);
+    const sc = findSearchConnector(info.portalUrl, info.name);
+    if (!sc) throw Errors.badRequest('Este proveedor no tiene búsqueda automática.', 'NO_CONNECTOR');
+    const clean = [...new Set(codes.map((c) => String(c).trim()).filter((c) => c.length >= 2))].slice(0, 25);
+    try {
+      const search = await sc.open({ portalUrl: info.portalUrl, user: info.portalUser, pass: info.portalPass }, new PortalHttp(fetchImpl));
+      return await searchCodes(search, clean);
+    } catch (e) {
+      if (e instanceof PortalError) throw Errors.badRequest(e.message, 'PORTAL_ERROR');
+      throw Errors.badRequest(`No se pudo consultar ${sc.label}: ${(e as Error)?.message || 'error de conexión'}.`, 'PORTAL_ERROR');
+    }
   }
 
   /** Inicia sesión en el portal del proveedor con su cuenta y baja la lista de precios completa. */

@@ -32,4 +32,9 @@ Programados en `src/worker/lib/portal-connectors.ts` (botón **Traer lista del p
 
 Flujo: el Worker baja el archivo y lo devuelve; el navegador lo lee (Excel/CSV/ZIP) y lo manda por partes de 1.500 renglones a `ai-price-parse` (columnas detectadas una sola vez con IA; en listas grandes vuelven solo los artículos que coinciden con el catálogo). Después, la misma vista previa y "Aplicar".
 
-Pendientes: **Bramco** (login Laravel `POST /login`: _token, username, password), **Iturria** (`POST /api/usuarios/login` {username, password}, búsqueda `POST /api/productos/searchCatalogProducts`) y **Cedisa**: falta ver con sesión iniciada cómo responden las búsquedas para leer el precio.
+Por búsqueda (botón **Traer lista del portal**; busca los códigos de los artículos del local de ese proveedor, de a 20 por pedido y 4 a la vez, y se queda solo con el resultado del mismo código):
+- **Bramco**: login Laravel (`_token`, username, password) → `/catalogo/search/result/part?...&keyword=<código>`; tarjetas `.product-card` (marca = alt del logo).
+- **Iturria**: `POST /api/usuarios/login` {username, password} → token LoopBack de 64 caracteres en `Authorization` (sin "Bearer") → `POST /api/productos/searchCatalogProducts` {order:null, filter, page, pageSize, filterByStock:false}; precio = `preciolista`.
+- **Cedisa**: login Laravel (`_token`, email, password). La página de búsqueda trae el componente Livewire vacío; el listado sale de `POST /livewire/message/article.articulo-component` llamando `cargarListado` (con `X-CSRF-TOKEN` y `X-Livewire`). **Muestra "Precio venta público"**: cargar el descuento del local en el campo de descuento del proveedor para que el costo salga bien.
+
+Probado contra los portales reales desde el navegador (09/12/2026): lectores de Bramco y Cedisa, y API de Iturria.

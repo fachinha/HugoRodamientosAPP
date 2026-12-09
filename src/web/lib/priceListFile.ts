@@ -92,10 +92,11 @@ export async function parseRowsInChunks(
   rows: PriceRow[],
   opts: { supplierDiscountPct: number; targetMarginPct: number },
   onProgress?: (done: number, total: number) => void,
+  knownColumns: unknown = null,
 ): Promise<PricePreview> {
   const CHUNK = 1500;
   const big = rows.length > 3000;
-  let columnMap: unknown = null;
+  let columnMap: unknown = knownColumns;
   const merged: PricePreview = { aiEngineUsed: '', totalExtracted: 0, matchedCount: 0, unmatchedCount: 0, items: [] };
   for (let i = 0; i < rows.length; i += CHUNK) {
     let res: any;
@@ -140,3 +141,29 @@ export async function downloadPortalList(supplierId: number): Promise<{ buf: Arr
   const fileName = decodeURIComponent(res.headers.get('X-File-Name') || 'lista');
   return { buf: await res.arrayBuffer(), fileName };
 }
+
+/**
+ * Portales sin lista descargable: busca en el portal los códigos de los artículos del local, de a 20 por pedido.
+ * Devuelve los renglones encontrados con columnas fijas (Codigo, Descripcion, Marca, Precio).
+ */
+export async function searchPortalCodes(
+  supplierId: number,
+  onProgress?: (done: number, total: number, found: number) => void,
+): Promise<{ rows: PriceRow[]; notFound: number; total: number }> {
+  const { codes } = await apiFetch<{ codes: string[] }>(`/suppliers/${supplierId}/portal-codes`);
+  if (!codes.length) throw new Error('No hay artículos del local asociados a este proveedor para buscar en su portal.');
+  const rows: PriceRow[] = [];
+  let notFound = 0;
+  for (let i = 0; i < codes.length; i += 20) {
+    const res = await apiFetch<{ rows: PriceRow[]; notFound: string[] }>(`/suppliers/${supplierId}/portal-search`, {
+      method: 'POST',
+      body: JSON.stringify({ codes: codes.slice(i, i + 20) }),
+    });
+    rows.push(...res.rows);
+    notFound += res.notFound.length;
+    onProgress?.(Math.min(codes.length, i + 20), codes.length, rows.length);
+  }
+  return { rows, notFound, total: codes.length };
+}
+
+export const SEARCH_COLUMNS = { codeKey: 'Codigo', descKey: 'Descripcion', brandKey: 'Marca', priceKey: 'Precio' };

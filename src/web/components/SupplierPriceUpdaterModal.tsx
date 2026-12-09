@@ -15,7 +15,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
-import { rowsFromPriceFile, parseRowsInChunks, downloadPortalList } from '../lib/priceListFile';
+import { rowsFromPriceFile, parseRowsInChunks, downloadPortalList, searchPortalCodes, SEARCH_COLUMNS } from '../lib/priceListFile';
 import { formatARS } from '../../shared/money';
 import type { SupplierDetail } from '../../shared/replenishment';
 import type { ParsedSupplierPricePreviewItem } from '../../worker/services/supplier-prices.service';
@@ -60,7 +60,7 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const [connector, setConnector] = useState<{ supported: boolean; label: string | null; ready: boolean; needsLogin: boolean } | null>(null);
+  const [connector, setConnector] = useState<{ supported: boolean; mode: 'file' | 'search' | null; label: string | null; ready: boolean; needsLogin: boolean } | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
 
   const [previewResult, setPreviewResult] = useState<{
@@ -148,9 +148,22 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
     setParsing(true);
     setProgress(`Entrando al portal de ${connector?.label || 'el proveedor'} y bajando la lista...`);
     try {
-      const { buf, fileName } = await downloadPortalList(selectedSupplierId);
-      setSelectedFileName(fileName);
-      await analyzeListFile(buf, fileName);
+      if (connector?.mode === 'search') {
+        // Sin lista descargable: se buscan en el portal los artículos del local de este proveedor.
+        const found = await searchPortalCodes(selectedSupplierId, (done, total, ok) =>
+          setProgress(`Buscando en ${connector.label}: ${done} de ${total} artículos (${ok} encontrados)...`),
+        );
+        if (found.rows.length === 0) throw new Error(`No se encontró ninguno de los ${found.total} artículos en el portal de ${connector.label}.`);
+        setSelectedFileName(`${connector.label}: ${found.rows.length} de ${found.total} artículos encontrados`);
+        setProgress('Comparando con los precios del sistema...');
+        setPreviewResult(
+          await parseRowsInChunks(selectedSupplierId, found.rows, { supplierDiscountPct, targetMarginPct }, undefined, SEARCH_COLUMNS),
+        );
+      } else {
+        const { buf, fileName } = await downloadPortalList(selectedSupplierId);
+        setSelectedFileName(fileName);
+        await analyzeListFile(buf, fileName);
+      }
     } catch (err: any) {
       setErrorMsg(err.message || 'No se pudo traer la lista del portal.');
     } finally {
@@ -458,7 +471,9 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
                 <p className="font-bold text-slate-900 text-sm">Traer la lista desde el portal de {connector.label}</p>
                 <p className="text-[11px] text-slate-600">
                   {connector.ready
-                    ? 'El sistema entra con la cuenta del local, baja la lista completa y te muestra los cambios para confirmar.'
+                    ? connector.mode === 'search'
+                      ? 'El sistema entra con la cuenta del local, busca uno por uno los artículos que le comprás y te muestra los cambios para confirmar. Puede tardar unos minutos.'
+                      : 'El sistema entra con la cuenta del local, baja la lista completa y te muestra los cambios para confirmar.'
                     : 'Falta cargar el usuario y la clave del portal en este proveedor (Pedidos a Proveedores → editar).'}
                 </p>
               </div>

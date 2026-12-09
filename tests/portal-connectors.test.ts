@@ -157,3 +157,66 @@ describe('Análisis por partes de listas grandes', () => {
     expect(res.columnMap?.codeKey).toBe('Codigo');
   });
 });
+
+import { parseBramcoHtml, parseCedisaHtml, searchCodes, findSearchConnector, normCode } from '../src/worker/lib/portal-connectors';
+
+describe('Portales con búsqueda por artículo', () => {
+  it('Bramco: lee código, marca, descripción y precio de las tarjetas', () => {
+    const html = `
+      <div class="product-card"><div class="product-card__image"><img class="part-brand" alt="FAG" src="x.png"></div>
+      <div class="product-card__info"><div class="product-card__name"><div class="product-card__meta"><strong>6204-2RSR</strong></div>
+      <div class="d-block">RODAMIENTOS VARIOS</div><div class="product-card__features my-2"><div><small>FAG RODAMIENTO</small></div></div></div>
+      <div class="product-card__price product-card__price--current product-price-row">$ 7.201,91</div></div></div>
+      <div class="product-card"><div class="product-card__image"><img class="part-brand" alt="SACHS"></div>
+      <div class="product-card__info"><div class="product-card__meta"><strong>316 204</strong></div><div class="d-block">AMORTIGUADOR</div>
+      <div class="product-card__price product-card__price--current">$ 64.210,00</div></div></div>`;
+    expect(parseBramcoHtml(html)).toEqual([
+      { Codigo: '6204-2RSR', Marca: 'FAG', Descripcion: 'RODAMIENTOS VARIOS - FAG RODAMIENTO', Precio: '7.201,91' },
+      { Codigo: '316 204', Marca: 'SACHS', Descripcion: 'AMORTIGUADOR', Precio: '64.210,00' },
+    ]);
+  });
+
+  it('Cedisa: lee el listado que devuelve el componente', () => {
+    const html = `<div class="flex w-full flex-col"><p>FREMAX</p><p>DISCO DE FRENO DEL KIA BESTA (VENTILADO)</p>
+      <span>Cód. BD-0002</span><span>Stock actual : 0</span><span class="text-xs">$</span><span class="num">231.471,91</span>
+      <span>Precio venta público</span></div>`;
+    expect(parseCedisaHtml(html)).toEqual([
+      { Marca: 'FREMAX', Descripcion: 'DISCO DE FRENO DEL KIA BESTA (VENTILADO)', Codigo: 'BD-0002', Precio: '231.471,91' },
+    ]);
+  });
+
+  it('se queda solo con el resultado del mismo código (los portales devuelven parecidos)', async () => {
+    const res = await searchCodes(
+      async (code) => [
+        { Codigo: `${code}X`, Descripcion: 'otro', Marca: '', Precio: '1,00' },
+        { Codigo: code.replace('-', ' '), Descripcion: 'el pedido', Marca: '', Precio: '2,00' },
+      ],
+      ['VKMA-01244', 'BD-0002'],
+    );
+    expect(res.rows.map((r) => r.Descripcion)).toEqual(['el pedido', 'el pedido']);
+    expect(normCode('vkma 01244')).toBe('VKMA01244');
+  });
+
+  it('reconoce Bramco, Iturria y Cedisa', () => {
+    expect(findSearchConnector('https://www.bramco.com.ar', '')?.id).toBe('bramco');
+    expect(findSearchConnector(null, 'ITURRIA S.A.')?.id).toBe('iturria');
+    expect(findSearchConnector('cedisa.pwplus.com.ar', '')?.id).toBe('cedisa');
+  });
+
+  it('Iturria: inicia sesión y manda el token en Authorization', async () => {
+    const token = 'a'.repeat(64);
+    const impl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/usuarios/login')) return Response.json({ id: token, userId: 1 });
+      if (url.endsWith('/productos/searchCatalogProducts')) {
+        if (new Headers(init?.headers).get('Authorization') !== token) return new Response('{}', { status: 401 });
+        const body = JSON.parse(String(init?.body));
+        return Response.json({ data: [{ codigodearticulo: body.filter, descripcion: 'Filtro de aire', preciolista: '143434.18' }] });
+      }
+      return new Response('no', { status: 404 });
+    }) as typeof fetch;
+    const conn = findSearchConnector(null, 'Iturria')!;
+    const search = await conn.open({ portalUrl: null, user: 'hugo', pass: 'x' }, new PortalHttp(impl));
+    expect(await search('LX7761')).toEqual([{ Codigo: 'LX7761', Descripcion: 'Filtro de aire', Marca: '', Precio: '143434.18' }]);
+  });
+});

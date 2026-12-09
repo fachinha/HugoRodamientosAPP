@@ -280,3 +280,231 @@ export function findConnector(portalUrl: string | null, supplierName: string): P
   }
   return PORTAL_CONNECTORS.find((c) => c.matches(host, supplierName || '')) ?? null;
 }
+
+// ===========================================================================
+// Portales sin lista descargable: se busca artículo por artículo (solo los códigos de Hugo de ese proveedor).
+
+export interface SearchRow {
+  Codigo: string;
+  Descripcion: string;
+  Marca: string;
+  Precio: string;
+}
+
+export interface SearchConnector {
+  id: string;
+  label: string;
+  matches: (host: string, supplierName: string) => boolean;
+  /** Inicia sesión y devuelve una función que busca un código. */
+  open: (creds: PortalCredentials, http: PortalHttp) => Promise<(code: string) => Promise<SearchRow[]>>;
+}
+
+/** Para comparar códigos sin espacios, guiones ni puntos. */
+export function normCode(s: string): string {
+  return s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function stripTags(html: string): string {
+  return decodeEntities(html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' | '))
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/(\s*\|\s*)+/g, ' | ');
+}
+
+async function laravelFormLogin(
+  http: PortalHttp,
+  loginUrl: string,
+  fields: Record<string, string>,
+  portal: string,
+): Promise<void> {
+  const { text } = await http.text(loginUrl);
+  const token = htmlInputValue(text, '_token');
+  if (!token) throw new PortalError(`No se pudo abrir la página de ingreso de ${portal}.`);
+  const { res, text: after } = await http.text(loginUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: loginUrl },
+    body: new URLSearchParams({ _token: token, ...fields }).toString(),
+  });
+  if (res.url?.endsWith('/login') || /name=["']password["']/i.test(after)) {
+    throw new PortalError(`${portal} no aceptó el usuario o la clave.`);
+  }
+}
+
+// Bramco (Laravel): resultados en tarjetas .product-card con código, descripción, marca y precio.
+const bramco: SearchConnector = {
+  id: 'bramco',
+  label: 'Bramco',
+  matches: (host, name) => host.includes('bramco') || /bramco/i.test(name),
+  async open(creds, http) {
+    const { user, pass } = requireCreds(creds, 'Bramco');
+    const base = 'https://www.bramco.com.ar';
+    await laravelFormLogin(http, `${base}/login`, { username: user, password: pass, remember: 'on' }, 'Bramco');
+    return async (code) => {
+      const { text } = await http.text(
+        `${base}/catalogo/search/result/part?part_id=&mode=search_part&keyword=${encodeURIComponent(code)}`,
+      );
+      return parseBramcoHtml(text);
+    };
+  },
+};
+
+export function parseBramcoHtml(html: string): SearchRow[] {
+  const rows: SearchRow[] = [];
+  // Cada tarjeta empieza con la imagen (logo de la marca) y sigue con los datos.
+  const parts = html.split(/class=["'][^"']*product-card__image/).slice(1);
+  const clean = (s: string | undefined) => stripTags(s ?? '').replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+  for (const part of parts) {
+    const code = part.match(/product-card__meta[\s\S]*?<strong[^>]*>([\s\S]*?)<\/strong>/)?.[1];
+    const price = part.match(/product-card__price--current[^>]*>([\s\S]*?)<\/div>/)?.[1];
+    if (!code || !price) continue;
+    const brandTag = part.match(/<img[^>]*class=["'][^"']*part-brand[^"']*["'][^>]*>/)?.[0] ?? '';
+    const brand = brandTag.match(/alt=["']([^"']*)["']/)?.[1] ?? '';
+    const kind = part.match(/class=["']d-block["'][^>]*>([\s\S]*?)<\/div>/)?.[1];
+    const detail = part.match(/product-card__features[\s\S]*?<small[^>]*>([\s\S]*?)<\/small>/)?.[1];
+    rows.push({
+      Codigo: clean(code),
+      Descripcion: [clean(kind), clean(detail)].filter(Boolean).join(' - ').slice(0, 250),
+      Marca: decodeEntities(brand).trim(),
+      Precio: clean(price).replace(/[$\s]/g, ''),
+    });
+  }
+  return rows;
+}
+
+// Iturria (API LoopBack): el token va en el encabezado Authorization tal cual.
+const iturria: SearchConnector = {
+  id: 'iturria',
+  label: 'Iturria',
+  matches: (host, name) => host.includes('iturria') || /iturria/i.test(name),
+  async open(creds, http) {
+    const { user, pass } = requireCreds(creds, 'Iturria');
+    const api = 'https://catalogodigital-api.iturria.com.ar/api';
+    const login = await http.request(`${api}/usuarios/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', Origin: 'https://catalogodigital.iturria.com.ar' },
+      body: JSON.stringify({ username: user, password: pass }),
+    });
+    const body = await login.text();
+    if (!login.ok) throw new PortalError(`Iturria no aceptó el usuario o la clave (${login.status}).`);
+    let token: string | null = null;
+    try {
+      const j = JSON.parse(body);
+      token = j?.id || j?.token || j?.data?.id || j?.data?.token || j?.data?.accessToken?.id || null;
+    } catch {
+      /* se busca abajo */
+    }
+    if (!token) token = body.match(/"([A-Za-z0-9]{64})"/)?.[1] ?? null;
+    if (!token) throw new PortalError('Iturria no devolvió la sesión.');
+    return async (code) => {
+      const res = await http.request(`${api}/productos/searchCatalogProducts`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: token!, Origin: 'https://catalogodigital.iturria.com.ar' },
+        body: JSON.stringify({ order: null, filter: code, page: 1, pageSize: 12, filterByStock: false }),
+      });
+      if (res.status === 401) throw new PortalError('Iturria cerró la sesión.');
+      const j: any = await res.json().catch(() => ({}));
+      return (Array.isArray(j?.data) ? j.data : []).map((p: any) => ({
+        Codigo: String(p.codigodearticulo ?? ''),
+        Descripcion: String(p.descripcion ?? p.descripcioncatalogo ?? ''),
+        Marca: String(p.marca ?? p.marcaarticulo ?? ''),
+        Precio: String(p.preciolista ?? ''),
+      }));
+    };
+  },
+};
+
+// Cedisa (Laravel + Livewire): muestra "Precio venta público"; el costo sale con el descuento del proveedor.
+const cedisa: SearchConnector = {
+  id: 'cedisa',
+  label: 'Cedisa',
+  matches: (host, name) => host.includes('cedisa') || /cedisa/i.test(name),
+  async open(creds, http) {
+    const { user, pass } = requireCreds(creds, 'Cedisa');
+    const base = 'https://cedisa.pwplus.com.ar';
+    await laravelFormLogin(http, `${base}/login`, { email: user, password: pass }, 'Cedisa');
+    return async (code) => {
+      // La página trae el componente Livewire vacío; el listado se pide aparte (método cargarListado).
+      const { text: page } = await http.text(`${base}/articulos/search?t=${encodeURIComponent(code)}`);
+      const csrf = page.match(/<meta[^>]*name=["']csrf-token["'][^>]*content=["']([^"']+)["']/i)?.[1];
+      let component: any = null;
+      for (const m of page.matchAll(/wire:initial-data=["']([^"']+)["']/g)) {
+        try {
+          const data = JSON.parse(decodeEntities(m[1]));
+          if (data?.fingerprint?.name === 'article.articulo-component') {
+            component = data;
+            break;
+          }
+        } catch {
+          /* otro componente */
+        }
+      }
+      if (!csrf || !component) {
+        if (/name=["']password["']/i.test(page)) throw new PortalError('Cedisa cerró la sesión.');
+        return [];
+      }
+      const res = await http.request(`${base}/livewire/message/article.articulo-component`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/html, application/xhtml+xml',
+          'X-Livewire': 'true',
+          'X-CSRF-TOKEN': csrf,
+          Referer: `${base}/articulos/search?t=${encodeURIComponent(code)}`,
+        },
+        body: JSON.stringify({
+          fingerprint: component.fingerprint,
+          serverMemo: component.serverMemo,
+          updates: [{ type: 'callMethod', payload: { id: Math.random().toString(36).slice(2, 6), method: 'cargarListado', params: [] } }],
+        }),
+      });
+      const j: any = await res.json().catch(() => ({}));
+      return parseCedisaHtml(String(j?.effects?.html ?? ''));
+    };
+  },
+};
+
+export function parseCedisaHtml(html: string): SearchRow[] {
+  const text = stripTags(html);
+  const rows: SearchRow[] = [];
+  // "MARCA | DESCRIPCION | Cód. CODIGO | ... | $ | 231.471,91 | Precio venta público"
+  const re = /\|\s*([^|]{1,40}?)\s*\|\s*([^|]{3,250}?)\s*\|\s*C[oó]d\.\s*([^|]+?)\s*\|[^$]{0,200}?\$\s*\|?\s*([\d.]+,\d{2})\s*\|\s*Precio venta p/gi;
+  for (const m of text.matchAll(re)) {
+    rows.push({ Marca: m[1].trim(), Descripcion: m[2].trim(), Codigo: m[3].trim(), Precio: m[4] });
+  }
+  return rows;
+}
+
+export const SEARCH_CONNECTORS: SearchConnector[] = [bramco, iturria, cedisa];
+
+export function findSearchConnector(portalUrl: string | null, supplierName: string): SearchConnector | null {
+  let host = '';
+  try {
+    host = portalUrl ? new URL(portalUrl.startsWith('http') ? portalUrl : `https://${portalUrl}`).host.toLowerCase() : '';
+  } catch {
+    host = (portalUrl || '').toLowerCase();
+  }
+  return SEARCH_CONNECTORS.find((c) => c.matches(host, supplierName || '')) ?? null;
+}
+
+/** Busca varios códigos (de a 4 a la vez) y se queda solo con los resultados del mismo código. */
+export async function searchCodes(search: (code: string) => Promise<SearchRow[]>, codes: string[]): Promise<{ rows: SearchRow[]; notFound: string[] }> {
+  const rows: SearchRow[] = [];
+  const notFound: string[] = [];
+  let i = 0;
+  const worker = async () => {
+    while (i < codes.length) {
+      const code = codes[i++];
+      const want = normCode(code);
+      try {
+        const found = (await search(code)).filter((r) => normCode(r.Codigo) === want);
+        if (found.length) rows.push(found[0]);
+        else notFound.push(code);
+      } catch (e) {
+        if (e instanceof PortalError) throw e;
+        notFound.push(code);
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  return { rows, notFound };
+}
