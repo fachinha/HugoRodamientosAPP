@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { ImportExportService } from '../src/worker/services/import-export.service';
 import { tableToImportRows, normalizeImportCode, parseImportQty, mapImportColumns } from '../src/shared/productImport';
+import { planRecode, isSameArticle, catalogPrefix } from '../src/shared/productRecode';
 
 const db = (env as any).DB as D1Database;
 let svc: ImportExportService;
@@ -163,5 +164,76 @@ describe('Importación de clientes de GestionFE', () => {
     // Segunda vez: no crea nada nuevo.
     const again = await svc.commitCustomerImport(parsed.rows as any);
     expect(again).toEqual({ created: 0, updated: 4, skipped: 0 });
+  });
+});
+
+describe('Corrección de códigos contra GestionFE', () => {
+  const file = [
+    { code: '3', name: 'TURBO' },
+    { code: '9269', name: 'BUJE PARRILLA GOL' },
+    { code: '500', name: 'RULEMAN 6205 2RS SKF' },
+    { code: '777', name: 'RETEN 30X47X7' },
+    { code: '800', name: 'ARTICULO NUEVO' },
+  ];
+  const products = [
+    { id: 1, sku: '3', name: 'RETEN 30x47x7', supplierName: null, stock: 2 }, // propio con código cambiado
+    { id: 2, sku: '9269', name: '9269 BUJE BRAZO', brand: 'DBH', supplierName: 'DBH', stock: 0 }, // catálogo que choca
+    { id: 3, sku: '500', name: 'Rulemán 6205-2RS SKF', supplierName: null, stock: 4 }, // mismo artículo
+    { id: 4, sku: '030', name: '030-VANE REFORMA', brand: 'VANE', supplierName: 'Alfa Rodamientos', stock: 0 }, // catálogo, no choca
+    { id: 5, sku: '4321', name: 'PROPIO CON STOCK', brand: 'SKF', supplierName: 'Movimiento', stock: 3 }, // no está en el archivo
+  ];
+
+  it('compara descripciones con tolerancia', () => {
+    expect(isSameArticle('Rulemán 6205-2RS SKF', 'RULEMAN 6205 2RS SKF')).toBe(true);
+    expect(isSameArticle('TURBO', '62202-2RS -15x35x14 MKW')).toBe(false);
+    expect(catalogPrefix({ brand: 'Corteco S.A.', supplierName: null })).toBe('CORTECOSA');
+  });
+
+  it('libera los códigos: catálogo a MARCA-código, propio a ANT- y luego a su código de GestionFE', () => {
+    const plan = planRecode(file, products);
+    expect(plan.sameArticle).toBe(1);
+    expect(plan.missingInSystem).toBe(2);
+    expect(plan.conflicts.map((c) => [c.sku, c.tempSku, c.finalSku])).toEqual([
+      ['3', 'ANT-3', '777'], // el retén está en GestionFE con el código 777
+      ['9269', 'DBH-9269', null],
+    ]);
+    const reserved = planRecode(file, products, { reserveNumericCodes: true });
+    // Reservar: el "030" sin stock se mueve; el "4321" con stock no se toca.
+    expect(reserved.conflicts.map((c) => c.tempSku)).toEqual(['ANT-3', 'DBH-9269', 'VANE-030']);
+  });
+
+  it('el servidor cambia códigos solo si siguen como estaban y el nuevo está libre; repetir no hace nada', async () => {
+    const a = await db.prepare(`INSERT INTO products (sku, name, price_cents, supplier_name) VALUES ('91001', 'CAT A', 100, 'DBH') RETURNING id`).first<any>();
+    const b = await db.prepare(`INSERT INTO products (sku, name, price_cents) VALUES ('91002', 'PROPIO B', 100) RETURNING id`).first<any>();
+    await db.prepare(`INSERT INTO products (sku, name, price_cents) VALUES ('DBH-91003', 'OCUPA', 100)`).run();
+    const c = await db.prepare(`INSERT INTO products (sku, name, price_cents, supplier_name) VALUES ('91003', 'CAT C', 100, 'DBH') RETURNING id`).first<any>();
+    const items = [
+      { id: a.id, fromSku: '91001', toSku: 'DBH-91001' },
+      { id: b.id, fromSku: '99999', toSku: 'ANT-91002' }, // ya no tiene ese código
+      { id: c.id, fromSku: '91003', toSku: 'DBH-91003' }, // código tomado
+    ];
+    const r = await svc.recodeProducts(items);
+    expect(r.changed).toBe(1);
+    expect(r.skipped.map((s) => s.id)).toEqual([b.id, c.id]);
+    expect((await svc.recodeProducts([items[0]])).already).toBe(1);
+    expect((await db.prepare(`SELECT sku FROM products WHERE id = ?`).bind(a.id).first<any>()).sku).toBe('DBH-91001');
+  });
+
+  it('con ceros de más no toma un artículo de catálogo, y el export por páginas recorre todo', async () => {
+    await db.prepare(`INSERT INTO products (sku, name, price_cents, supplier_name) VALUES ('0555', 'CAT 0555', 100, 'Alfa')`).run();
+    const p = await svc.previewImport([{ sku: '555', nombre: 'GESTION 555', precio_venta: '10' }] as any);
+    expect(p.existingSkuCount).toBe(0);
+    expect(p.newSkuCount).toBe(1);
+
+    const total = (await db.prepare(`SELECT count(*) n FROM products WHERE sku NOT GLOB '*[^0-9]*'`).first<any>()).n;
+    let after = 0;
+    let seen = 0;
+    for (;;) {
+      const page = await svc.exportProductsPage(after, 3, false, true);
+      seen += page.items.length;
+      if (page.nextAfterId === null) break;
+      after = page.nextAfterId;
+    }
+    expect(seen).toBe(total);
   });
 });

@@ -25,6 +25,7 @@ import {
   saleCreateSchema,
   saleVoidSchema,
   saleAddItemsSchema,
+  productRecodeSchema,
   saleReturnSchema,
   discountApprovalSchema,
   saleListQuerySchema,
@@ -716,6 +717,26 @@ apiRoutes.post('/imports/customers/preview', requireAdmin, async (c) => {
 apiRoutes.post('/imports/customers/commit', requireAdmin, async (c) => {
   const body = parseOrThrow(customerImportSchema, await c.req.json());
   return c.json(await new ImportExportService(createCtx(c)).commitCustomerImport(body.rows, body.rowOffset));
+});
+
+apiRoutes.post('/products/recode', requireAdmin, async (c) => {
+  const body = parseOrThrow(productRecodeSchema, await c.req.json());
+  const service = new ImportExportService(createCtx(c));
+  return c.json(await service.recodeProducts(body.items));
+});
+
+apiRoutes.get('/exports/products/page', requireAdmin, async (c) => {
+  const q = parseOrThrow(
+    z.object({
+      afterId: z.coerce.number().int().min(0).default(0),
+      limit: z.coerce.number().int().min(1).max(3000).default(2000),
+      own: z.enum(['0', '1']).default('0'),
+      numeric: z.enum(['0', '1']).default('0'),
+    }),
+    c.req.query(),
+  );
+  const service = new ImportExportService(createCtx(c));
+  return c.json(await service.exportProductsPage(q.afterId, q.limit, q.own === '1', q.numeric === '1'));
 });
 
 apiRoutes.get('/exports/products.csv', requireAdmin, async (c) => {

@@ -557,3 +557,16 @@ export * from './current-accounts';
 export * from './replenishment';
 export * from './finance-and-padron';
 
+
+export const productRecodeSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        id: z.number().int().positive(),
+        fromSku: z.string().trim().min(1).max(64),
+        toSku: z.string().trim().min(1).max(64),
+      }),
+    )
+    .min(1)
+    .max(300, 'Máximo 300 cambios de código por envío'),
+});

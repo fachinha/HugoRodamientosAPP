@@ -179,17 +179,19 @@ export class ImportExportService {
     // Artículos que ya están en la base (el código puede estar guardado con ceros a la izquierda).
     const lookups = new Set<string>();
     for (const p of parsed) if (p.sku) for (const v of codeVariants(p.sku)) lookups.add(v);
-    const found = await this.selectIn<{ id: number; sku: string; stock: number }>(
+    const found = await this.selectIn<{ id: number; sku: string; stock: number; supplier_name: string | null }>(
       Array.from(lookups),
-      (ph) => `SELECT id, sku, stock FROM products WHERE sku IN (${ph})`,
+      (ph) => `SELECT id, sku, stock, supplier_name FROM products WHERE sku IN (${ph})`,
     );
     const bySku = new Map(found.map((f) => [f.sku.toLowerCase(), f]));
     for (const p of parsed) {
       if (!p.sku) continue;
       for (const v of codeVariants(p.sku)) {
         const hit = bySku.get(v.toLowerCase());
-        if (hit) {
-          p.existing = hit;
+        // Con ceros de más solo se toma un artículo propio: "010" de un catálogo de proveedor
+        // es otro artículo que el "10" de GestionFE.
+        if (hit && (v === p.sku || !hit.supplier_name)) {
+          p.existing = { id: hit.id, sku: hit.sku, stock: hit.stock };
           break;
         }
       }
@@ -540,6 +542,118 @@ export class ImportExportService {
   /**
    * Exporta productos en formato CSV estándar.
    */
+  /**
+   * Cambia el código (SKU) de artículos existentes, para la corrección contra GestionFE.
+   * Solo cambia si el artículo todavía tiene `fromSku` y el código nuevo está libre; un reintento no hace nada.
+   */
+  async recodeProducts(items: { id: number; fromSku: string; toSku: string }[]) {
+    const ids = items.map((i) => String(i.id));
+    const current = new Map(
+      (await this.selectIn<{ id: number; sku: string }>(ids, (ph) => `SELECT id, sku FROM products WHERE id IN (${ph})`)).map((r) => [r.id, r.sku]),
+    );
+    const taken = new Map(
+      (
+        await this.selectIn<{ id: number; sku: string }>(
+          items.map((i) => i.toSku),
+          (ph) => `SELECT id, sku FROM products WHERE sku IN (${ph})`,
+        )
+      ).map((r) => [r.sku.toLowerCase(), r.id]),
+    );
+
+    const stmts: D1PreparedStatement[] = [];
+    const skipped: { id: number; reason: string }[] = [];
+    let changed = 0;
+    let already = 0;
+    const now = nowIso();
+    for (const it of items) {
+      const sku = current.get(it.id);
+      if (sku === undefined) {
+        skipped.push({ id: it.id, reason: 'El artículo no existe.' });
+        continue;
+      }
+      if (sku.toLowerCase() === it.toSku.toLowerCase()) {
+        already++;
+        continue;
+      }
+      if (sku.toLowerCase() !== it.fromSku.toLowerCase()) {
+        skipped.push({ id: it.id, reason: `Ahora tiene el código ${sku}, no ${it.fromSku}.` });
+        continue;
+      }
+      const holder = taken.get(it.toSku.toLowerCase());
+      if (holder !== undefined && holder !== it.id) {
+        skipped.push({ id: it.id, reason: `El código ${it.toSku} ya es de otro artículo.` });
+        continue;
+      }
+      taken.set(it.toSku.toLowerCase(), it.id);
+      stmts.push(
+        this.ctx.db.prepare(`UPDATE products SET sku = ?, updated_at = ? WHERE id = ? AND sku = ?`).bind(it.toSku, now, it.id, sku),
+      );
+      changed++;
+    }
+    if (stmts.length > 0) {
+      stmts.push(
+        auditStmt(this.ctx, 'products.recode', 'products', null, {
+          changes: items.filter((i) => !skipped.some((s) => s.id === i.id)).map((i) => [i.id, i.fromSku, i.toSku]),
+        }),
+      );
+      await this.ctx.db.batch(stmts);
+    }
+    return { changed, already, skipped };
+  }
+
+  /**
+   * Una página del catálogo (por id), para exportar o comparar sin pasar el límite de CPU del Worker:
+   * con más de 100.000 artículos el CSV entero en un solo pedido se corta.
+   */
+  async exportProductsPage(afterId: number, limit: number, ownOnly: boolean, numericOnly = false) {
+    const rows = await this.ctx.db
+      .prepare(
+        `SELECT p.id, p.sku, p.name, p.brand, c.name AS category, p.unit, p.price_cents, p.cost_cents,
+                p.stock, p.min_stock, p.target_stock, p.active, p.supplier_name, p.description2
+         FROM products p
+         LEFT JOIN categories c ON c.id = p.category_id
+         WHERE p.id > ? ${ownOnly ? 'AND p.supplier_name IS NULL' : ''} ${numericOnly ? "AND p.sku NOT GLOB '*[^0-9]*'" : ''}
+         ORDER BY p.id ASC
+         LIMIT ?`,
+      )
+      .bind(afterId, limit)
+      .all<any>();
+    const list = rows.results;
+    const barcodes = new Map<number, string>();
+    if (list.length > 0) {
+      const bc = await this.ctx.db
+        .prepare(
+          `SELECT product_id, code FROM product_barcodes
+           WHERE active = 1 AND product_id BETWEEN ? AND ?
+           ORDER BY is_primary DESC`,
+        )
+        .bind(list[0].id, list[list.length - 1].id)
+        .all<{ product_id: number; code: string }>();
+      for (const b of bc.results) if (!barcodes.has(b.product_id)) barcodes.set(b.product_id, b.code);
+    }
+    const isAdmin = this.ctx.user.role === 'admin';
+    return {
+      items: list.map((r) => ({
+        id: r.id as number,
+        sku: r.sku as string,
+        name: r.name as string,
+        brand: (r.brand as string | null) ?? null,
+        category: (r.category as string | null) ?? null,
+        unit: r.unit as string,
+        priceCents: r.price_cents as number,
+        costCents: isAdmin ? ((r.cost_cents as number | null) ?? null) : null,
+        stock: r.stock as number,
+        minStock: r.min_stock as number,
+        targetStock: (r.target_stock as number | null) ?? null,
+        active: r.active === 1,
+        supplierName: (r.supplier_name as string | null) ?? null,
+        description2: (r.description2 as string | null) ?? null,
+        barcode: barcodes.get(r.id) ?? null,
+      })),
+      nextAfterId: list.length === limit ? (list[list.length - 1].id as number) : null,
+    };
+  }
+
   async exportProductsCsv(): Promise<string> {
     const rows = await this.ctx.db
       .prepare(

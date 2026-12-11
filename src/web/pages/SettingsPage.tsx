@@ -25,6 +25,8 @@ import { JOB_ROLE_LABELS, type JobRole } from '../../shared/schemas';
 import { arTodayIso } from '../../shared/time';
 import { tableToImportRows } from '../../shared/productImport';
 import { readTableFromFile } from '../lib/readTable';
+import { ProductRecodeCard } from '../components/ProductRecodeCard';
+import { fetchAllProducts, productsToCsv } from '../lib/productPages';
 import { CustomerImportCard } from '../components/CustomerImportCard';
 
 /** Filas por pedido: la revisión es liviana; la importación escribe y va en partes más chicas. */
@@ -390,18 +392,24 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const handleExportProducts = async () => {
+  const [exporting, setExporting] = useState<string | null>(null);
+  const handleExportProducts = async (ownOnly: boolean) => {
+    if (exporting) return;
     try {
-      const csv = await apiFetch<string>('/exports/products.csv');
+      setExporting('Preparando...');
+      const list = await fetchAllProducts({ ownOnly, onProgress: (n) => setExporting(`${n.toLocaleString('es-AR')} artículos...`) });
+      const csv = productsToCsv(list, true);
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `catalogo-productos-${arTodayIso()}.csv`;
+      link.download = `${ownOnly ? 'articulos-propios' : 'catalogo-completo'}-${arTodayIso()}.csv`;
       link.click();
       URL.revokeObjectURL(url);
     } catch (err: any) {
       alert(err.message);
+    } finally {
+      setExporting(null);
     }
   };
 
@@ -1104,22 +1112,42 @@ export const SettingsPage: React.FC = () => {
       {activeTab === 'import' && isAdmin && (
         <div className="space-y-6">
           {/* Exportación */}
-          <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 flex items-center justify-between">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Exportar catálogo completo de productos</h3>
+              <h3 className="text-sm font-bold text-slate-900">Exportar productos</h3>
               <p className="text-xs text-slate-500">
-                Descarga un archivo CSV con todos los artículos, códigos de barra, precios, costos y stock actual.
+                Archivo CSV con códigos, códigos de barra, precios, costos y stock. "Artículos propios" deja afuera los catálogos de
+                proveedores.
               </p>
+              {exporting && (
+                <p className="text-xs text-slate-600 mt-1 flex items-center gap-1.5">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Descargando {exporting}
+                </p>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={handleExportProducts}
-              className="inline-flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-lg shadow-xs cursor-pointer"
-            >
-              <Download className="h-4 w-4" />
-              <span>Descargar CSV</span>
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={!!exporting}
+                onClick={() => handleExportProducts(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white text-xs font-semibold rounded-lg shadow-xs cursor-pointer active:scale-96"
+              >
+                <Download className="h-4 w-4" />
+                <span>Artículos propios</span>
+              </button>
+              <button
+                type="button"
+                disabled={!!exporting}
+                onClick={() => handleExportProducts(false)}
+                className="inline-flex items-center gap-2 px-4 py-2 border border-slate-300 hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer active:scale-96"
+              >
+                <Download className="h-4 w-4" />
+                <span>Todo, con catálogos</span>
+              </button>
+            </div>
           </div>
+
+          <ProductRecodeCard />
 
           {/* Importación */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 space-y-4">
