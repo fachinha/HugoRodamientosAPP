@@ -1,6 +1,7 @@
 import type { ServiceContext } from '../env';
 import { parseMoneyToCents } from '../../shared/money';
 import { normalizeCode, isValidCode } from '../../shared/barcode';
+import { codeVariants, normalizeImportCode, parseImportQty } from '../../shared/productImport';
 import { auditStmt, nowIso } from '../lib/db';
 import { Errors } from '../lib/errors';
 
@@ -16,7 +17,10 @@ export interface ImportPreviewResult {
   validRowsCount: number;
   invalidRowsCount: number;
   existingSkuCount: number;
+  newSkuCount: number;
   existingBarcodeCount: number;
+  /** Filas con stock negativo (se importan con stock 0). */
+  negativeStockCount: number;
   issues: ImportRowIssue[];
   previewSample: {
     rowNumber: number;
@@ -29,196 +33,214 @@ export interface ImportPreviewResult {
   }[];
 }
 
+interface ParsedImportRow {
+  rowNumber: number;
+  sku: string;
+  name: string;
+  barcode: string | null;
+  /** null = sin precio en el archivo (en existentes se conserva el actual). */
+  priceCents: number | null;
+  costCents: number | null;
+  /** null = el archivo no trae stock para esta fila. */
+  stock: number | null;
+  negativeStock: boolean;
+  minStock: number | null;
+  targetStock: number | null;
+  brand: string | null;
+  category: string | null;
+  description: string | null;
+  unit: string | null;
+  valid: boolean;
+  existing: { id: number; sku: string; stock: number } | null;
+}
+
+const text = (v: unknown) => {
+  if (v === undefined || v === null) return null;
+  const s = String(v).trim();
+  return s === '' ? null : s;
+};
+
 export class ImportExportService {
   constructor(private ctx: ServiceContext) {}
 
   /**
-   * Valida fila por fila el archivo de importación y detecta duplicados en el archivo y en la base.
+   * Consulta `IN (...)` por partes. Turso acepta listas largas (menos pedidos por request);
+   * D1 local tiene tope de 100 parámetros, así que si la primera parte grande falla se baja a 90.
    */
-  async previewImport(rows: Record<string, any>[]): Promise<ImportPreviewResult> {
+  private async selectIn<T>(values: string[], sql: (ph: string) => string): Promise<T[]> {
+    const out: T[] = [];
+    let size = 500;
+    for (let i = 0; i < values.length; ) {
+      const chunk = values.slice(i, i + size);
+      try {
+        const res = await this.ctx.db.prepare(sql(chunk.map(() => '?').join(','))).bind(...chunk).all<T>();
+        out.push(...(res.results || []));
+        i += chunk.length;
+      } catch (e) {
+        if (size <= 90) throw e;
+        size = 90;
+      }
+    }
+    return out;
+  }
+
+  /** Valida las filas y busca en la base los artículos que ya existen (también con ceros a la izquierda). */
+  private async parseRows(rows: Record<string, any>[], rowOffset = 0) {
     const issues: ImportRowIssue[] = [];
-    const seenSkusInFile = new Set<string>();
-    const seenBarcodesInFile = new Set<string>();
+    const seenSkus = new Set<string>();
+    const seenBarcodes = new Set<string>();
 
-    const skusToCheck: string[] = [];
-    const barcodesToCheck: string[] = [];
-
-    // 1. Análisis sintáctico de cada fila
-    const parsedRows = rows.map((r, idx) => {
-      const rowNumber = idx + 2; // Considerando cabecera en fila 1
-      const rawSku = String(r.sku || r.SKU || r.codigo_interno || '').trim();
-      const rawName = String(r.nombre || r.name || r.descripcion_corta || '').trim();
-      const rawBarcode = r.codigo_barras || r.barcode || r.codigo || null;
-      const barcode = rawBarcode ? normalizeCode(String(rawBarcode)) : null;
-
+    const parsed: ParsedImportRow[] = rows.map((r, idx) => {
+      const rowNumber = rowOffset + idx + 2; // fila 1 = encabezados
+      const hasOwnSku = r.sku !== undefined || r.SKU !== undefined || r.codigo_interno !== undefined;
+      const sku = normalizeImportCode(r.sku ?? r.SKU ?? r.codigo_interno ?? (hasOwnSku ? '' : r.codigo) ?? '');
+      const name = String(r.nombre ?? r.name ?? r.descripcion_corta ?? (r.nombre === undefined ? r.descripcion : '') ?? '').trim();
+      const rawBarcode = r.codigo_barras ?? r.barcode ?? (hasOwnSku ? r.codigo : null);
+      const barcode = text(rawBarcode) ? normalizeCode(String(rawBarcode)) : null;
       let valid = true;
+      const issue = (field: string, message: string) => {
+        issues.push({ rowNumber, sku: sku || undefined, field, message });
+        valid = false;
+      };
 
-      if (!rawSku) {
-        issues.push({ rowNumber, field: 'sku', message: 'El SKU es obligatorio.' });
-        valid = false;
-      } else if (!isValidCode(rawSku)) {
-        issues.push({ rowNumber, sku: rawSku, field: 'sku', message: 'El SKU contiene caracteres inválidos.' });
-        valid = false;
-      } else {
-        const skuLower = rawSku.toLowerCase();
-        if (seenSkusInFile.has(skuLower)) {
-          issues.push({ rowNumber, sku: rawSku, field: 'sku', message: `SKU repetido dentro del archivo: "${rawSku}".` });
-          valid = false;
-        } else {
-          seenSkusInFile.add(skuLower);
-          skusToCheck.push(rawSku);
-        }
-      }
+      if (!sku) issue('sku', 'El código (SKU) es obligatorio.');
+      else if (!isValidCode(sku)) issue('sku', 'El código contiene caracteres inválidos.');
+      else if (seenSkus.has(sku.toLowerCase())) issue('sku', `Código repetido dentro del archivo: "${sku}".`);
+      else seenSkus.add(sku.toLowerCase());
 
-      if (!rawName) {
-        issues.push({ rowNumber, sku: rawSku, field: 'nombre', message: 'El nombre es obligatorio.' });
-        valid = false;
-      }
+      if (!name) issue('nombre', 'El nombre o descripción es obligatorio.');
 
       if (barcode) {
-        if (!isValidCode(barcode)) {
-          issues.push({ rowNumber, sku: rawSku, field: 'codigo_barras', message: 'Código de barras inválido.' });
-          valid = false;
-        } else if (seenBarcodesInFile.has(barcode)) {
-          issues.push({
-            rowNumber,
-            sku: rawSku,
-            field: 'codigo_barras',
-            message: `Código de barras repetido dentro del archivo: "${barcode}".`,
-          });
-          valid = false;
-        } else {
-          seenBarcodesInFile.add(barcode);
-          barcodesToCheck.push(barcode);
-        }
+        if (!isValidCode(barcode)) issue('codigo_barras', 'Código de barras inválido.');
+        else if (seenBarcodes.has(barcode)) issue('codigo_barras', `Código de barras repetido dentro del archivo: "${barcode}".`);
+        else seenBarcodes.add(barcode);
       }
 
       const priceRaw = r.precio_venta ?? r.precio ?? r.price;
-      const priceCents = parseMoneyToCents(priceRaw);
-      if (priceCents === null || priceCents < 0) {
-        issues.push({
-          rowNumber,
-          sku: rawSku,
-          field: 'precio_venta',
-          message: 'El precio de venta es obligatorio y debe ser un importe válido en pesos.',
-        });
-        valid = false;
+      let priceCents: number | null = null;
+      if (text(priceRaw) !== null) {
+        priceCents = parseMoneyToCents(priceRaw);
+        if (priceCents === null || priceCents < 0) issue('precio_venta', 'El precio de venta no es un importe válido en pesos.');
       }
 
       const costRaw = r.costo ?? r.cost;
-      const costCents = costRaw !== undefined && costRaw !== null && String(costRaw).trim() !== '' ? parseMoneyToCents(costRaw) : null;
-      if (costRaw && costCents === null) {
-        issues.push({ rowNumber, sku: rawSku, field: 'costo', message: 'El costo contiene un formato numérico inválido.' });
-        valid = false;
+      let costCents: number | null = null;
+      if (text(costRaw) !== null) {
+        costCents = parseMoneyToCents(costRaw);
+        if (costCents === null) issue('costo', 'El costo contiene un formato numérico inválido.');
       }
 
-      const stockRaw = r.stock_inicial ?? r.stock ?? 0;
-      const stock = Number(stockRaw);
-      if (isNaN(stock) || stock < 0 || !Number.isInteger(stock)) {
-        issues.push({ rowNumber, sku: rawSku, field: 'stock_inicial', message: 'El stock inicial debe ser un entero >= 0.' });
-        valid = false;
+      const stockRaw = r.stock_inicial ?? r.stock;
+      let stock: number | null = null;
+      let negativeStock = false;
+      if (text(stockRaw) !== null) {
+        const q = parseImportQty(stockRaw);
+        if (q === null) issue('stock', 'El stock no es un número.');
+        else if (q < 0) {
+          negativeStock = true;
+          stock = 0;
+        } else stock = Math.floor(q);
       }
 
-      const minStockRaw = r.stock_minimo ?? r.min_stock;
-      const minStock = minStockRaw !== undefined && minStockRaw !== null && String(minStockRaw).trim() !== '' ? Number(minStockRaw) : null;
-      if (minStockRaw && (isNaN(minStock!) || minStock! < 0 || !Number.isInteger(minStock!))) {
-        issues.push({ rowNumber, sku: rawSku, field: 'stock_minimo', message: 'El stock mínimo debe ser un entero >= 0.' });
-        valid = false;
-      }
-
-      const targetStockRaw = r.stock_objetivo ?? r.target_stock;
-      const targetStock = targetStockRaw !== undefined && targetStockRaw !== null && String(targetStockRaw).trim() !== '' ? Number(targetStockRaw) : null;
+      const qtyField = (raw: unknown, field: string, label: string) => {
+        if (text(raw) === null) return null;
+        const q = parseImportQty(raw);
+        if (q === null || q < 0) {
+          issue(field, `El ${label} debe ser un número mayor o igual a 0.`);
+          return null;
+        }
+        return Math.floor(q);
+      };
+      const minStock = qtyField(r.stock_minimo ?? r.min_stock, 'stock_minimo', 'stock mínimo');
+      const targetStock = qtyField(r.stock_objetivo ?? r.target_stock, 'stock_objetivo', 'stock objetivo');
 
       return {
         rowNumber,
-        sku: rawSku,
-        name: rawName,
+        sku,
+        name: name.slice(0, 200),
         barcode,
-        brand: r.marca ? String(r.marca).trim() : null,
-        category: r.categoria ? String(r.categoria).trim() : null,
-        description: r.descripcion ? String(r.descripcion).trim() : null,
-        unit: r.unidad ? String(r.unidad).trim() : 'unidad',
-        priceCents: priceCents ?? 0,
+        priceCents,
         costCents,
         stock,
+        negativeStock,
         minStock,
         targetStock,
+        brand: text(r.marca ?? r.brand),
+        category: text(r.categoria)?.slice(0, 80) ?? null,
+        description: r.nombre !== undefined || r.name !== undefined ? text(r.descripcion) : null,
+        unit: text(r.unidad)?.slice(0, 20) ?? null,
         valid,
+        existing: null,
       };
     });
 
-    // 2. Comprobar existencia en base de datos para SKU y códigos de barra
-    const existingSkusInDb = new Set<string>();
-    if (skusToCheck.length > 0) {
-      // Chunk de a 50 para límites de parámetros
-      for (let i = 0; i < skusToCheck.length; i += 50) {
-        const chunk = skusToCheck.slice(i, i + 50);
-        const placeholders = chunk.map(() => '?').join(',');
-        const rowsInDb = await this.ctx.db
-          .prepare(`SELECT sku FROM products WHERE sku IN (${placeholders}) COLLATE NOCASE`)
-          .bind(...chunk)
-          .all<{ sku: string }>();
-        rowsInDb.results.forEach((r) => existingSkusInDb.add(r.sku.toLowerCase()));
+    // Artículos que ya están en la base (el código puede estar guardado con ceros a la izquierda).
+    const lookups = new Set<string>();
+    for (const p of parsed) if (p.sku) for (const v of codeVariants(p.sku)) lookups.add(v);
+    const found = await this.selectIn<{ id: number; sku: string; stock: number }>(
+      Array.from(lookups),
+      (ph) => `SELECT id, sku, stock FROM products WHERE sku IN (${ph})`,
+    );
+    const bySku = new Map(found.map((f) => [f.sku.toLowerCase(), f]));
+    for (const p of parsed) {
+      if (!p.sku) continue;
+      for (const v of codeVariants(p.sku)) {
+        const hit = bySku.get(v.toLowerCase());
+        if (hit) {
+          p.existing = hit;
+          break;
+        }
+      }
+      if (p.valid && !p.existing && p.priceCents === null) {
+        issues.push({ rowNumber: p.rowNumber, sku: p.sku, field: 'precio_venta', message: 'Artículo nuevo sin precio de venta.' });
+        p.valid = false;
       }
     }
 
-    const existingBarcodesInDb = new Set<string>();
-    if (barcodesToCheck.length > 0) {
-      for (let i = 0; i < barcodesToCheck.length; i += 50) {
-        const chunk = barcodesToCheck.slice(i, i + 50);
-        const placeholders = chunk.map(() => '?').join(',');
-        const bRows = await this.ctx.db
-          .prepare(`SELECT code FROM product_barcodes WHERE active = 1 AND code IN (${placeholders})`)
-          .bind(...chunk)
-          .all<{ code: string }>();
-        bRows.results.forEach((r) => existingBarcodesInDb.add(r.code));
-      }
-    }
+    const barcodes = parsed.filter((p) => p.barcode).map((p) => p.barcode!);
+    const existingBarcodes = new Set(
+      (
+        await this.selectIn<{ code: string }>(
+          barcodes,
+          (ph) => `SELECT code FROM product_barcodes WHERE active = 1 AND code IN (${ph})`,
+        )
+      ).map((b) => b.code),
+    );
 
-    let existingSkuCount = 0;
-    let existingBarcodeCount = 0;
+    return { parsed, issues, existingBarcodes };
+  }
 
-    const previewSample = parsedRows.slice(0, 10).map((r) => {
-      const isExistingSku = existingSkusInDb.has(r.sku.toLowerCase());
-      if (isExistingSku) existingSkuCount++;
-      if (r.barcode && existingBarcodesInDb.has(r.barcode)) existingBarcodeCount++;
-
-      let status: 'new' | 'existing_sku' | 'invalid' = 'new';
-      if (!r.valid) status = 'invalid';
-      else if (isExistingSku) status = 'existing_sku';
-
-      return {
-        rowNumber: r.rowNumber,
-        sku: r.sku,
-        name: r.name,
-        barcode: r.barcode || undefined,
-        price: `$ ${(r.priceCents / 100).toFixed(2)}`,
-        stock: r.stock,
-        status,
-      };
-    });
-
-    // Contar totales en toda la lista
-    let validCount = 0;
-    let invalidCount = 0;
-    parsedRows.forEach((r) => {
-      if (r.valid) validCount++;
-      else invalidCount++;
-    });
-
+  /**
+   * Valida el archivo sin tocar la base: errores por fila, cuántos ya existen y cuántos son nuevos.
+   */
+  async previewImport(rows: Record<string, any>[], rowOffset = 0): Promise<ImportPreviewResult> {
+    const { parsed, issues, existingBarcodes } = await this.parseRows(rows, rowOffset);
+    const valid = parsed.filter((p) => p.valid);
     return {
       totalRows: rows.length,
-      validRowsCount: validCount,
-      invalidRowsCount: invalidCount,
-      existingSkuCount,
-      existingBarcodeCount,
-      issues: issues.slice(0, 100), // Primeras 100 alertas
-      previewSample,
+      validRowsCount: valid.length,
+      invalidRowsCount: parsed.length - valid.length,
+      existingSkuCount: valid.filter((p) => p.existing).length,
+      newSkuCount: valid.filter((p) => !p.existing).length,
+      existingBarcodeCount: parsed.filter((p) => p.barcode && existingBarcodes.has(p.barcode)).length,
+      negativeStockCount: parsed.filter((p) => p.negativeStock).length,
+      issues: issues.slice(0, 100),
+      previewSample: parsed.slice(0, 10).map((p) => ({
+        rowNumber: p.rowNumber,
+        sku: p.sku,
+        name: p.name,
+        barcode: p.barcode || undefined,
+        price: p.priceCents === null ? '(sin precio)' : `$ ${(p.priceCents / 100).toFixed(2)}`,
+        stock: p.stock ?? 0,
+        status: !p.valid ? 'invalid' : p.existing ? 'existing_sku' : 'new',
+      })),
     };
   }
 
   /**
-   * Aplica la importación a la base de datos de manera controlada y por lotes.
+   * Aplica la importación por lotes. En existentes solo pisa los datos que trae el archivo
+   * (una columna vacía o ausente conserva lo guardado; un costo 0 no pisa el costo).
+   * Con `setStockToCutoff` el stock queda igual al del archivo (negativos en 0) con un ajuste en el kardex.
    */
   async commitImport(params: {
     rows: Record<string, any>[];
@@ -226,172 +248,147 @@ export class ImportExportService {
     skipInvalid: boolean;
     /** Corte de sistema: deja el stock de los existentes igual al del archivo, con un ajuste en el kardex. */
     setStockToCutoff?: boolean;
-  }): Promise<{ imported: number; updated: number; skipped: number; stockAdjusted: number }> {
-    const preview = await this.previewImport(params.rows);
-    if (preview.invalidRowsCount > 0 && !params.skipInvalid) {
+    rowOffset?: number;
+  }): Promise<{ imported: number; updated: number; skipped: number; stockAdjusted: number; negativeStockZeroed: number }> {
+    const { parsed } = await this.parseRows(params.rows, params.rowOffset ?? 0);
+    const invalidCount = parsed.filter((p) => !p.valid).length;
+    if (invalidCount > 0 && !params.skipInvalid) {
       throw Errors.badRequest(
-        `El archivo contiene ${preview.invalidRowsCount} fila(s) con errores. Corregilas o activá "Omitir filas inválidas".`,
+        `El archivo contiene ${invalidCount} fila(s) con errores. Corregilas o activá "Omitir filas inválidas".`,
       );
     }
 
+    const db = this.ctx.db;
     const now = nowIso();
     let imported = 0;
     let updated = 0;
-    let skipped = 0;
+    let skipped = invalidCount;
     let stockAdjusted = 0;
+    let negativeStockZeroed = 0;
+    const rows = parsed.filter((p) => p.valid);
 
-    for (const r of params.rows) {
-      const rawSku = String(r.sku || r.SKU || r.codigo_interno || '').trim();
-      const rawName = String(r.nombre || r.name || r.descripcion_corta || '').trim();
-      const rawBarcode = r.codigo_barras || r.barcode || r.codigo || null;
-      const barcode = rawBarcode ? normalizeCode(String(rawBarcode)) : null;
-
-      const priceCents = parseMoneyToCents(r.precio_venta ?? r.precio ?? r.price);
-      if (!rawSku || !rawName || priceCents === null || priceCents < 0) {
-        skipped++;
-        continue;
+    // Categorías: se buscan todas juntas y se crean las que falten.
+    const categoryIds = new Map<string, number>();
+    const catNames = Array.from(new Set(rows.map((r) => r.category).filter((c): c is string => !!c)));
+    if (catNames.length) {
+      const found = await this.selectIn<{ id: number; name: string }>(
+        catNames,
+        (ph) => `SELECT id, name FROM categories WHERE name COLLATE NOCASE IN (${ph})`,
+      );
+      for (const c of found) categoryIds.set(c.name.toLowerCase(), c.id);
+      for (const name of catNames) {
+        if (categoryIds.has(name.toLowerCase())) continue;
+        const res = await db.prepare('INSERT INTO categories (name, active) VALUES (?, 1)').bind(name).run();
+        categoryIds.set(name.toLowerCase(), Number(res.meta.last_row_id));
       }
+    }
 
-      const costCents = parseMoneyToCents(r.costo ?? r.cost);
-      const stock = Math.max(0, Math.floor(Number(r.stock_inicial ?? r.stock ?? 0)));
-      const minStock = r.stock_minimo !== undefined && r.stock_minimo !== null && r.stock_minimo !== '' ? Math.max(0, Math.floor(Number(r.stock_minimo))) : null;
-      const targetStock = r.stock_objetivo !== undefined && r.stock_objetivo !== null && r.stock_objetivo !== '' ? Math.max(0, Math.floor(Number(r.stock_objetivo))) : null;
-      const unit = r.unidad ? String(r.unidad).trim() : 'unidad';
-      const brand = r.marca ? String(r.marca).trim() : null;
-      const categoryName = r.categoria ? String(r.categoria).trim() : null;
-      const description = r.descripcion ? String(r.descripcion).trim() : null;
-
-      // Resolver categoría
-      let categoryId: number | null = null;
-      if (categoryName) {
-        const cat = await this.ctx.db
-          .prepare('SELECT id FROM categories WHERE name = ? COLLATE NOCASE')
-          .bind(categoryName)
-          .first<{ id: number }>();
-        if (cat) categoryId = cat.id;
-        else {
-          const res = await this.ctx.db.prepare('INSERT INTO categories (name, active) VALUES (?, 1)').bind(categoryName).run();
-          categoryId = res.meta.last_row_id;
-        }
-      }
-
-      // Comprobar si existe el SKU
-      const existing = await this.ctx.db
-        .prepare('SELECT id, stock FROM products WHERE sku = ? COLLATE NOCASE')
-        .bind(rawSku)
-        .first<{ id: number; stock: number }>();
-
-      if (existing) {
+    const stmts: D1PreparedStatement[] = [];
+    for (const r of rows) {
+      const categoryId = r.category ? categoryIds.get(r.category.toLowerCase()) ?? null : null;
+      if (r.existing) {
         if (!params.updateExisting) {
           skipped++;
           continue;
         }
-
-        // Actualizar producto existente (EL STOCK NO SE TOCA SILENCIOSAMENTE)
-        await this.ctx.db
-          .prepare(
-            `UPDATE products SET
-              name = ?, description = ?, brand = ?, category_id = ?, unit = ?,
-              price_cents = ?, cost_cents = ?, min_stock = ?, target_stock = ?, updated_at = ?
-             WHERE id = ?`,
-          )
-          .bind(rawName, description, brand, categoryId, unit, priceCents, costCents, minStock, targetStock, now, existing.id)
-          .run();
-
-        const hasStockColumn = (r.stock_inicial ?? r.stock) !== undefined && (r.stock_inicial ?? r.stock) !== '' && (r.stock_inicial ?? r.stock) !== null;
-        if (params.setStockToCutoff && hasStockColumn && stock !== existing.stock) {
-          const diff = stock - existing.stock;
-          await this.ctx.db.batch([
-            this.ctx.db
+        const ex = r.existing;
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE products SET
+                 name = ?, description = COALESCE(?, description), brand = COALESCE(?, brand),
+                 category_id = COALESCE(?, category_id), unit = COALESCE(?, unit),
+                 price_cents = COALESCE(?, price_cents),
+                 cost_cents = CASE WHEN ? > 0 THEN ? ELSE cost_cents END,
+                 min_stock = COALESCE(?, min_stock), target_stock = COALESCE(?, target_stock), updated_at = ?
+               WHERE id = ?`,
+            )
+            .bind(
+              r.name, r.description, r.brand, categoryId, r.unit, r.priceCents,
+              r.costCents ?? 0, r.costCents ?? 0, r.minStock, r.targetStock, now, ex.id,
+            ),
+        );
+        if (params.setStockToCutoff && r.stock !== null && r.stock !== ex.stock) {
+          const diff = r.stock - ex.stock;
+          // El movimiento solo se registra si el stock sigue siendo el leído (si hubo una venta en el medio, no se toca).
+          stmts.push(
+            db
               .prepare(
                 `INSERT INTO stock_movements (product_id, type, quantity, stock_before, stock_after, user_id, reason, ref_type, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 'Stock de corte GestionFE10', 'import', ?)`,
+                 SELECT ?, ?, ?, ?, ?, ?, 'Stock de corte GestionFE10', 'import', ?
+                 WHERE EXISTS (SELECT 1 FROM products WHERE id = ? AND stock = ?)`,
               )
-              .bind(existing.id, diff > 0 ? 'adjust_in' : 'adjust_out', diff, existing.stock, stock, this.ctx.user.id, now),
-            this.ctx.db
+              .bind(ex.id, diff > 0 ? 'adjust_in' : 'adjust_out', diff, ex.stock, r.stock, this.ctx.user.id, now, ex.id, ex.stock),
+            db
               .prepare('UPDATE products SET stock = ?, last_movement_at = ? WHERE id = ? AND stock = ?')
-              .bind(stock, now, existing.id, existing.stock),
-          ]);
+              .bind(r.stock, now, ex.id, ex.stock),
+          );
           stockAdjusted++;
+          if (r.negativeStock) negativeStockZeroed++;
         }
-
-        // Si trae código de barras, agregarlo si no lo tiene
-        if (barcode) {
-          await this.ctx.db
-            .prepare(
-              `INSERT OR IGNORE INTO product_barcodes (product_id, code, is_primary, active, created_at)
-               VALUES (?, ?, 0, 1, ?)`,
-            )
-            .bind(existing.id, barcode, now)
-            .run();
+        if (r.barcode) {
+          stmts.push(
+            db
+              .prepare('INSERT OR IGNORE INTO product_barcodes (product_id, code, is_primary, active, created_at) VALUES (?, ?, 0, 1, ?)')
+              .bind(ex.id, r.barcode, now),
+          );
         }
-
         updated++;
       } else {
-        // Insertar producto nuevo con batch atómico para producto + barcode + movimiento inicial
-        const insertRes = await this.ctx.db
-          .prepare(
-            `INSERT INTO products (
-              sku, name, description, brand, category_id, unit, price_cents, cost_cents,
-              stock, min_stock, target_stock, active, last_movement_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-          )
-          .bind(
-            rawSku,
-            rawName,
-            description,
-            brand,
-            categoryId,
-            unit,
-            priceCents,
-            costCents,
-            stock,
-            minStock,
-            targetStock,
-            stock > 0 ? now : null,
-            now,
-            now,
-          )
-          .run();
-
-        const productId = insertRes.meta.last_row_id;
-
-        const subBatch: D1PreparedStatement[] = [];
-
-        if (barcode) {
-          subBatch.push(
-            this.ctx.db
+        const stock = r.stock ?? 0;
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO products (
+                 sku, name, description, brand, category_id, unit, price_cents, cost_cents,
+                 stock, min_stock, target_stock, active, last_movement_at, created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+            )
+            .bind(
+              r.sku, r.name, r.description, r.brand, categoryId, r.unit || 'unidad', r.priceCents ?? 0,
+              r.costCents, stock, r.minStock, r.targetStock, stock > 0 ? now : null, now, now,
+            ),
+        );
+        if (r.barcode) {
+          stmts.push(
+            db
               .prepare(
                 `INSERT OR IGNORE INTO product_barcodes (product_id, code, is_primary, active, created_at)
-                 VALUES (?, ?, 1, 1, ?)`,
+                 SELECT id, ?, 1, 1, ? FROM products WHERE sku = ?`,
               )
-              .bind(productId, barcode, now),
+              .bind(r.barcode, now, r.sku),
           );
         }
-
         if (stock > 0) {
-          subBatch.push(
-            this.ctx.db
+          stmts.push(
+            db
               .prepare(
-                `INSERT INTO stock_movements (
-                  product_id, type, quantity, stock_before, stock_after, user_id, reason, ref_type, created_at
-                ) VALUES (?, 'initial', ?, 0, ?, ?, 'Importación de inventario', 'import', ?)`,
+                `INSERT INTO stock_movements (product_id, type, quantity, stock_before, stock_after, user_id, reason, ref_type, created_at)
+                 SELECT id, 'initial', ?, 0, ?, ?, 'Importación de inventario', 'import', ? FROM products WHERE sku = ?`,
               )
-              .bind(productId, stock, stock, this.ctx.user.id, now),
+              .bind(stock, stock, this.ctx.user.id, now, r.sku),
           );
         }
-
-        if (subBatch.length > 0) {
-          await this.ctx.db.batch(subBatch);
-        }
-
+        if (r.negativeStock) negativeStockZeroed++;
         imported++;
       }
     }
 
-    await auditStmt(this.ctx, 'import.products', 'products', null, { imported, updated, skipped }).run();
+    // Lotes de 300 sentencias (los triggers de FTS5 hacen pesado cada UPDATE de products).
+    for (let i = 0; i < stmts.length; i += 300) {
+      await db.batch(stmts.slice(i, i + 300));
+    }
 
-    return { imported, updated, skipped, stockAdjusted };
+    await auditStmt(this.ctx, 'import.products', 'products', null, {
+      imported,
+      updated,
+      skipped,
+      stockAdjusted,
+      negativeStockZeroed,
+      cutoff: !!params.setStockToCutoff,
+    }).run();
+
+    return { imported, updated, skipped, stockAdjusted, negativeStockZeroed };
   }
 
   /**

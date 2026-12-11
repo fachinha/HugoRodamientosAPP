@@ -442,6 +442,8 @@ export const importRequestSchema = z.object({
   updateExisting: z.boolean().default(false),
   skipInvalid: z.boolean().default(false),
   setStockToCutoff: z.boolean().default(false),
+  /** Archivos grandes se mandan por partes: posición de la primera fila de esta parte (para numerar errores). */
+  rowOffset: z.number().int().min(0).default(0),
 });
 
 // ---------------------------------------------------------------------------

@@ -676,7 +676,7 @@ apiRoutes.delete('/official-accounts/:id', requireAdmin, async (c) => {
 apiRoutes.post('/imports/products/preview', requireAdmin, async (c) => {
   const body = parseOrThrow(importRequestSchema, await c.req.json());
   const service = new ImportExportService(createCtx(c));
-  const preview = await service.previewImport(body.rows);
+  const preview = await service.previewImport(body.rows, body.rowOffset);
   return c.json(preview);
 });
 
@@ -688,6 +688,7 @@ apiRoutes.post('/imports/products/commit', requireAdmin, async (c) => {
     updateExisting: body.updateExisting,
     skipInvalid: body.skipInvalid,
     setStockToCutoff: body.setStockToCutoff,
+    rowOffset: body.rowOffset,
   });
   return c.json(result);
 });

@@ -25,6 +25,25 @@ import { ROLE_PRESETS, MODULE_LABELS, type RolePreset } from '../../shared/roles
 import { formatDateTime } from '../../shared/time';
 import { JOB_ROLE_LABELS, type JobRole } from '../../shared/schemas';
 import { arTodayIso } from '../../shared/time';
+import { tableToImportRows } from '../../shared/productImport';
+
+/** Filas por pedido: la revisión es liviana; la importación escribe y va en partes más chicas. */
+const IMPORT_CHUNK_PREVIEW = 1000;
+const IMPORT_CHUNK_COMMIT = 250;
+const IMPORT_FIELD_LABELS: Record<string, string> = {
+  sku: 'Código',
+  nombre: 'Nombre',
+  precio_venta: 'Precio de venta',
+  costo: 'Costo',
+  stock: 'Stock',
+  codigo_barras: 'Código de barras',
+  marca: 'Marca',
+  categoria: 'Categoría',
+  descripcion: 'Descripción',
+  stock_minimo: 'Stock mínimo',
+  stock_objetivo: 'Stock objetivo',
+  unidad: 'Unidad',
+};
 
 export const SettingsPage: React.FC = () => {
   const { user } = useAuth();
@@ -83,6 +102,10 @@ export const SettingsPage: React.FC = () => {
   const [setStockToCutoff, setSetStockToCutoff] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<any | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importColumns, setImportColumns] = useState<Record<string, string>>({});
+  const [importDuplicates, setImportDuplicates] = useState(0);
+  const [importProgress, setImportProgress] = useState<{ phase: string; done: number; total: number } | null>(null);
 
   // Banco de prueba de lector de códigos de barras
   const [scannedLogs, setScannedLogs] = useState<{ code: string; timestamp: string; speedMs: number }[]>([]);
@@ -273,75 +296,113 @@ export const SettingsPage: React.FC = () => {
 
   const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     setImportPreview(null);
     setImportResult(null);
+    setImportError(null);
 
     const ext = file.name.split('.').pop()?.toLowerCase();
-
-    if (ext === 'csv') {
-      Papa.parse(file, {
-        header: true,
-        skipEmptyLines: true,
-        complete: async (results) => {
-          setImportRows(results.data as any[]);
-          await runPreview(results.data as any[]);
-        },
-      });
-    } else if (ext === 'xlsx' || ext === 'xls') {
-      try {
-        const rows = await readXlsxFile(file);
-        if (rows.length < 2) return;
-        const headers = (rows[0] as string[]).map((h) => String(h || '').trim());
-        const dataRows: any[] = [];
-        for (let i = 1; i < rows.length; i++) {
-          const rowObj: any = {};
-          headers.forEach((h, colIdx) => {
-            rowObj[h] = rows[i][colIdx];
-          });
-          dataRows.push(rowObj);
+    let table: unknown[][];
+    try {
+      if (ext === 'csv' || ext === 'txt') {
+        // GestionFE y Excel suelen guardar en Windows-1252: si no es UTF-8 válido se lee así (respeta acentos y ñ).
+        const buf = await file.arrayBuffer();
+        let content: string;
+        try {
+          content = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+        } catch {
+          content = new TextDecoder('windows-1252').decode(buf);
         }
-        setImportRows(dataRows);
-        await runPreview(dataRows);
-      } catch (err: any) {
-        alert('Error al leer el archivo Excel: ' + err.message);
+        table = Papa.parse<string[]>(content.replace(/^\uFEFF/, ''), { header: false, skipEmptyLines: true }).data;
+      } else if (ext === 'xlsx') {
+        table = (await readXlsxFile(file)) as unknown[][];
+      } else {
+        setImportError('Ese formato no se puede leer. Abrilo en Excel y guardalo como .xlsx o .csv.');
+        return;
       }
+    } catch (err: any) {
+      setImportError('No se pudo leer el archivo: ' + (err?.message || 'formato desconocido') + '. Si es un .xls viejo, guardalo como .xlsx o .csv.');
+      return;
+    }
+
+    try {
+      const parsed = tableToImportRows(table);
+      if (!parsed.rows.length) {
+        setImportError('El archivo no tiene artículos debajo de los encabezados.');
+        return;
+      }
+      setImportRows(parsed.rows);
+      setImportColumns(parsed.columns);
+      setImportDuplicates(parsed.duplicatesDropped);
+      await runPreview(parsed.rows);
+    } catch (err: any) {
+      setImportError(err?.message || 'No se pudo interpretar el archivo.');
     }
   };
 
   const runPreview = async (rows: any[]) => {
+    setImportProgress({ phase: 'Revisando', done: 0, total: rows.length });
     try {
-      const res = await apiFetch<any>('/imports/products/preview', {
-        method: 'POST',
-        body: JSON.stringify({ rows }),
-      });
-      setImportPreview(res);
+      const merged: any = {
+        totalRows: 0, validRowsCount: 0, invalidRowsCount: 0, existingSkuCount: 0, newSkuCount: 0,
+        existingBarcodeCount: 0, negativeStockCount: 0, issues: [] as any[], previewSample: [] as any[],
+      };
+      for (let i = 0; i < rows.length; i += IMPORT_CHUNK_PREVIEW) {
+        const res = await apiFetch<any>('/imports/products/preview', {
+          method: 'POST',
+          body: JSON.stringify({ rows: rows.slice(i, i + IMPORT_CHUNK_PREVIEW), rowOffset: i }),
+        });
+        for (const k of ['totalRows', 'validRowsCount', 'invalidRowsCount', 'existingSkuCount', 'newSkuCount', 'existingBarcodeCount', 'negativeStockCount']) {
+          merged[k] += res[k] || 0;
+        }
+        if (merged.issues.length < 100) merged.issues.push(...res.issues.slice(0, 100 - merged.issues.length));
+        if (!merged.previewSample.length) merged.previewSample = res.previewSample;
+        setImportProgress({ phase: 'Revisando', done: Math.min(rows.length, i + IMPORT_CHUNK_PREVIEW), total: rows.length });
+      }
+      setImportPreview(merged);
     } catch (err: any) {
-      alert('Error en validación de importación: ' + err.message);
+      setImportError('Error al revisar el archivo: ' + err.message);
+    } finally {
+      setImportProgress(null);
     }
   };
 
   const handleCommitImport = async () => {
     if (importRows.length === 0) return;
     setImporting(true);
+    setImportError(null);
+    const total = { imported: 0, updated: 0, skipped: 0, stockAdjusted: 0, negativeStockZeroed: 0 };
+    let done = 0;
     try {
-      const res = await apiFetch<any>('/imports/products/commit', {
-        method: 'POST',
-        body: JSON.stringify({
-          rows: importRows,
-          skipInvalid,
-          updateExisting,
-          setStockToCutoff: updateExisting && setStockToCutoff,
-        }),
-      });
-      setImportResult(res);
+      for (let i = 0; i < importRows.length; i += IMPORT_CHUNK_COMMIT) {
+        setImportProgress({ phase: 'Importando', done: i, total: importRows.length });
+        const res = await apiFetch<typeof total>('/imports/products/commit', {
+          method: 'POST',
+          body: JSON.stringify({
+            rows: importRows.slice(i, i + IMPORT_CHUNK_COMMIT),
+            rowOffset: i,
+            skipInvalid,
+            updateExisting,
+            setStockToCutoff: updateExisting && setStockToCutoff,
+          }),
+        });
+        for (const k of Object.keys(total) as (keyof typeof total)[]) total[k] += res[k] || 0;
+        done = Math.min(importRows.length, i + IMPORT_CHUNK_COMMIT);
+      }
+      setImportResult(total);
       setImportPreview(null);
       setImportRows([]);
     } catch (err: any) {
-      alert('Error al importar: ' + err.message);
+      setImportError(
+        `Se cortó la importación en la fila ${done + 2} de ${importRows.length + 1}: ${err.message}. ` +
+          'Lo ya importado quedó guardado; podés volver a cargar el mismo archivo y confirmar de nuevo (los existentes se actualizan, no se duplican).',
+      );
+      if (done > 0) setImportResult({ ...total, partial: true });
     } finally {
       setImporting(false);
+      setImportProgress(null);
     }
   };
 
@@ -1081,9 +1142,9 @@ export const SettingsPage: React.FC = () => {
             <div>
               <h3 className="text-sm font-bold text-slate-900">Importación masiva de productos (CSV o Excel)</h3>
               <p className="text-xs text-slate-500">
-                El archivo debe contener las columnas: <code>sku</code>, <code>codigo_barras</code>, <code>nombre</code>,{' '}
-                <code>precio_venta</code>, <code>costo</code>, <code>stock_inicial</code>, <code>stock_minimo</code>,{' '}
-                <code>marca</code>, <code>categoria</code>.
+                Acepta el listado de artículos de GestionFE (Código, Descripción, Precio, Stock) o una planilla con las columnas{' '}
+                <code>sku</code>, <code>nombre</code>, <code>precio_venta</code>, <code>costo</code>, <code>stock</code>,{' '}
+                <code>codigo_barras</code>, <code>marca</code>, <code>categoria</code>. Los encabezados se buscan solos.
               </p>
             </div>
 
@@ -1093,15 +1154,36 @@ export const SettingsPage: React.FC = () => {
                 <span>Elegir archivo CSV o Excel (.xlsx)</span>
                 <input type="file" accept=".csv, .xlsx, .xls" onChange={handleFileSelect} className="hidden" />
               </label>
-              <p className="text-[11px] text-slate-400 mt-1">Hasta 1.000 filas por archivo para garantizar consistencia.</p>
+              <p className="text-[11px] text-slate-400 mt-1">CSV o .xlsx, sin límite de filas: se envía por partes.</p>
             </div>
+
+            {importProgress && (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 space-y-2">
+                <div className="flex items-center gap-2">
+                  <Loader2 className="h-4 w-4 animate-spin text-orange-600" />
+                  <span>
+                    {importProgress.phase} {importProgress.done.toLocaleString('es-AR')} de {importProgress.total.toLocaleString('es-AR')} artículos…
+                  </span>
+                </div>
+                <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-orange-500 transition-all"
+                    style={{ width: `${importProgress.total ? Math.round((importProgress.done / importProgress.total) * 100) : 0}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {importError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800">{importError}</div>
+            )}
 
             {/* Vista previa de importación */}
             {importPreview && (
               <div className="p-4 bg-slate-50 border border-slate-200 rounded-xl space-y-3">
                 <div className="flex items-center justify-between">
                   <h4 className="text-xs font-bold text-slate-900">
-                    Vista previa de validación (dry-run): {importPreview.totalRows} filas analizadas
+                    Vista previa (todavía no se guardó nada): {importPreview.totalRows.toLocaleString('es-AR')} filas analizadas
                   </h4>
                   <div className="flex gap-2">
                     <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold rounded">
@@ -1117,7 +1199,39 @@ export const SettingsPage: React.FC = () => {
                         {importPreview.existingSkuCount} ya existen en catálogo
                       </span>
                     )}
+                    {importPreview.newSkuCount > 0 && (
+                      <span className="px-2 py-0.5 bg-sky-100 text-sky-800 text-[10px] font-bold rounded">
+                        {importPreview.newSkuCount} nuevos
+                      </span>
+                    )}
                   </div>
+                </div>
+
+                <div className="text-[11px] text-slate-600 space-y-1">
+                  <p>
+                    Columnas detectadas:{' '}
+                    {Object.entries(importColumns)
+                      .map(([field, header]) => `${IMPORT_FIELD_LABELS[field] || field} ← "${header}"`)
+                      .join(' · ')}
+                  </p>
+                  {!importColumns.precio_venta && (
+                    <p className="text-amber-700">
+                      El archivo no trae precio: los existentes conservan su precio y los nuevos quedan como error.
+                    </p>
+                  )}
+                  {!importColumns.stock && (
+                    <p className="text-amber-700">El archivo no trae stock: el stock de corte no se puede aplicar.</p>
+                  )}
+                  {importPreview.negativeStockCount > 0 && (
+                    <p className="text-amber-700">
+                      {importPreview.negativeStockCount.toLocaleString('es-AR')} artículo(s) tienen stock negativo en el archivo: entran con stock 0.
+                    </p>
+                  )}
+                  {importDuplicates > 0 && (
+                    <p className="text-amber-700">
+                      {importDuplicates} código(s) aparecían repetidos en el archivo: se tomó la primera aparición.
+                    </p>
+                  )}
                 </div>
 
                 {importPreview.issues.length > 0 && (
@@ -1166,8 +1280,11 @@ export const SettingsPage: React.FC = () => {
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => setImportPreview(null)}
-                    className="px-3 py-1.5 border border-slate-300 rounded text-xs"
+                    onClick={() => {
+                      setImportPreview(null);
+                      setImportRows([]);
+                    }}
+                    className="px-3 py-1.5 border border-slate-300 rounded text-xs active:scale-96"
                   >
                     Descartar
                   </button>
@@ -1175,7 +1292,7 @@ export const SettingsPage: React.FC = () => {
                     type="button"
                     onClick={handleCommitImport}
                     disabled={importing}
-                    className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-xs font-semibold flex items-center gap-1"
+                    className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded text-xs font-semibold flex items-center gap-1 active:scale-96"
                   >
                     {importing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
                     <span>Confirmar importación a la base</span>
@@ -1186,10 +1303,11 @@ export const SettingsPage: React.FC = () => {
 
             {importResult && (
               <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 space-y-1">
-                <p className="font-bold">Importación finalizada con éxito</p>
+                <p className="font-bold">{importResult.partial ? 'Importación incompleta (lo de abajo ya quedó guardado)' : 'Importación finalizada'}</p>
                 <p>
                   {importResult.imported} producto(s) creados, {importResult.updated} actualizados, {importResult.skipped}{' '}
-                  omitidos{importResult.stockAdjusted ? `, ${importResult.stockAdjusted} con stock ajustado al corte` : ''}.
+                  omitidos{importResult.stockAdjusted ? `, ${importResult.stockAdjusted} con stock ajustado al corte` : ''}
+                  {importResult.negativeStockZeroed ? `, ${importResult.negativeStockZeroed} con stock negativo dejados en 0` : ''}.
                 </p>
               </div>
             )}
