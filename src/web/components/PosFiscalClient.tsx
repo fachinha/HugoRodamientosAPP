@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { UserCheck } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Building2, Loader2, UserCheck } from 'lucide-react';
 import { apiFetch } from '../api/client';
-import { ARCA_CONDICIONES_IVA, invoiceLetterForCondition, normalizeCuit, fiscalDataProblem } from '../../shared/arca';
+import { ARCA_CONDICIONES_IVA, invoiceLetterForCondition, normalizeCuit, formatCuit, fiscalDataProblem } from '../../shared/arca';
 
 export { fiscalDataProblem };
 
@@ -20,6 +20,59 @@ export const DEFAULT_FISCAL: PosFiscalData = {
   receptorNombre: '',
   customerId: null,
 };
+
+interface FiscalSuggestion {
+  id: number;
+  name: string;
+  cuit: string | null;
+  ivaConditionId: number | null;
+  customerType: string;
+}
+
+/** Sugerencias de clientes cargados mientras se escribe la razón social o el CUIT. */
+function useFiscalSuggestions() {
+  const [items, setItems] = useState<FiscalSuggestion[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [field, setField] = useState<'doc' | 'name' | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seq = useRef(0);
+
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+
+  const search = (q: string, from: 'doc' | 'name') => {
+    setField(from);
+    if (timer.current) clearTimeout(timer.current);
+    const term = q.trim();
+    if (term.length < 2 || (from === 'doc' && normalizeCuit(term).length < 3)) {
+      setItems([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    const my = ++seq.current;
+    timer.current = setTimeout(async () => {
+      try {
+        const res = await apiFetch<{ items: FiscalSuggestion[] }>(`/customers/fiscal-search?q=${encodeURIComponent(term)}`);
+        if (my === seq.current) setItems(res.items || []);
+      } catch {
+        if (my === seq.current) setItems([]); // sin conexión: se carga a mano
+      } finally {
+        if (my === seq.current) setLoading(false);
+      }
+    }, 200);
+  };
+
+  const close = () => {
+    seq.current++;
+    setItems([]);
+    setLoading(false);
+    setField(null);
+  };
+
+  return { items, loading, field, search, close };
+}
 
 const QUICK = [
   { id: 5, label: 'Consumidor Final' },
@@ -53,7 +106,7 @@ export const PosFiscalClient: React.FC<{
 
   const lookup = async (raw: string) => {
     const digits = normalizeCuit(raw);
-    if (digits.length < 7) return;
+    if (digits.length < 7 || value.customerId) return;
     try {
       const res = await apiFetch<{ found: boolean; customer?: { id: number; name: string; ivaConditionId: number | null } }>(
         `/customers/by-doc/${digits}`,
@@ -63,7 +116,7 @@ export const PosFiscalClient: React.FC<{
           ...value,
           docNro: raw,
           customerId: res.customer.id,
-          receptorNombre: value.receptorNombre || res.customer.name,
+          receptorNombre: res.customer.name,
           condicionIvaReceptorId: res.customer.ivaConditionId ?? value.condicionIvaReceptorId,
         });
       }
@@ -71,6 +124,52 @@ export const PosFiscalClient: React.FC<{
       /* sin conexión: se carga a mano */
     }
   };
+
+  const sugg = useFiscalSuggestions();
+
+  const pick = (c: FiscalSuggestion) => {
+    sugg.close();
+    const hasCuit = normalizeCuit(c.cuit || '').length === 11;
+    const condition = c.ivaConditionId ?? value.condicionIvaReceptorId;
+    onChange({
+      ...value,
+      customerId: c.id,
+      receptorNombre: c.name,
+      docNro: hasCuit ? formatCuit(c.cuit!) : value.docNro,
+      docTipo: hasCuit ? 80 : value.docTipo,
+      condicionIvaReceptorId: condition,
+    });
+  };
+
+  const suggestionList =
+    sugg.loading || sugg.items.length > 0 ? (
+      <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-lg shadow-lg max-h-56 overflow-y-auto">
+        {sugg.loading && sugg.items.length === 0 && (
+          <div className="flex items-center gap-1.5 px-2.5 py-2 text-[11px] text-slate-500">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            <span>Buscando clientes...</span>
+          </div>
+        )}
+        {sugg.items.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => pick(c)}
+            className="w-full text-left px-2.5 py-1.5 hover:bg-orange-50 cursor-pointer border-b border-slate-100 last:border-0 active:scale-96"
+          >
+            <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              {c.customerType === 'empresa' && <Building2 className="h-3 w-3 text-slate-400 shrink-0" />}
+              <span className="truncate">{c.name}</span>
+            </span>
+            <span className="block text-[10px] text-slate-500 font-mono">
+              {c.cuit ? `CUIT ${c.cuit}` : 'Sin CUIT cargado'}
+              {c.ivaConditionId ? ` · ${ARCA_CONDICIONES_IVA.find((x) => x.id === c.ivaConditionId)?.label ?? ''}` : ''}
+            </span>
+          </button>
+        ))}
+      </div>
+    ) : null;
 
   const inputCls = 'w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:border-orange-500';
 
@@ -131,28 +230,58 @@ export const PosFiscalClient: React.FC<{
               {letter === 'B' && <option value={96}>DNI</option>}
               {letter === 'B' && <option value={86}>CUIL</option>}
             </select>
-            <input
-              value={value.docNro}
-              inputMode="numeric"
-              placeholder={value.docTipo === 96 ? 'DNI' : '20-12345678-9'}
-              onChange={(e) =>
-                onChange({
-                  ...value,
-                  docNro: e.target.value,
-                  docTipo: value.docTipo === 99 ? (isCf ? 96 : 80) : value.docTipo,
-                  customerId: null,
-                })
-              }
-              onBlur={(e) => lookup(e.target.value)}
-              className={`${inputCls} col-span-3 font-mono`}
-            />
+            <div className="col-span-3 relative">
+              <input
+                value={value.docNro}
+                inputMode="numeric"
+                autoComplete="off"
+                placeholder={value.docTipo === 96 ? 'DNI' : 'CUIT (escribilo y elegí)'}
+                onChange={(e) => {
+                  onChange({
+                    ...value,
+                    docNro: e.target.value,
+                    docTipo: value.docTipo === 99 ? (isCf ? 96 : 80) : value.docTipo,
+                    customerId: null,
+                  });
+                  sugg.search(e.target.value, 'doc');
+                }}
+                onBlur={(e) => {
+                  const v = e.target.value;
+                  setTimeout(() => {
+                    sugg.close();
+                    lookup(v);
+                  }, 150);
+                }}
+                className={`${inputCls} font-mono`}
+              />
+              {sugg.field === 'doc' && suggestionList}
+            </div>
           </div>
-          <input
-            value={value.receptorNombre}
-            placeholder="Nombre o razón social"
-            onChange={(e) => onChange({ ...value, receptorNombre: e.target.value })}
-            className={inputCls}
-          />
+          <div className="relative">
+            <input
+              value={value.receptorNombre}
+              autoComplete="off"
+              placeholder="Razón social o nombre (escribí y elegí)"
+              onChange={(e) => {
+                onChange({ ...value, receptorNombre: e.target.value, customerId: null });
+                sugg.search(e.target.value, 'name');
+              }}
+              onBlur={() => setTimeout(sugg.close, 150)}
+              className={inputCls}
+            />
+            {sugg.field === 'name' && suggestionList}
+          </div>
+          {value.customerId ? (
+            <p className="flex items-center gap-1 text-[11px] text-emerald-700 font-semibold">
+              <UserCheck className="h-3 w-3" />
+              <span>Cliente cargado: los datos se completaron solos.</span>
+            </p>
+          ) : (
+            normalizeCuit(value.docNro).length === 11 &&
+            value.receptorNombre.trim() && (
+              <p className="text-[11px] text-slate-500">Cliente nuevo: al cobrar queda guardado con este CUIT para la próxima.</p>
+            )
+          )}
         </div>
       )}
 

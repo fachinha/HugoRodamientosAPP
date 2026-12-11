@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { Hono } from 'hono';
 import type { AppEnv, ServiceContext } from '../env';
 import { requireAuth, requireAdmin, requireModule, getClientIp } from '../middleware/auth';
@@ -41,7 +42,7 @@ import {
 } from '../../shared/schemas';
 import { QuotesService } from '../services/quotes.service';
 import { ArcaService, resolveArcaConfig } from '../services/arca.service';
-import { arcaInvoiceRequestSchema } from '../../shared/arca';
+import { arcaInvoiceRequestSchema, isValidCuit, normalizeCuit, formatCuit } from '../../shared/arca';
 import { cutoffBalancesRequestSchema } from '../../shared/current-accounts';
 import { CashService } from '../services/cash.service';
 import { cashCloseSchema } from '../../shared/cash';
@@ -1080,6 +1081,84 @@ apiRoutes.get('/customers/by-doc/:doc', async (c) => {
     .first<{ id: number; name: string; cuit: string; iva_condition_id: number | null }>();
   if (!row) return c.json({ found: false });
   return c.json({ found: true, customer: { id: row.id, name: row.name, cuit: row.cuit, ivaConditionId: row.iva_condition_id } });
+});
+
+const CUIT_DIGITS_SQL = "replace(replace(replace(coalesce(cuit, ''), '-', ''), ' ', ''), '.', '')";
+
+/** Caja: busca clientes por razón social o CUIT (liviano, para autocompletar los datos fiscales). */
+apiRoutes.get('/customers/fiscal-search', async (c) => {
+  const q = (c.req.query('q') || '').trim().slice(0, 60);
+  if (q.length < 2) return c.json({ items: [] });
+  const digits = q.replace(/\D/g, '');
+  const byCuit = digits.length >= 3 && digits.length >= q.replace(/[\s.-]/g, '').length; // escribió un número
+  const db = c.get('db') || c.env.DB;
+  const rows = await db
+    .prepare(
+      `SELECT id, name, cuit, iva_condition_id, customer_type FROM customers
+       WHERE ${byCuit ? `${CUIT_DIGITS_SQL} LIKE ?` : 'name LIKE ?'}
+       ORDER BY (${byCuit ? `${CUIT_DIGITS_SQL} LIKE ?` : 'name LIKE ?'}) DESC,
+                (cuit IS NOT NULL AND cuit <> '') DESC, name COLLATE NOCASE
+       LIMIT 8`,
+    )
+    .bind(byCuit ? `%${digits}%` : `%${q}%`, byCuit ? `${digits}%` : `${q}%`)
+    .all<{ id: number; name: string; cuit: string | null; iva_condition_id: number | null; customer_type: string }>();
+  return c.json({
+    items: (rows.results || []).map((r) => ({
+      id: r.id,
+      name: r.name,
+      cuit: r.cuit,
+      ivaConditionId: r.iva_condition_id,
+      customerType: r.customer_type,
+    })),
+  });
+});
+
+const fiscalSaveSchema = z.object({
+  customerId: z.number().int().positive().nullish(),
+  name: z.string().trim().min(1).max(150),
+  cuit: z.string().trim().refine(isValidCuit, 'El CUIT no es válido.'),
+  ivaConditionId: z.number().int().positive(),
+});
+
+/**
+ * Caja: recuerda a la empresa con su CUIT y condición frente al IVA, para que la próxima vez se autocomplete.
+ * Si ya existe un cliente con ese CUIT se usa ese (no se duplica); si no, se crea.
+ */
+apiRoutes.post('/customers/fiscal-save', async (c) => {
+  const body = parseOrThrow(fiscalSaveSchema, await c.req.json());
+  const db = c.get('db') || c.env.DB;
+  const digits = normalizeCuit(body.cuit);
+  const cuit = formatCuit(digits);
+  const now = nowIso();
+  const type = /^3[0034]/.test(digits) ? 'empresa' : 'particular';
+
+  let existing = await db
+    .prepare(`SELECT id, cuit FROM customers WHERE ${CUIT_DIGITS_SQL} = ? ORDER BY id LIMIT 1`)
+    .bind(digits)
+    .first<{ id: number; cuit: string | null }>();
+  if (!existing && body.customerId) {
+    existing = await db.prepare('SELECT id, cuit FROM customers WHERE id = ?').bind(body.customerId).first<{ id: number; cuit: string | null }>();
+    // El cliente elegido tiene otro CUIT: no se pisa, se crea uno nuevo con este.
+    if (existing?.cuit && normalizeCuit(existing.cuit) && normalizeCuit(existing.cuit) !== digits) existing = null;
+  }
+
+  if (existing) {
+    await db
+      .prepare(
+        `UPDATE customers SET iva_condition_id = ?, cuit = COALESCE(NULLIF(cuit, ''), ?), updated_at = ? WHERE id = ?`,
+      )
+      .bind(body.ivaConditionId, cuit, now, existing.id)
+      .run();
+    return c.json({ id: existing.id, created: false });
+  }
+
+  const res = await db
+    .prepare(
+      `INSERT INTO customers (name, customer_type, cuit, iva_condition_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(body.name, type, cuit, body.ivaConditionId, now, now)
+    .run();
+  return c.json({ id: Number(res.meta.last_row_id), created: true }, 201);
 });
 
 apiRoutes.get('/clients/directory', async (c) => {

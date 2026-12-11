@@ -42,7 +42,7 @@ import { canUseModule } from '../../shared/roles';
 import { CashClosurePanel } from '../components/CashClosurePanel';
 import { RelatedProductsPanel } from '../components/RelatedProductsPanel';
 import { PosFiscalClient, DEFAULT_FISCAL, fiscalDataProblem, type PosFiscalData } from '../components/PosFiscalClient';
-import { normalizeCuit } from '../../shared/arca';
+import { normalizeCuit, isValidCuit } from '../../shared/arca';
 import type { ArcaInvoiceRecord } from '../../shared/arca';
 import type { SaleDetail } from '../../worker/services/sales.service';
 
@@ -657,6 +657,29 @@ export const PosPage: React.FC = () => {
       if (!isOnline) {
         await saveOffline();
         return;
+      }
+      // Empresa con CUIT: se guarda (o se actualiza su condición) para que la próxima vez se autocomplete.
+      if (
+        !isCurrentAccountSale &&
+        fiscalForSale.condicionIvaReceptorId !== 5 &&
+        isValidCuit(fiscalForSale.docNro) &&
+        fiscalForSale.receptorNombre.trim()
+      ) {
+        try {
+          const saved = await apiFetch<{ id: number }>('/customers/fiscal-save', {
+            method: 'POST',
+            body: JSON.stringify({
+              customerId: fiscalForSale.customerId,
+              name: fiscalForSale.receptorNombre.trim(),
+              cuit: fiscalForSale.docNro,
+              ivaConditionId: fiscalForSale.condicionIvaReceptorId,
+            }),
+          });
+          payload.customerId = saved.id;
+          fiscalForSale.customerId = saved.id;
+        } catch {
+          /* no frena la venta: el cliente se puede cargar después */
+        }
       }
       const sale = await apiFetch<SaleDetail>('/sales', {
         method: 'POST',

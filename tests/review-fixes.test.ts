@@ -296,3 +296,32 @@ describe('Compras', () => {
     expect(p!.stock).toBe(0);
   });
 });
+
+describe('Caja: clientes con CUIT', () => {
+  it('busca por razón social o CUIT y recuerda a la empresa sin duplicarla', async () => {
+    const caja = await login('rev_venta', 'ClaveVenta123');
+    await db.prepare(`INSERT INTO customers (name, customer_type, cuit) VALUES ('ALUSA S.A.', 'empresa', '30-71089846-0')`).run();
+
+    const byName = await call(caja.cookie, '/customers/fiscal-search?q=alusa');
+    expect(byName.status).toBe(200);
+    expect(byName.json.items[0]).toMatchObject({ name: 'ALUSA S.A.', cuit: '30-71089846-0' });
+    const byCuit = await call(caja.cookie, '/customers/fiscal-search?q=3071089');
+    expect(byCuit.json.items[0].name).toBe('ALUSA S.A.');
+
+    // Mismo CUIT escrito sin guiones: usa el cliente existente y le guarda la condición.
+    const same = await call(caja.cookie, '/customers/fiscal-save', 'POST', { name: 'Alusa', cuit: '30710898460', ivaConditionId: 1 });
+    expect(same.json).toMatchObject({ created: false });
+    const alusa = await db.prepare(`SELECT id, iva_condition_id FROM customers WHERE name = 'ALUSA S.A.'`).first<any>();
+    expect(same.json.id).toBe(alusa.id);
+    expect(alusa.iva_condition_id).toBe(1);
+
+    // Empresa nueva: se crea con el CUIT formateado y aparece en la búsqueda.
+    const nueva = await call(caja.cookie, '/customers/fiscal-save', 'POST', { name: 'Transportes Sur SRL', cuit: '30-68725662-6', ivaConditionId: 1 });
+    expect(nueva.status).toBe(201);
+    const found = await call(caja.cookie, '/customers/fiscal-search?q=30-6872');
+    expect(found.json.items[0]).toMatchObject({ id: nueva.json.id, cuit: '30-68725662-6', ivaConditionId: 1, customerType: 'empresa' });
+
+    const bad = await call(caja.cookie, '/customers/fiscal-save', 'POST', { name: 'X', cuit: '30-12345678-0', ivaConditionId: 1 });
+    expect(bad.status).toBe(400);
+  });
+});
