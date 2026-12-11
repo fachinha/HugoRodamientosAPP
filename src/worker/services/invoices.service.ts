@@ -86,6 +86,23 @@ export class InvoicesService {
   }
 
   /**
+   * `SELECT ... IN (...)` por partes de 40 valores (D1 local admite hasta 100 parámetros por consulta).
+   * `extra` son parámetros que van antes de la lista.
+   */
+  private async selectIn<T>(values: string[], sql: (ph: string) => string, extra: unknown[] = []): Promise<T[]> {
+    const out: T[] = [];
+    for (let i = 0; i < values.length; i += 40) {
+      const part = values.slice(i, i + 40);
+      const res = await this.ctx.db
+        .prepare(sql(part.map(() => '?').join(',')))
+        .bind(...extra, ...part)
+        .all<T>();
+      out.push(...(res.results || []));
+    }
+    return out;
+  }
+
+  /**
    * Normaliza una clave de proveedor de entre 10 y 20 caracteres compatible con el CHECK de SQLite
    * en `supplier_invoices.supplier_cuit` y `supplier_product_aliases.supplier_cuit`.
    */
@@ -144,7 +161,125 @@ export class InvoicesService {
       existingInvoiceWarning = `Atención: Esta factura (${existing.invoice_number}) ya fue registrada previamente el ${existing.created_at.slice(0, 10)}.`;
     }
 
-    // 2. Homologar cada ítem contra el inventario existente
+    // 2. Homologar cada ítem contra el inventario existente.
+    // Todas las búsquedas van agrupadas (unas pocas consultas en total, no varias por renglón):
+    // en producción cada consulta a Turso es un pedido HTTP y Cloudflare limita cuántos hace cada request.
+    type ProdRow = {
+      id: number;
+      sku: string;
+      name: string;
+      brand: string | null;
+      price_cents: number;
+      cost_cents: number | null;
+      stock: number;
+    };
+    const productLines = parsed.items.filter((it) => it.lineType !== 'charge');
+    const codes = Array.from(new Set(productLines.map((it) => (it.supplierCode || '').trim()).filter(Boolean)));
+    const lower = (v: unknown) => String(v ?? '').trim().toLowerCase();
+    const prodCols = 'p.id, p.sku, p.name, p.brand, p.price_cents, p.cost_cents, p.stock';
+
+    // 2a. Alias de proveedor guardados (CUIT o clave del proveedor)
+    const byAlias = new Map<string, ProdRow>();
+    if (codes.length && (cleanCuit || supplierAliasFallbackKey)) {
+      const keys = [parsed.supplierCuit || '', cleanCuit || '', supplierAliasFallbackKey || ''];
+      for (const r of await this.selectIn<ProdRow & { alias_code: string }>(
+        codes,
+        (ph) => `SELECT a.supplier_code AS alias_code, ${prodCols}
+                 FROM supplier_product_aliases a JOIN products p ON p.id = a.product_id
+                 WHERE a.supplier_cuit IN (?, ?, ?) AND a.supplier_code COLLATE NOCASE IN (${ph})`,
+        keys,
+      )) {
+        if (!byAlias.has(lower(r.alias_code))) byAlias.set(lower(r.alias_code), r);
+      }
+    }
+
+    // 2b. SKU directo
+    const bySku = new Map<string, ProdRow>();
+    for (const r of await this.selectIn<ProdRow>(codes, (ph) => `SELECT ${prodCols} FROM products p WHERE p.sku IN (${ph})`)) {
+      bySku.set(lower(r.sku), r);
+    }
+
+    // 2c. supplier_code exacto o código original aislado (description2)
+    const canonByCode = new Map<string, string>();
+    for (const it of productLines) {
+      const code = (it.supplierCode || '').trim();
+      if (!code) continue;
+      try {
+        const canon = isolateCanonicalPartCode({ supplierCode: code, name: it.description, brand: it.brand });
+        if (canon) canonByCode.set(lower(code), canon);
+      } catch {
+        /* sin código canónico */
+      }
+    }
+    const canonList = Array.from(new Set(canonByCode.values()));
+    type ExtRow = ProdRow & { supplier_code: string | null; description2: string | null; supplier_name: string | null };
+    const extRows: ExtRow[] = [];
+    const extCols = `${prodCols}, p.supplier_code, p.description2, p.supplier_name`;
+    if (codes.length) {
+      extRows.push(
+        ...(await this.selectIn<ExtRow>(
+          codes,
+          (ph) => `SELECT ${extCols} FROM products p WHERE p.active = 1 AND p.supplier_code COLLATE NOCASE IN (${ph})`,
+        )),
+      );
+    }
+    if (canonList.length) {
+      extRows.push(
+        ...(await this.selectIn<ExtRow>(
+          canonList,
+          (ph) => `SELECT ${extCols} FROM products p WHERE p.active = 1 AND p.description2 COLLATE NOCASE IN (${ph})`,
+        )),
+      );
+    }
+    const supHint = lower(matchedSupplier?.name || parsed.supplierName).slice(0, 12);
+    const pickExt = (code: string): ProdRow | null => {
+      const canon = canonByCode.get(lower(code));
+      const candidates = extRows.filter(
+        (r) => lower(r.supplier_code) === lower(code) || (!!canon && lower(r.description2) === lower(canon)),
+      );
+      if (!candidates.length) return null;
+      const score = (r: ExtRow) =>
+        (lower(r.supplier_code) === lower(code) ? 0 : 2) + (supHint && lower(r.supplier_name).includes(supHint) ? 0 : 1);
+      return [...candidates].sort((a, b) => score(a) - score(b) || b.stock - a.stock)[0];
+    };
+
+    // 2d. Código de barras activo
+    const byBarcode = new Map<string, ProdRow>();
+    for (const r of await this.selectIn<ProdRow & { code: string }>(
+      codes,
+      (ph) => `SELECT b.code, ${prodCols} FROM product_barcodes b JOIN products p ON p.id = b.product_id
+               WHERE b.active = 1 AND b.code IN (${ph})`,
+    )) {
+      if (!byBarcode.has(r.code)) byBarcode.set(r.code, r);
+    }
+
+    // 2e. Coincidencia parcial (código de 4+ caracteres contenido en el SKU o el nombre), solo para los que faltan
+    const pending = codes.filter(
+      (c) =>
+        c.length >= 4 &&
+        c.toUpperCase() !== 'S/COD' &&
+        !byAlias.has(lower(c)) &&
+        !bySku.has(lower(c)) &&
+        !pickExt(c) &&
+        !byBarcode.has(c),
+    );
+    const fuzzyRows: ProdRow[] = [];
+    for (let i = 0; i < pending.length; i += 20) {
+      const part = pending.slice(i, i + 20);
+      const where = part.map(() => '(p.sku LIKE ? OR p.name LIKE ?)').join(' OR ');
+      const res = await this.ctx.db
+        .prepare(`SELECT ${prodCols} FROM products p WHERE p.active = 1 AND (${where}) LIMIT 400`)
+        .bind(...part.flatMap((c) => [`%${c}%`, `%${c}%`]))
+        .all<ProdRow>();
+      fuzzyRows.push(...(res.results || []));
+    }
+    // El código tiene que aparecer como palabra completa: "TAX-1" no es "TAX-10" ni "00013" es "1000130".
+    const pickFuzzy = (code: string) => {
+      const esc = lower(code).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`(^|[^a-z0-9])${esc}($|[^a-z0-9])`);
+      return fuzzyRows.find((r) => re.test(lower(r.sku)) || re.test(lower(r.name))) || null;
+    };
+
     const matchedItems: InvoiceMatchedItem[] = [];
 
     for (let i = 0; i < parsed.items.length; i++) {
@@ -173,124 +308,21 @@ export class InvoicesService {
       }
 
       let matchType: MatchType = 'new_item';
-      let matchedProduct: {
-        id: number;
-        sku: string;
-        name: string;
-        brand: string | null;
-        price_cents: number;
-        cost_cents: number | null;
-        stock: number;
-      } | null = null;
-
-      // Paso 2a: Buscar por alias de proveedor previamente guardado (CUIT o clave de proveedor)
-      if (cleanCode && (cleanCuit || supplierAliasFallbackKey)) {
-        matchedProduct = await this.ctx.db
-          .prepare(
-            `SELECT p.id, p.sku, p.name, p.brand, p.price_cents, p.cost_cents, p.stock
-             FROM supplier_product_aliases a
-             JOIN products p ON p.id = a.product_id
-             WHERE (a.supplier_cuit = ? OR a.supplier_cuit = ? OR a.supplier_cuit = ?)
-               AND a.supplier_code = ? COLLATE NOCASE
-             LIMIT 1`,
-          )
-          .bind(
-            parsed.supplierCuit || '',
-            cleanCuit || '',
-            supplierAliasFallbackKey || '',
-            cleanCode,
-          )
-          .first<any>();
-
-        if (matchedProduct) {
+      let matchedProduct: ProdRow | null = null;
+      if (cleanCode) {
+        const k = lower(cleanCode);
+        if (byAlias.has(k)) {
+          matchedProduct = byAlias.get(k)!;
           matchType = 'alias';
-        }
-      }
-
-      // Paso 2b: Si no hay alias, buscar por SKU directo
-      if (!matchedProduct && cleanCode) {
-        matchedProduct = await this.ctx.db
-          .prepare(
-            `SELECT id, sku, name, brand, price_cents, cost_cents, stock
-             FROM products
-             WHERE sku = ? COLLATE NOCASE
-             LIMIT 1`,
-          )
-          .bind(cleanCode)
-          .first<any>();
-
-        if (matchedProduct) {
+        } else if (bySku.has(k)) {
+          matchedProduct = bySku.get(k)!;
           matchType = 'exact_sku';
-        }
-      }
-
-      // Paso 2c: Buscar por supplier_code exacto o código original aislado (description2)
-      if (!matchedProduct && cleanCode) {
-        try {
-          const canonicalCode = isolateCanonicalPartCode({
-            supplierCode: cleanCode,
-            name: item.description,
-            brand: item.brand,
-          });
-          const supHint = `%${(matchedSupplier?.name || parsed.supplierName || '').trim().toLowerCase().slice(0, 12)}%`;
-
-          matchedProduct = await this.ctx.db
-            .prepare(
-              `SELECT id, sku, name, brand, price_cents, cost_cents, stock
-               FROM products
-               WHERE active = 1
-                 AND (
-                   supplier_code = ? COLLATE NOCASE
-                   OR (? != '' AND description2 = ? COLLATE NOCASE)
-                 )
-               ORDER BY
-                 CASE WHEN supplier_code = ? COLLATE NOCASE THEN 0 ELSE 1 END,
-                 CASE WHEN lower(COALESCE(supplier_name, '')) LIKE ? THEN 0 ELSE 1 END,
-                 stock DESC
-               LIMIT 1`,
-            )
-            .bind(cleanCode, canonicalCode, canonicalCode, cleanCode, supHint)
-            .first<any>();
-
-          if (matchedProduct) {
-            matchType = 'exact_sku';
-          }
-        } catch {
-          // continuar si alguna columna extendida no existe
-        }
-      }
-
-      // Paso 2d: Si no hay coincidencia, buscar por código de barras activo
-      if (!matchedProduct && cleanCode) {
-        matchedProduct = await this.ctx.db
-          .prepare(
-            `SELECT p.id, p.sku, p.name, p.brand, p.price_cents, p.cost_cents, p.stock
-             FROM product_barcodes b
-             JOIN products p ON p.id = b.product_id
-             WHERE b.code = ? AND b.active = 1
-             LIMIT 1`,
-          )
-          .bind(cleanCode)
-          .first<any>();
-
-        if (matchedProduct) {
+        } else if ((matchedProduct = pickExt(cleanCode))) {
+          matchType = 'exact_sku';
+        } else if (byBarcode.has(cleanCode)) {
+          matchedProduct = byBarcode.get(cleanCode)!;
           matchType = 'barcode';
-        }
-      }
-
-      // Paso 2e: Coincidencia parcial segura (solo si el código tiene al menos 4 caracteres útiles)
-      if (!matchedProduct && cleanCode.length >= 4 && cleanCode.toUpperCase() !== 'S/COD') {
-        matchedProduct = await this.ctx.db
-          .prepare(
-            `SELECT id, sku, name, brand, price_cents, cost_cents, stock
-             FROM products
-             WHERE (sku LIKE ? OR name LIKE ?) AND active = 1
-             LIMIT 1`,
-          )
-          .bind(`%${cleanCode}%`, `%${cleanCode}%`)
-          .first<any>();
-
-        if (matchedProduct) {
+        } else if (cleanCode.length >= 4 && (matchedProduct = pickFuzzy(cleanCode))) {
           matchType = 'fuzzy';
         }
       }
@@ -492,91 +524,93 @@ export class InvoicesService {
     let createdCount = 0;
     let totalUnitsAdded = 0;
 
-    const skuToProductIdMap = new Map<string, number>();
     const runningStockMap = new Map<number, number>();
     const batchStmts: any[] = [];
+
+    // Artículos nuevos: se buscan por SKU y se crean todos juntos (pocas consultas, no varias por renglón).
+    const skuToProductIdMap = new Map<string, number>();
+    const createdSkus = new Set<string>();
+    const createItems = validItems.filter((it) => it.action === 'create_and_stock');
+    for (const it of createItems) {
+      if (!it.newProduct || !it.newProduct.sku?.trim() || !it.newProduct.name?.trim()) {
+        throw Errors.badRequest(`Datos incompletos para el nuevo producto con código "${it.supplierCode}".`);
+      }
+    }
+    const newSkus = Array.from(new Set(createItems.map((it) => it.newProduct!.sku.trim())));
+    for (const r of await this.selectIn<{ id: number; sku: string }>(newSkus, (ph) => `SELECT id, sku FROM products WHERE sku IN (${ph})`)) {
+      skuToProductIdMap.set(r.sku.toLowerCase(), r.id);
+    }
+    const insertStmts: any[] = [];
+    for (const it of createItems) {
+      const p = it.newProduct!;
+      const cleanSku = p.sku.trim();
+      const key = cleanSku.toLowerCase();
+      if (skuToProductIdMap.has(key) || createdSkus.has(key)) continue;
+      createdSkus.add(key);
+      const canonicalDesc2 = isolateCanonicalPartCode({ sku: cleanSku, supplierCode: it.supplierCode, name: p.name, brand: p.brand });
+      insertStmts.push(
+        this.ctx.db
+          .prepare(
+            `INSERT INTO products (
+              sku, name, brand, description2, supplier_code, supplier_name, supplier_legacy_code,
+              category_id, unit, price_cents, cost_cents, stock, min_stock, active, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'unidad', ?, ?, 0, ?, 1, ?, ?)`,
+          )
+          .bind(
+            cleanSku,
+            p.name.trim(),
+            p.brand?.trim() || null,
+            canonicalDesc2 || null,
+            it.supplierCode.trim() || null,
+            matchedSupplier?.name || safeSupplierName,
+            matchedSupplier?.legacy_code || null,
+            p.priceCents,
+            it.netUnitCostCents,
+            p.minStock ?? null,
+            now,
+            now,
+          ),
+      );
+    }
+    if (insertStmts.length) {
+      try {
+        await this.ctx.db.batch(insertStmts);
+      } catch (err: any) {
+        await this.ctx.db.prepare('DELETE FROM supplier_invoices WHERE id = ?').bind(invoiceId).run();
+        throw Errors.internal(`No se pudieron crear los artículos nuevos: ${err.message}`);
+      }
+      for (const r of await this.selectIn<{ id: number; sku: string }>(
+        Array.from(createdSkus),
+        (ph) => `SELECT id, sku FROM products WHERE sku IN (${ph})`,
+      )) {
+        skuToProductIdMap.set(r.sku.toLowerCase(), r.id);
+      }
+    }
+
+    // Stock actual de todos los artículos de la factura, en una consulta.
+    const idOf = (it: (typeof validItems)[number]) =>
+      it.action === 'create_and_stock' ? skuToProductIdMap.get(it.newProduct!.sku.trim().toLowerCase()) : it.productId;
+    const productIds = Array.from(new Set(validItems.map(idOf).filter((id): id is number => !!id)));
+    const currentById = new Map<number, { stock: number }>();
+    for (const r of await this.selectIn<{ id: number; stock: number }>(
+      productIds.map(String),
+      (ph) => `SELECT id, stock FROM products WHERE id IN (${ph})`,
+    )) {
+      currentById.set(Number(r.id), r);
+    }
+    const countedCreated = new Set<string>();
 
     for (const item of validItems) {
       let productId = item.productId;
 
       if (item.action === 'create_and_stock') {
-        const p = item.newProduct;
-        if (!p || !p.sku || !p.name) {
-          throw Errors.badRequest(`Datos incompletos para el nuevo producto con código "${item.supplierCode}".`);
-        }
-
-        const cleanSku = p.sku.trim();
-        const skuKey = cleanSku.toLowerCase();
-
-        if (skuToProductIdMap.has(skuKey)) {
-          productId = skuToProductIdMap.get(skuKey)!;
-          updatedCount++;
+        const key = item.newProduct!.sku.trim().toLowerCase();
+        productId = skuToProductIdMap.get(key);
+        if (createdSkus.has(key) && !countedCreated.has(key)) {
+          countedCreated.add(key);
+          createdCount++;
         } else {
-          const existingProd = await this.ctx.db
-            .prepare('SELECT id, stock, price_cents, cost_cents FROM products WHERE sku = ? COLLATE NOCASE LIMIT 1')
-            .bind(cleanSku)
-            .first<{ id: number; stock: number; price_cents: number; cost_cents: number | null }>();
-
-          if (existingProd) {
-            productId = existingProd.id;
-            skuToProductIdMap.set(skuKey, productId);
-            updatedCount++;
-          } else {
-            const canonicalDesc2 = isolateCanonicalPartCode({
-              sku: cleanSku,
-              supplierCode: item.supplierCode,
-              name: p.name,
-              brand: p.brand,
-            });
-
-            let prodInsert;
-            try {
-              prodInsert = await this.ctx.db
-                .prepare(
-                  `INSERT INTO products (
-                    sku, name, brand, description2, supplier_code, supplier_name, supplier_legacy_code,
-                    category_id, unit, price_cents, cost_cents, stock, min_stock, active, created_at, updated_at
-                  ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'unidad', ?, ?, 0, ?, 1, ?, ?)`,
-                )
-                .bind(
-                  cleanSku,
-                  p.name.trim(),
-                  p.brand?.trim() || null,
-                  canonicalDesc2 || null,
-                  item.supplierCode.trim() || null,
-                  matchedSupplier?.name || safeSupplierName,
-                  matchedSupplier?.legacy_code || null,
-                  p.priceCents,
-                  item.netUnitCostCents,
-                  p.minStock ?? null,
-                  now,
-                  now,
-                )
-                .run();
-            } catch {
-              prodInsert = await this.ctx.db
-                .prepare(
-                  `INSERT INTO products (
-                    sku, name, brand, category_id, unit, price_cents, cost_cents, stock, min_stock, active, created_at, updated_at
-                  ) VALUES (?, ?, ?, NULL, 'unidad', ?, ?, 0, ?, 1, ?, ?)`,
-                )
-                .bind(
-                  cleanSku,
-                  p.name.trim(),
-                  p.brand?.trim() || null,
-                  p.priceCents,
-                  item.netUnitCostCents,
-                  p.minStock ?? null,
-                  now,
-                  now,
-                )
-                .run();
-            }
-
-            productId = prodInsert.meta.last_row_id;
-            skuToProductIdMap.set(skuKey, productId);
-            createdCount++;
-          }
+          updatedCount++;
         }
       } else if (item.action === 'update_stock') {
         if (!productId) {
@@ -587,11 +621,7 @@ export class InvoicesService {
 
       if (!productId) continue;
 
-      const current = await this.ctx.db
-        .prepare('SELECT stock, cost_cents, price_cents FROM products WHERE id = ?')
-        .bind(productId)
-        .first<{ stock: number; cost_cents: number | null; price_cents: number }>();
-
+      const current = currentById.get(productId);
       if (!current) {
         throw Errors.notFound(`El producto id ${productId}`);
       }
