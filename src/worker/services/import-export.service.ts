@@ -2,6 +2,8 @@ import type { ServiceContext } from '../env';
 import { parseMoneyToCents } from '../../shared/money';
 import { normalizeCode, isValidCode } from '../../shared/barcode';
 import { codeVariants, normalizeImportCode, parseImportQty } from '../../shared/productImport';
+import { ivaConditionFromText, normalizeCustomerDoc } from '../../shared/customerImport';
+import { normalizeCuit } from '../../shared/arca';
 import { auditStmt, nowIso } from '../lib/db';
 import { Errors } from '../lib/errors';
 
@@ -389,6 +391,150 @@ export class ImportExportService {
     }).run();
 
     return { imported, updated, skipped, stockAdjusted, negativeStockZeroed };
+  }
+
+  /**
+   * Clientes: valida y cruza con los ya cargados (por CUIT/DNI y, si no tiene documento, por nombre).
+   */
+  private async parseCustomerRows(rows: Record<string, any>[], rowOffset = 0) {
+    const issues: ImportRowIssue[] = [];
+    const existing = await this.ctx.db
+      .prepare('SELECT id, name, cuit FROM customers')
+      .all<{ id: number; name: string; cuit: string | null }>();
+    const byDoc = new Map<string, number>();
+    const byName = new Map<string, { id: number; hasDoc: boolean }>();
+    const nameKey = (n: string) => n.trim().toLowerCase().replace(/\s+/g, ' ');
+    for (const c of existing.results || []) {
+      const d = normalizeCuit(c.cuit || '');
+      const hasDoc = !!d && !/^0+$/.test(d);
+      if (hasDoc && !byDoc.has(d)) byDoc.set(d, c.id);
+      if (!byName.has(nameKey(c.name))) byName.set(nameKey(c.name), { id: c.id, hasDoc });
+    }
+
+    const parsed = rows.map((r, idx) => {
+      const rowNumber = rowOffset + idx + 2;
+      const name = String(r.name ?? '').trim().replace(/\s+/g, ' ').slice(0, 150);
+      const docRes = normalizeCustomerDoc(r.cuit);
+      if (!name) issues.push({ rowNumber, field: 'nombre', message: 'Falta el nombre o razón social.' });
+      if (docRes.invalid) {
+        issues.push({ rowNumber, field: 'cuit', message: `"${String(r.cuit).trim()}" no es un CUIT o DNI válido: se importa sin documento.` });
+      }
+      const doc = docRes.doc;
+      const digits = doc ? normalizeCuit(doc) : '';
+      const ivaConditionId = r.iva ? ivaConditionFromText(r.iva) : null;
+      let existingId: number | null = null;
+      if (digits && byDoc.has(digits)) existingId = byDoc.get(digits)!;
+      else {
+        const hit = name ? byName.get(nameKey(name)) : undefined;
+        // Mismo nombre pero el cargado ya tiene otro documento: es otro cliente.
+        if (hit && (!digits || !hit.hasDoc)) existingId = hit.id;
+      }
+      const clip = (v: unknown, max: number) => {
+        const t = v === undefined || v === null ? '' : String(v).trim();
+        return t ? t.slice(0, max) : null;
+      };
+      return {
+        rowNumber,
+        valid: !!name,
+        name,
+        doc,
+        isCompany: /^3[0034]/.test(digits),
+        ivaConditionId,
+        phone: clip(r.phone, 40),
+        email: clip(r.email, 150),
+        address: clip(r.address, 250),
+        city: clip(r.city, 80),
+        legacyCode: clip(r.legacyCode, 30),
+        existingId,
+      };
+    });
+    return { parsed, issues };
+  }
+
+  async previewCustomerImport(rows: Record<string, any>[], rowOffset = 0) {
+    const { parsed, issues } = await this.parseCustomerRows(rows, rowOffset);
+    const valid = parsed.filter((p) => p.valid);
+    return {
+      totalRows: rows.length,
+      validRowsCount: valid.length,
+      invalidRowsCount: parsed.length - valid.length,
+      existingCount: valid.filter((p) => p.existingId).length,
+      newCount: valid.filter((p) => !p.existingId).length,
+      withDocCount: valid.filter((p) => p.doc).length,
+      withIvaCount: valid.filter((p) => p.ivaConditionId).length,
+      issues: issues.slice(0, 100),
+      previewSample: parsed.slice(0, 10).map((p) => ({
+        rowNumber: p.rowNumber,
+        name: p.name,
+        doc: p.doc,
+        ivaConditionId: p.ivaConditionId,
+        status: !p.valid ? 'invalid' : p.existingId ? 'existing' : 'new',
+      })),
+    };
+  }
+
+  /**
+   * Crea los clientes nuevos y a los existentes solo les completa lo que les falta
+   * (no pisa teléfono, mail ni CUIT ya cargados; la condición de IVA del archivo sí se actualiza).
+   */
+  async commitCustomerImport(rows: Record<string, any>[], rowOffset = 0) {
+    const { parsed } = await this.parseCustomerRows(rows, rowOffset);
+    const db = this.ctx.db;
+    const now = nowIso();
+    let created = 0;
+    let updated = 0;
+    const skipped = parsed.filter((p) => !p.valid).length;
+    const stmts: D1PreparedStatement[] = [];
+    const createdInChunk = new Set<string>();
+    for (const p of parsed) {
+      if (!p.valid) continue;
+      if (p.existingId) {
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE customers SET
+                 cuit = COALESCE(NULLIF(NULLIF(trim(coalesce(cuit, '')), ''), '00-00000000-0'), ?),
+                 phone = COALESCE(NULLIF(trim(coalesce(phone, '')), ''), ?),
+                 email = COALESCE(NULLIF(trim(coalesce(email, '')), ''), ?),
+                 address = COALESCE(NULLIF(trim(coalesce(address, '')), ''), ?),
+                 iva_condition_id = COALESCE(?, iva_condition_id),
+                 customer_type = CASE WHEN ? = 1 THEN 'empresa' ELSE customer_type END,
+                 updated_at = ?
+               WHERE id = ?`,
+            )
+            .bind(p.doc, p.phone, p.email, p.address, p.ivaConditionId, p.isCompany ? 1 : 0, now, p.existingId),
+        );
+        updated++;
+      } else {
+        const key = p.doc ? `d:${normalizeCuit(p.doc)}` : `n:${p.name.toLowerCase()}`;
+        if (createdInChunk.has(key)) continue;
+        createdInChunk.add(key);
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO customers (name, customer_type, phone, cuit, email, address, city, notes, iva_condition_id, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, 'San Carlos de Bariloche'), ?, ?, ?, ?)`,
+            )
+            .bind(
+              p.name,
+              p.isCompany ? 'empresa' : 'particular',
+              p.phone,
+              p.doc,
+              p.email,
+              p.address,
+              p.city,
+              p.legacyCode ? `Cliente #${p.legacyCode} importado de GestionFE.` : 'Importado de GestionFE.',
+              p.ivaConditionId,
+              now,
+              now,
+            ),
+        );
+        created++;
+      }
+    }
+    for (let i = 0; i < stmts.length; i += 300) await db.batch(stmts.slice(i, i + 300));
+    await auditStmt(this.ctx, 'import.customers', 'customers', null, { created, updated, skipped }).run();
+    return { created, updated, skipped };
   }
 
   /**

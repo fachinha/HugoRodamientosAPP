@@ -15,8 +15,6 @@ import {
   Power,
   Loader2,
 } from 'lucide-react';
-import Papa from 'papaparse';
-import readXlsxFile from 'read-excel-file/browser';
 import { apiFetch, ApiClientError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { BarcodeScanner } from '../components/BarcodeScanner';
@@ -26,6 +24,8 @@ import { formatDateTime } from '../../shared/time';
 import { JOB_ROLE_LABELS, type JobRole } from '../../shared/schemas';
 import { arTodayIso } from '../../shared/time';
 import { tableToImportRows } from '../../shared/productImport';
+import { readTableFromFile } from '../lib/readTable';
+import { CustomerImportCard } from '../components/CustomerImportCard';
 
 /** Filas por pedido: la revisión es liviana; la importación escribe y va en partes más chicas. */
 const IMPORT_CHUNK_PREVIEW = 1000;
@@ -303,27 +303,11 @@ export const SettingsPage: React.FC = () => {
     setImportResult(null);
     setImportError(null);
 
-    const ext = file.name.split('.').pop()?.toLowerCase();
     let table: unknown[][];
     try {
-      if (ext === 'csv' || ext === 'txt') {
-        // GestionFE y Excel suelen guardar en Windows-1252: si no es UTF-8 válido se lee así (respeta acentos y ñ).
-        const buf = await file.arrayBuffer();
-        let content: string;
-        try {
-          content = new TextDecoder('utf-8', { fatal: true }).decode(buf);
-        } catch {
-          content = new TextDecoder('windows-1252').decode(buf);
-        }
-        table = Papa.parse<string[]>(content.replace(/^\uFEFF/, ''), { header: false, skipEmptyLines: true }).data;
-      } else if (ext === 'xlsx') {
-        table = (await readXlsxFile(file)) as unknown[][];
-      } else {
-        setImportError('Ese formato no se puede leer. Abrilo en Excel y guardalo como .xlsx o .csv.');
-        return;
-      }
+      table = await readTableFromFile(file);
     } catch (err: any) {
-      setImportError('No se pudo leer el archivo: ' + (err?.message || 'formato desconocido') + '. Si es un .xls viejo, guardalo como .xlsx o .csv.');
+      setImportError('No se pudo leer el archivo: ' + (err?.message || 'formato desconocido') + ' Si es un .xls viejo, guardalo como .xlsx o .csv.');
       return;
     }
 
@@ -1312,6 +1296,8 @@ export const SettingsPage: React.FC = () => {
               </div>
             )}
           </div>
+
+          <CustomerImportCard />
         </div>
       )}
 

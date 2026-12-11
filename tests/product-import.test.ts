@@ -113,3 +113,55 @@ describe('Importación de corte desde GestionFE', () => {
     expect(m).toEqual({ type: 'initial', quantity: 4 });
   });
 });
+
+describe('Importación de clientes de GestionFE', () => {
+  const TABLE: unknown[][] = [
+    ['Listado de Clientes'],
+    ['Código', 'Razón Social', 'C.U.I.T.', 'Condición IVA', 'Teléfono', 'Domicilio'],
+    [12, 'ALUSA S.A.', '30-71089846-0', 'Responsable Inscripto', '2944-123456', 'Av. Pioneros 5000'],
+    [13, 'Juan Pérez', '', 'Consumidor Final', '2944-555555', ''],
+    [14, 'Transportes Lagos SRL', '30-12345678-0', 'RI', '', ''], // CUIT con dígito verificador mal
+    [15, 'Cliente Viejo', '20319432346', 'Monotributo', '2944-999999', ''],
+    [16, 'ALUSA S.A. (repetido)', '30710898460', 'RI', '', ''],
+  ];
+
+  it('lee el listado, reconoce la condición de IVA y cruza con los clientes ya cargados', async () => {
+    const { ivaConditionFromText, tableToCustomerRows } = await import('../src/shared/customerImport');
+    expect(ivaConditionFromText('Responsable Inscripto')).toBe(1);
+    expect(ivaConditionFromText('RI')).toBe(1);
+    expect(ivaConditionFromText('IVA Resp. Inscripto')).toBe(1);
+    expect(ivaConditionFromText('Monotributista')).toBe(6);
+    expect(ivaConditionFromText('Cons. Final')).toBe(null);
+    expect(ivaConditionFromText('Consumidor Final')).toBe(5);
+    expect(ivaConditionFromText('Exento')).toBe(4);
+
+    const parsed = tableToCustomerRows(TABLE);
+    expect(parsed.columns).toMatchObject({ name: 'Razón Social', cuit: 'C.U.I.T.', iva: 'Condición IVA', phone: 'Teléfono', legacyCode: 'Código' });
+    expect(parsed.rows).toHaveLength(4);
+    expect(parsed.duplicatesDropped).toBe(1);
+
+    // Ya cargado con el mismo nombre y sin documento ni teléfono.
+    await db.prepare(`INSERT INTO customers (name, customer_type, phone) VALUES ('Cliente Viejo', 'particular', '')`).run();
+    await db.prepare(`INSERT INTO customers (name, customer_type, phone) VALUES ('Juan Pérez', 'particular', '2944-111111')`).run();
+
+    const p = await svc.previewCustomerImport(parsed.rows as any);
+    expect(p).toMatchObject({ totalRows: 4, newCount: 2, existingCount: 2, withDocCount: 2, withIvaCount: 4 });
+    expect(p.issues[0].message).toMatch(/no es un CUIT o DNI válido/);
+
+    const res = await svc.commitCustomerImport(parsed.rows as any);
+    expect(res).toEqual({ created: 2, updated: 2, skipped: 0 });
+
+    const alusa = await db.prepare(`SELECT * FROM customers WHERE name = 'ALUSA S.A.'`).first<any>();
+    expect(alusa).toMatchObject({ cuit: '30-71089846-0', iva_condition_id: 1, customer_type: 'empresa', phone: '2944-123456', address: 'Av. Pioneros 5000' });
+    const viejo = await db.prepare(`SELECT * FROM customers WHERE name = 'Cliente Viejo'`).first<any>();
+    expect(viejo).toMatchObject({ cuit: '20-31943234-6', iva_condition_id: 6, phone: '2944-999999' });
+    const juan = await db.prepare(`SELECT * FROM customers WHERE name = 'Juan Pérez'`).first<any>();
+    expect(juan).toMatchObject({ phone: '2944-111111', iva_condition_id: 5 }); // no pisa el teléfono cargado
+    const lagos = await db.prepare(`SELECT cuit FROM customers WHERE name = 'Transportes Lagos SRL'`).first<any>();
+    expect(lagos.cuit).toBeNull();
+
+    // Segunda vez: no crea nada nuevo.
+    const again = await svc.commitCustomerImport(parsed.rows as any);
+    expect(again).toEqual({ created: 0, updated: 4, skipped: 0 });
+  });
+});

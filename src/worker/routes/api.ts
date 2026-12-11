@@ -694,6 +694,21 @@ apiRoutes.post('/imports/products/commit', requireAdmin, async (c) => {
   return c.json(result);
 });
 
+const customerImportSchema = z.object({
+  rows: z.array(z.record(z.string(), z.union([z.string(), z.number(), z.null()]))).min(1).max(1000),
+  rowOffset: z.number().int().min(0).default(0),
+});
+
+apiRoutes.post('/imports/customers/preview', requireAdmin, async (c) => {
+  const body = parseOrThrow(customerImportSchema, await c.req.json());
+  return c.json(await new ImportExportService(createCtx(c)).previewCustomerImport(body.rows, body.rowOffset));
+});
+
+apiRoutes.post('/imports/customers/commit', requireAdmin, async (c) => {
+  const body = parseOrThrow(customerImportSchema, await c.req.json());
+  return c.json(await new ImportExportService(createCtx(c)).commitCustomerImport(body.rows, body.rowOffset));
+});
+
 apiRoutes.get('/exports/products.csv', requireAdmin, async (c) => {
   const service = new ImportExportService(createCtx(c));
   const csv = await service.exportProductsCsv();
