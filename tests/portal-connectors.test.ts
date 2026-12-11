@@ -2,6 +2,8 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { findConnector, PortalHttp, PORTAL_CONNECTORS } from '../src/worker/lib/portal-connectors';
 import { SupplierPricesService } from '../src/worker/services/supplier-prices.service';
+import { ReplenishmentService } from '../src/worker/services/replenishment.service';
+import { parseDiscountChain, effectiveDiscountPct, supplierCreateSchema, supplierUpdateSchema } from '../src/shared/replenishment';
 import { parsePapiertteiTxt, unzipFirst } from '../src/web/lib/priceListFile';
 
 const db = (env as any).DB as D1Database;
@@ -46,6 +48,16 @@ beforeAll(async () => {
 });
 
 describe('Conectores de portales', () => {
+  it('llama a fetch como función suelta (en Workers, como método tira "Illegal invocation")', async () => {
+    // Imita el fetch del runtime: rechaza cualquier this que no sea el global.
+    const strictFetch = function (this: unknown) {
+      if (this !== undefined && this !== globalThis) throw new TypeError('Illegal invocation');
+      return Promise.resolve(new Response('ok'));
+    } as unknown as typeof fetch;
+    const res = await new PortalHttp(strictFetch).request('https://example.com/');
+    expect(await res.text()).toBe('ok');
+  });
+
   it('reconoce el portal por la URL o el nombre del proveedor', () => {
     expect(findConnector('https://alfarodamientos.com.ar/mi-cuenta', 'X')?.id).toBe('alfa');
     expect(findConnector(null, 'Papierttei S.A.')?.id).toBe('papierttei');
@@ -155,6 +167,40 @@ describe('Análisis por partes de listas grandes', () => {
     expect(res.items).toHaveLength(1);
     expect(res.items[0]).toMatchObject({ supplierCode: 'LG001', newCostCents: 12050, currentCostCents: 10000 });
     expect(res.columnMap?.codeKey).toBe('Codigo');
+  });
+});
+
+describe('Descuento que nos hace cada proveedor', () => {
+  it('entiende descuentos simples y en cascada', () => {
+    expect(parseDiscountChain('40')).toEqual([40]);
+    expect(parseDiscountChain(' 40 + 10 ')).toEqual([40, 10]);
+    expect(parseDiscountChain('12,5%')).toEqual([12.5]);
+    expect(parseDiscountChain('')).toEqual([]);
+    expect(parseDiscountChain('40+abc')).toBeNull();
+    expect(parseDiscountChain('99')).toBeNull();
+    expect(effectiveDiscountPct('40+10')).toBe(46);
+    expect(effectiveDiscountPct('40+10+5')).toBe(48.7);
+    expect(effectiveDiscountPct(null)).toBe(0);
+  });
+
+  it('se guarda en el proveedor y la actualización de precios lo usa sola', async () => {
+    const svc = new ReplenishmentService(adminCtx);
+    const sup = await svc.createSupplier(supplierCreateSchema.parse({ name: 'Proveedor Con Descuento', discountChain: '40 + 10' }));
+    expect(sup).toMatchObject({ discountChain: '40+10', discountPct: 46 });
+    await db.prepare(`INSERT INTO products (sku, name, price_cents, cost_cents, stock, supplier_code) VALUES ('DES-001', 'Ruleman DES', 20000, 10000, 1, 'DES001')`).run();
+    const prices = new SupplierPricesService(adminCtx);
+    const rows = [{ Codigo: 'DES001', Descripcion: 'Ruleman', Precio: '1000.00' }];
+    const columnMap = { codeKey: 'Codigo', descKey: 'Descripcion', priceKey: 'Precio' };
+    // Sin descuento en la carga: usa el 46 % guardado (lista $1.000 → costo $540)
+    const auto = await prices.parsePriceListWithAi(sup.id, { rawRows: rows, columnMap, onlyMatched: true });
+    expect(auto.items[0].newCostCents).toBe(54000);
+    // Con descuento indicado en la carga, manda ese
+    const manual = await prices.parsePriceListWithAi(sup.id, { rawRows: rows, columnMap, onlyMatched: true, supplierDiscountPct: 0 });
+    expect(manual.items[0].newCostCents).toBe(100000);
+    // Editar y borrar el descuento
+    const upd = await svc.updateSupplier(sup.id, supplierUpdateSchema.parse({ discountChain: '' }));
+    expect(upd).toMatchObject({ discountChain: null, discountPct: 0 });
+    expect(() => supplierUpdateSchema.parse({ discountChain: '40+x' })).toThrow();
   });
 });
 

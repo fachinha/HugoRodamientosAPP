@@ -17,6 +17,9 @@ export const QUOTE_LOSS_REASONS = [
   'Otro motivo',
 ] as const;
 
+/** Validez máxima de un presupuesto (días corridos), para obras o compras mayoristas largas. */
+export const MAX_VALID_DAYS = 365;
+
 export const quoteItemSchema = z.object({
   id: z.number().int().positive().optional(),
   productId: z.number().int().positive().nullish(),
@@ -46,7 +49,7 @@ export const quoteCreateSchema = z.object({
   vehiclePlate: z.string().trim().max(20).nullish(),
 
   // Condiciones comerciales y seguimiento
-  validDays: z.number().int().min(1).max(90).default(5),
+  validDays: z.number().int().min(1).max(MAX_VALID_DAYS).default(5),
   includesTax: z.boolean().default(true),
   paymentTerms: z
     .string()

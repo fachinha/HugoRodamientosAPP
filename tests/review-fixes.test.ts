@@ -99,6 +99,28 @@ describe('Permisos por rol', () => {
     expect((await call(venta.cookie, '/purchase-orders')).status).toBe(403);
   });
 
+  it('la entrada de mercadería recuerda el código de cada proveedor y no guarda el código interno como si fuera suyo', async () => {
+    const pid = await product('REV-COD 018', 1000, 0);
+    const supA = Number((await db.prepare(`INSERT INTO suppliers (name) VALUES ('Prov Codigos A')`).run()).meta.last_row_id);
+    const supB = Number((await db.prepare(`INSERT INTO suppliers (name) VALUES ('Prov Codigos B')`).run()).meta.last_row_id);
+    const enc = await login('rev_encargado', 'ClaveEnc123');
+    const withCode = await call(enc.cookie, '/stock/entries', 'POST', {
+      idempotencyKey: 'rev-stock-code-0001', productId: pid, quantity: 1, kind: 'purchase', supplierId: supA, supplierCode: 'A-777',
+    });
+    expect(withCode.status).toBe(201);
+    const noCode = await call(enc.cookie, '/stock/entries', 'POST', {
+      idempotencyKey: 'rev-stock-code-0002', productId: pid, quantity: 1, kind: 'purchase', supplierId: supB,
+    });
+    expect(noCode.status).toBe(201);
+    const res = await call(enc.cookie, `/products/${pid}/supplier-codes`);
+    expect(res.status).toBe(200);
+    const codes = res.json as { supplierId: number; supplierCode: string }[];
+    expect(codes).toEqual([expect.objectContaining({ supplierId: supA, supplierCode: 'A-777' })]);
+    // Venta no entra a Inventario
+    const venta = await login('rev_venta', 'ClaveVenta123');
+    expect((await call(venta.cookie, `/products/${pid}/supplier-codes`)).status).toBe(403);
+  });
+
   it('no se puede dejar el sistema sin administradores activos', async () => {
     const rows = await db.prepare(`SELECT id FROM users WHERE role = 'admin' AND active = 1`).all<{ id: number }>();
     const svc = new SettingsService(adminCtx);

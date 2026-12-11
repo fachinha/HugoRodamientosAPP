@@ -18,6 +18,7 @@ import {
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS, parseMoneyToCents, centsToInput } from '../../shared/money';
 import { useAuth } from '../context/AuthContext';
+import { MAX_VALID_DAYS } from '../../shared/quotes';
 import type {
   QuoteDetail,
   QuoteItemInput,
@@ -26,6 +27,8 @@ import type {
   CustomerType,
   ItemAvailability,
 } from '../../shared/quotes';
+
+const VALIDITY_PRESETS = [2, 5, 7, 15, 30, 60, 90];
 
 interface EditableQuoteItem {
   id?: number;
@@ -756,7 +759,23 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                 <h4 className="text-xs font-bold uppercase tracking-wider">
                   2. Vehículo / Aplicación
                 </h4>
+                <span className="text-[11px] font-medium text-slate-500">(opcional, para ventas mayoristas dejalo vacío)</span>
               </div>
+              {(vehicleBrand || vehicleModel || vehicleYear || vehicleEngine || vehiclePlate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVehicleBrand('');
+                    setVehicleModel('');
+                    setVehicleYear('');
+                    setVehicleEngine('');
+                    setVehiclePlate('');
+                  }}
+                  className="px-2 py-0.5 bg-white hover:bg-slate-100 border border-slate-300 rounded text-[11px] font-semibold text-slate-700 cursor-pointer active:scale-96"
+                >
+                  Sin vehículo
+                </button>
+              )}
               {customerVehicles.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] text-slate-500 font-medium">Vehículos del cliente:</span>
@@ -1073,17 +1092,33 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                   <label className="block font-semibold text-slate-700 mb-1">
                     Validez del Presupuesto
                   </label>
-                  <select
-                    value={validDays}
-                    onChange={(e) => setValidDays(Number(e.target.value))}
-                    className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-md focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
-                  >
-                    <option value={2}>48 horas corridas</option>
-                    <option value={5}>5 días corridos (Estándar Hugo)</option>
-                    <option value={7}>7 días corridos (1 semana)</option>
-                    <option value={15}>15 días corridos</option>
-                    <option value={30}>30 días corridos</option>
-                  </select>
+                  <div className="flex gap-2">
+                    <select
+                      value={VALIDITY_PRESETS.includes(validDays) ? validDays : 'other'}
+                      onChange={(e) => setValidDays(e.target.value === 'other' ? 31 : Number(e.target.value))}
+                      className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-md focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
+                    >
+                      <option value={2}>48 horas corridas</option>
+                      <option value={5}>5 días corridos (Estándar Hugo)</option>
+                      <option value={7}>7 días corridos (1 semana)</option>
+                      <option value={15}>15 días corridos</option>
+                      <option value={30}>30 días corridos</option>
+                      <option value={60}>60 días corridos</option>
+                      <option value={90}>90 días corridos</option>
+                      <option value="other">Otro plazo (más de 30 días)</option>
+                    </select>
+                    {!VALIDITY_PRESETS.includes(validDays) && (
+                      <input
+                        type="number"
+                        min={1}
+                        max={MAX_VALID_DAYS}
+                        value={validDays}
+                        onChange={(e) => setValidDays(Math.min(MAX_VALID_DAYS, Math.max(1, Number(e.target.value) || 1)))}
+                        title="Días corridos de validez"
+                        className="w-24 shrink-0 px-2 py-1.5 bg-white border border-slate-300 rounded-md focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
+                      />
+                    )}
+                  </div>
                 </div>
 
                 <div>

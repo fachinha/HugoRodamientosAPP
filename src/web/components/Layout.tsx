@@ -257,14 +257,6 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
               </div>
               <button
                 type="button"
-                onClick={tutorial.open}
-                title="Ver tutorial"
-                className="p-1.5 text-slate-400 hover:text-orange-400 hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
-              >
-                <GraduationCap className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
                 onClick={handleLogout}
                 title="Cerrar sesión"
                 className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
@@ -428,9 +420,19 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
                 </div>
               )}
             </div>
-            <div className="flex items-center gap-2">
-              <span className={`inline-block h-2 w-2 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-              <span>{isOnline ? 'Conectado a la base central' : 'Modo local sin conexión'}</span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={tutorial.open}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 text-slate-600 font-medium hover:text-orange-600 hover:border-orange-300 hover:bg-orange-50 transition-colors cursor-pointer active:scale-96"
+              >
+                <GraduationCap className="h-3.5 w-3.5" />
+                <span>Ver tutorial</span>
+              </button>
+              <div className="flex items-center gap-2">
+                <span className={`inline-block h-2 w-2 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                <span>{isOnline ? 'Conectado a la base central' : 'Modo local sin conexión'}</span>
+              </div>
             </div>
           </div>
 

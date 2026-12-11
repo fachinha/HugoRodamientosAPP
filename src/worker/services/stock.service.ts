@@ -195,7 +195,8 @@ export class StockService {
             productId,
             resolvedSup.id,
             resolvedSup.name,
-            supplierCode?.trim() || product.supplier_code || product.sku,
+            // Solo el código que se cargó: el interno no es el del proveedor (NULL conserva el guardado).
+            supplierCode?.trim() || null,
             product.brand || null,
             effectiveCost || 0,
             resolvedSup.freight_pct ?? 5.5,
@@ -345,6 +346,39 @@ export class StockService {
       }
       throw e;
     }
+  }
+
+  /**
+   * Código que cada proveedor le asigna a este artículo, para completar solo la entrada de mercadería.
+   * Primero lo guardado por proveedor (facturas, pedidos, entradas anteriores); después el código del
+   * proveedor habitual del artículo. Se descartan los que son el código interno (relleno viejo).
+   */
+  async supplierCodes(productId: number): Promise<{ supplierId: number; supplierName: string; supplierCode: string }[]> {
+    const rows = await this.ctx.db
+      .prepare(
+        `SELECT pso.supplier_id AS supplier_id, s.name AS supplier_name, trim(pso.supplier_code) AS code, 0 AS rank
+           FROM product_supplier_options pso
+           JOIN suppliers s ON s.id = pso.supplier_id
+           JOIN products p ON p.id = pso.product_id
+          WHERE pso.product_id = ? AND pso.supplier_code IS NOT NULL AND trim(pso.supplier_code) <> ''
+            AND upper(trim(pso.supplier_code)) <> upper(trim(p.sku))
+         UNION ALL
+         SELECT s.id, s.name, trim(p.supplier_code), 1
+           FROM products p
+           JOIN suppliers s ON upper(trim(s.name)) = upper(trim(p.supplier_name))
+          WHERE p.id = ? AND p.supplier_code IS NOT NULL AND trim(p.supplier_code) <> ''
+            AND upper(trim(p.supplier_code)) <> upper(trim(p.sku))
+         ORDER BY rank`,
+      )
+      .bind(productId, productId)
+      .all<{ supplier_id: number; supplier_name: string; code: string }>();
+    const bySupplier = new Map<number, { supplierId: number; supplierName: string; supplierCode: string }>();
+    for (const r of rows.results ?? []) {
+      if (!bySupplier.has(r.supplier_id)) {
+        bySupplier.set(r.supplier_id, { supplierId: r.supplier_id, supplierName: r.supplier_name, supplierCode: r.code });
+      }
+    }
+    return [...bySupplier.values()];
   }
 
   async getMovementById(id: number): Promise<MovementListItem | null> {

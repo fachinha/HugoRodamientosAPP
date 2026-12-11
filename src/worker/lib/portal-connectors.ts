@@ -41,7 +41,12 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 /** Cliente HTTP con cookies (sesión del portal) y redirecciones seguidas a mano para no perder cookies. */
 export class PortalHttp {
   private cookies = new Map<string, string>();
-  constructor(private fetchImpl: typeof fetch = fetch) {}
+  private fetchImpl: typeof fetch;
+  constructor(fetchImpl: typeof fetch = fetch) {
+    // En Workers, el fetch global llamado como método de otro objeto (this.fetchImpl(...)) tira
+    // "Illegal invocation": se envuelve para llamarlo siempre como función suelta.
+    this.fetchImpl = (input, init) => fetchImpl(input, init);
+  }
 
   cookie(name: string): string | null {
     return this.cookies.get(name) ?? null;

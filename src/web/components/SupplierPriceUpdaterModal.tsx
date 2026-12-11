@@ -17,7 +17,7 @@ import {
 import { apiFetch } from '../api/client';
 import { rowsFromPriceFile, parseRowsInChunks, downloadPortalList, searchPortalCodes, SEARCH_COLUMNS } from '../lib/priceListFile';
 import { formatARS } from '../../shared/money';
-import type { SupplierDetail } from '../../shared/replenishment';
+import { parseDiscountChain, effectiveDiscountPct, type SupplierDetail } from '../../shared/replenishment';
 import type { ParsedSupplierPricePreviewItem } from '../../worker/services/supplier-prices.service';
 
 interface SupplierPriceUpdaterModalProps {
@@ -49,7 +49,10 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
   const [portalSyncMsg, setPortalSyncMsg] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<'user' | 'pass' | null>(null);
 
-  const [supplierDiscountPct, setSupplierDiscountPct] = useState<number>(0);
+  // Bonificación sobre la lista: arranca con la que tiene guardada el proveedor; acepta cascada "40+10".
+  const [discountText, setDiscountText] = useState<string>('');
+  const discountValid = parseDiscountChain(discountText) !== null;
+  const supplierDiscountPct = effectiveDiscountPct(discountText);
   const [targetMarginPct, setTargetMarginPct] = useState<number>(45);
   const [updateCounterPrices, setUpdateCounterPrices] = useState<boolean>(true);
   const [pastedText, setPastedText] = useState<string>('');
@@ -86,6 +89,13 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
     setSelectedFileName(null);
     setPastedText('');
   }, [isOpen, initialSupplierId, suppliers]);
+
+  // Al elegir proveedor, la bonificación arranca con la que tiene guardada en su ficha.
+  useEffect(() => {
+    if (!isOpen) return;
+    const sup = suppliers.find((x) => x.id === selectedSupplierId);
+    setDiscountText(sup?.discountChain ?? '');
+  }, [isOpen, selectedSupplierId, suppliers]);
 
   useEffect(() => {
     if (!isOpen || !selectedSupplierId) return;
@@ -142,6 +152,10 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
 
   /** Botón "Traer lista del portal": el servidor inicia sesión con la cuenta de Hugo y baja la lista. */
   const handleFetchFromPortal = async () => {
+    if (!discountValid) {
+      setErrorMsg('Revisá la bonificación: tiene que ser un número o una cascada como 40+10.');
+      return;
+    }
     setErrorMsg(null);
     setSuccessMsg(null);
     setPreviewResult(null);
@@ -173,6 +187,10 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
   };
 
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!discountValid) {
+      setErrorMsg('Revisá la bonificación: tiene que ser un número o una cascada como 40+10.');
+      return;
+    }
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -219,6 +237,10 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
   };
 
   const handleParsePastedText = async () => {
+    if (!discountValid) {
+      setErrorMsg('Revisá la bonificación: tiene que ser un número o una cascada como 40+10.');
+      return;
+    }
     if (!pastedText.trim()) return;
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -339,14 +361,18 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
                     Bonificación s/lista (%)
                   </label>
                   <input
-                    type="number"
-                    min={0}
-                    max={90}
-                    step={0.5}
-                    value={supplierDiscountPct}
-                    onChange={(e) => setSupplierDiscountPct(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold"
+                    type="text"
+                    inputMode="decimal"
+                    value={discountText}
+                    placeholder="Ej: 40 o 40+10"
+                    onChange={(e) => setDiscountText(e.target.value)}
+                    className={`w-full px-2.5 py-1.5 bg-white border rounded-lg font-mono font-bold ${discountValid ? 'border-slate-300' : 'border-rose-400'}`}
                   />
+                  <p className={`mt-0.5 text-[10px] ${discountValid ? 'text-slate-500' : 'text-rose-600'}`}>
+                    {discountValid
+                      ? `Total: ${supplierDiscountPct.toLocaleString('es-AR')} %${selectedSupplier?.discountChain ? ' (guardado en el proveedor)' : ''}`
+                      : 'Escribí un número o una cascada como 40+10.'}
+                  </p>
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">

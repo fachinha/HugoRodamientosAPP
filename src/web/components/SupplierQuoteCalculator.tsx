@@ -68,6 +68,7 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<ReplenishmentCandidateItem[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -113,6 +114,7 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
     const q = query.trim();
     if (q.length < 2) {
       setResults([]);
+      setSearchError(null);
       return;
     }
     const timer = window.setTimeout(async () => {
@@ -122,8 +124,10 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
           `/replenishment/lookup?q=${encodeURIComponent(q)}`,
         );
         setResults(res.items || []);
-      } catch {
+        setSearchError(null);
+      } catch (err: any) {
         setResults([]);
+        setSearchError(err?.message || 'No se pudo buscar. Probá de nuevo.');
       } finally {
         setSearching(false);
       }
@@ -550,6 +554,10 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
               Buscar y Comparar
             </button>
           </div>
+
+          {searchError && (
+            <p className="mt-2 px-3 py-2 bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium rounded-lg">{searchError}</p>
+          )}
 
           {/* Resultados desplegables */}
           {results.length > 0 && (

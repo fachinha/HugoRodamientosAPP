@@ -9,6 +9,7 @@ import {
   ANTHROPIC_INVOICE_MODELS,
 } from '../lib/anthropic';
 import { isolateCanonicalPartCode } from '../../shared/partCodeUtils';
+import { effectiveDiscountPct } from '../../shared/replenishment';
 import { findConnector, findSearchConnector, searchCodes, PortalHttp, PortalError, type PortalFile, type SearchRow } from '../lib/portal-connectors';
 
 export interface PriceColumnMap {
@@ -245,13 +246,18 @@ export class SupplierPricesService {
     items: ParsedSupplierPricePreviewItem[];
   }> {
     const sup = await this.ctx.db
-      .prepare('SELECT id, name, legacy_code, freight_pct FROM suppliers WHERE id = ?')
+      .prepare('SELECT id, name, legacy_code, freight_pct, discount_chain FROM suppliers WHERE id = ?')
       .bind(supplierId)
-      .first<{ id: number; name: string; legacy_code: string | null; freight_pct: number }>();
+      .first<{ id: number; name: string; legacy_code: string | null; freight_pct: number; discount_chain: string | null }>();
 
     if (!sup) throw Errors.notFound('El proveedor');
 
-    const discountPct = Math.max(0, Math.min(95, Number(payload.supplierDiscountPct) || 0));
+    // Sin descuento indicado en la carga, se usa el que el proveedor nos hace (guardado en su ficha).
+    const requestedDiscount =
+      payload.supplierDiscountPct === undefined || payload.supplierDiscountPct === null
+        ? effectiveDiscountPct(sup.discount_chain)
+        : Number(payload.supplierDiscountPct) || 0;
+    const discountPct = Math.max(0, Math.min(95, requestedDiscount));
     const targetMarginPct = Math.max(5, Math.min(400, Number(payload.targetMarginPct) || 45));
     const claudeCfg = await resolveAnthropicConfig(this.ctx);
 

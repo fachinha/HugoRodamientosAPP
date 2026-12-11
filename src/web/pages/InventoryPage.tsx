@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Layers,
   PlusCircle,
@@ -64,6 +64,14 @@ export const InventoryPage: React.FC = () => {
   const [entrySupplierId, setEntrySupplierId] = useState<number | ''>('');
   const [entrySupplierCode, setEntrySupplierCode] = useState<string>('');
   const [entryUnitCostStr, setEntryUnitCostStr] = useState<string>('');
+  // Códigos que cada proveedor ya tiene para el artículo elegido, y si el código se escribió a mano.
+  const [knownSupplierCodes, setKnownSupplierCodes] = useState<{ supplierId: number; supplierCode: string }[]>([]);
+  const [supplierCodeTyped, setSupplierCodeTyped] = useState(false);
+  const entryProductIdRef = useRef<number | null>(null);
+  const entrySupplierIdRef = useRef<number | ''>('');
+  const supplierCodeTypedRef = useRef(false);
+  entrySupplierIdRef.current = entrySupplierId;
+  supplierCodeTypedRef.current = supplierCodeTyped;
 
   // Campos de formulario
   const [quantity, setQuantity] = useState<number>(1);
@@ -117,27 +125,61 @@ export const InventoryPage: React.FC = () => {
       .catch(() => {});
   }, [isAdmin]);
 
+  /** Código que el proveedor usa para el artículo: lo guardado, o el compuesto "16265 018" del SKU. */
+  const codeForSupplier = (
+    prod: any,
+    supplierId: number | '',
+    known: { supplierId: number; supplierCode: string }[],
+  ): string => {
+    if (!prod || supplierId === '') return '';
+    const saved = known.find((k) => k.supplierId === supplierId);
+    if (saved) return saved.supplierCode;
+    const sup = suppliers.find((s) => s.id === supplierId);
+    const composite = prod.sku ? parseCompositeSupplierProductCode(String(prod.sku)) : null;
+    if (sup?.legacyCode && composite?.supplierLegacyCode === sup.legacyCode) return composite.productCode;
+    return '';
+  };
+
   const selectProductAndInferSupplier = (prod: any, rawTypedCode?: string) => {
     setSelectedProduct(prod);
     setSearchResults([]);
+    setSupplierCodeTyped(false);
+    setKnownSupplierCodes([]);
+
+    let supplierId: number | '' = '';
+    let code = '';
     const composite = rawTypedCode ? parseCompositeSupplierProductCode(rawTypedCode) : null;
-    if (composite?.supplierLegacyCode) {
-      const supMatch = suppliers.find((s) => s.legacyCode === composite.supplierLegacyCode);
-      if (supMatch) {
-        setEntrySupplierId(supMatch.id);
-        setEntrySupplierCode(composite.productCode);
-        return;
-      }
-    }
-    if (prod.supplierName) {
+    const compositeSup = composite?.supplierLegacyCode
+      ? suppliers.find((s) => s.legacyCode === composite.supplierLegacyCode)
+      : undefined;
+    if (compositeSup && composite) {
+      supplierId = compositeSup.id;
+      code = composite.productCode;
+    } else if (prod.supplierName) {
       const supMatch = suppliers.find(
         (s) => s.name.trim().toUpperCase() === String(prod.supplierName).trim().toUpperCase(),
       );
-      if (supMatch) {
-        setEntrySupplierId(supMatch.id);
-      }
+      if (supMatch) supplierId = supMatch.id;
     }
-    setEntrySupplierCode(prod.supplierCode || prod.sku || '');
+    if (supplierId !== '') setEntrySupplierId(supplierId);
+    setEntrySupplierCode(code || codeForSupplier(prod, supplierId === '' ? entrySupplierId : supplierId, []));
+
+    // Códigos guardados por proveedor (facturas, pedidos y entradas anteriores).
+    entryProductIdRef.current = prod.id;
+    apiFetch<{ supplierId: number; supplierCode: string }[]>(`/products/${prod.id}/supplier-codes`)
+      .then((known) => {
+        if (entryProductIdRef.current !== prod.id) return; // ya eligieron otro artículo
+        setKnownSupplierCodes(known);
+        if (code || supplierCodeTypedRef.current) return; // lo tipeado manda
+        const filled = codeForSupplier(prod, entrySupplierIdRef.current, known);
+        if (filled) setEntrySupplierCode(filled);
+      })
+      .catch(() => {});
+  };
+
+  const handleEntrySupplierChange = (supplierId: number | '') => {
+    setEntrySupplierId(supplierId);
+    if (!supplierCodeTyped) setEntrySupplierCode(codeForSupplier(selectedProduct, supplierId, knownSupplierCodes));
   };
 
   // Búsqueda predictiva automática sin depender de código de barras (por SKU, Descripción 2, compuesto "16265 018" o nombre)
@@ -275,6 +317,8 @@ export const InventoryPage: React.FC = () => {
     setEntrySupplierId('');
     setEntrySupplierCode('');
     setEntryUnitCostStr('');
+    setKnownSupplierCodes([]);
+    setSupplierCodeTyped(false);
   };
 
   const handleViewInvoiceDetail = async (id: number) => {
@@ -627,7 +671,7 @@ export const InventoryPage: React.FC = () => {
                   </label>
                   <select
                     value={entrySupplierId}
-                    onChange={(e) => setEntrySupplierId(e.target.value ? Number(e.target.value) : '')}
+                    onChange={(e) => handleEntrySupplierChange(e.target.value ? Number(e.target.value) : '')}
                     className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-900"
                   >
                     <option value="">— Seleccionar proveedor (según código de proveedor.xlsx) —</option>
@@ -647,7 +691,10 @@ export const InventoryPage: React.FC = () => {
                     <input
                       type="text"
                       value={entrySupplierCode}
-                      onChange={(e) => setEntrySupplierCode(e.target.value)}
+                      onChange={(e) => {
+                        setEntrySupplierCode(e.target.value);
+                        setSupplierCodeTyped(e.target.value.trim() !== '');
+                      }}
                       placeholder="Ej: 16265"
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono"
                     />

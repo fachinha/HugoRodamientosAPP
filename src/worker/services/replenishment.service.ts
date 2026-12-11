@@ -8,7 +8,7 @@ import {
   parseCompositeSupplierProductCode,
   scoreDescriptionCoincidence,
 } from '../../shared/partCodeUtils';
-import { getOrComputeCached, buildFtsMatchQuery } from '../lib/cache';
+import { getOrComputeCached, buildFtsMatchQuery, invalidateReadCache } from '../lib/cache';
 import {
   type SupplierCreateInput,
   type SupplierUpdateInput,
@@ -21,6 +21,7 @@ import {
   type PurchaseOrderStatusUpdateInput,
   type PurchaseOrderDetail,
   formatEstimatedBarilocheArrival,
+  effectiveDiscountPct,
 } from '../../shared/replenishment';
 import { arTodayIso } from '../../shared/time';
 
@@ -146,6 +147,8 @@ export class ReplenishmentService {
           hasDelayAlert: effectiveLeadDays > alertDays,
           freightPct: r.freight_pct ?? 5.5,
           freightFixedCents: defaultFixedFreight,
+          discountChain: r.discount_chain ?? null,
+          discountPct: effectiveDiscountPct(r.discount_chain),
           paymentTerms: r.payment_terms ?? null,
           brandsSupplied: r.brands_supplied ?? null,
           notes: r.notes ?? null,
@@ -190,10 +193,10 @@ export class ReplenishmentService {
       .prepare(
         `INSERT INTO suppliers (
           name, legacy_code, cuit, phone, email, contact_person, address, city,
-          lead_time_days, lead_time_alert_days, lead_time_label, freight_pct, freight_fixed_cents,
+          lead_time_days, lead_time_alert_days, lead_time_label, freight_pct, freight_fixed_cents, discount_chain,
           payment_terms, brands_supplied, notes, portal_url, portal_user, portal_pass,
           active, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
       .bind(
         input.name.trim(),
@@ -209,6 +212,7 @@ export class ReplenishmentService {
         input.leadTimeLabel?.trim() || null,
         input.freightPct,
         resolvedFixedFreight,
+        input.discountChain ?? null,
         input.paymentTerms?.trim() || 'Cuenta corriente 30 días',
         input.brandsSupplied?.trim() || null,
         input.notes?.trim() || null,
@@ -222,6 +226,7 @@ export class ReplenishmentService {
 
     const supplierId = res.meta.last_row_id;
     await auditStmt(this.ctx, 'supplier.create', 'suppliers', supplierId, { ...input, portalPass: undefined }).run();
+    invalidateReadCache('suppliers:');
 
     const row = await this.ctx.db
       .prepare('SELECT * FROM suppliers WHERE id = ?')
@@ -244,6 +249,8 @@ export class ReplenishmentService {
       hasDelayAlert: row.lead_time_days > row.lead_time_alert_days,
       freightPct: row.freight_pct,
       freightFixedCents: row.freight_fixed_cents ?? 0,
+      discountChain: row.discount_chain ?? null,
+      discountPct: effectiveDiscountPct(row.discount_chain),
       paymentTerms: row.payment_terms ?? null,
       brandsSupplied: row.brands_supplied ?? null,
       notes: row.notes ?? null,
@@ -285,6 +292,7 @@ export class ReplenishmentService {
     const nextFreight = input.freightPct ?? existing.freight_pct;
     const nextFreightFixed =
       input.freightFixedCents !== undefined ? input.freightFixedCents : (existing.freight_fixed_cents ?? 0);
+    const nextDiscount = input.discountChain !== undefined ? input.discountChain ?? null : (existing.discount_chain ?? null);
     const nextTerms =
       input.paymentTerms !== undefined ? input.paymentTerms?.trim() || null : existing.payment_terms;
     const nextBrands =
@@ -304,7 +312,7 @@ export class ReplenishmentService {
         `UPDATE suppliers SET
            name = ?, legacy_code = ?, cuit = ?, phone = ?, email = ?, contact_person = ?, address = ?, city = ?,
            lead_time_days = ?, lead_time_alert_days = ?, lead_time_label = ?, freight_pct = ?, freight_fixed_cents = ?,
-           payment_terms = ?, brands_supplied = ?, notes = ?,
+           discount_chain = ?, payment_terms = ?, brands_supplied = ?, notes = ?,
            portal_url = ?, portal_user = ?, portal_pass = ?, updated_at = ?
          WHERE id = ?`,
       )
@@ -322,6 +330,7 @@ export class ReplenishmentService {
         nextLeadLabel,
         nextFreight,
         nextFreightFixed,
+        nextDiscount,
         nextTerms,
         nextBrands,
         nextNotes,
@@ -334,6 +343,7 @@ export class ReplenishmentService {
       .run();
 
     await auditStmt(this.ctx, 'supplier.update', 'suppliers', id, { ...input, portalPass: undefined }).run();
+    invalidateReadCache('suppliers:');
 
     return {
       id,
@@ -351,6 +361,8 @@ export class ReplenishmentService {
       hasDelayAlert: nextLead > nextAlert,
       freightPct: nextFreight,
       freightFixedCents: nextFreightFixed,
+      discountChain: nextDiscount,
+      discountPct: effectiveDiscountPct(nextDiscount),
       paymentTerms: nextTerms,
       brandsSupplied: nextBrands,
       notes: nextNotes,
@@ -839,7 +851,8 @@ export class ReplenishmentService {
         try {
           const [ftsRows, bRows] = await Promise.all([
             this.ctx.db
-              .prepare(`SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ? LIMIT 450`)
+              // Ordenado por relevancia (bm25): lo que mejor coincide con lo escrito primero.
+              .prepare(`SELECT rowid AS id FROM products_fts WHERE products_fts MATCH ? ORDER BY rank LIMIT 450`)
               .bind(ftsMatch)
               .all<{ id: number }>(),
             this.ctx.db
@@ -871,10 +884,14 @@ export class ReplenishmentService {
         }
       }
 
+      // Posición de relevancia de cada artículo (orden del índice FTS); se usa para ordenar el resultado.
+      const relevanceRank = new Map<number, number>();
       if (ftsAvailable) {
         if (matchedIds.length === 0) {
           return { exactMatch: false, items: [] };
         }
+        matchedIds = matchedIds.slice(0, 200);
+        matchedIds.forEach((id, idx) => relevanceRank.set(Number(id), idx));
         conds.push(`p.id IN (${matchedIds.join(',')})`);
       } else {
         for (const grp of parsed.groups) {
@@ -924,13 +941,31 @@ export class ReplenishmentService {
              p.stock DESC,
              p.price_cents DESC,
              p.id ASC
-           LIMIT 60`,
+           LIMIT 200`,
         )
         .bind(...bindParams, effectiveQ, compactQ, effectiveQ, `${effectiveQ}%`)
         .all<any>();
 
+      // Con índice FTS: código exacto primero, después por relevancia y, a igual relevancia, el que tiene stock.
+      // El orden SQL (tier, stock, precio) ya viene dado: el sort es estable y solo reordena por relevancia.
+      const searchedRows = (searchRes.results || []).slice();
+      if (relevanceRank.size > 0) {
+        const tier = (p: any) => {
+          const up = (v: unknown) => String(v ?? '').toUpperCase();
+          if (up(p.sku) === effectiveQ.toUpperCase()) return 0;
+          if (up(p.description2) === compactQ.toUpperCase()) return 1;
+          if (up(p.supplier_code) === effectiveQ.toUpperCase()) return 2;
+          return 3;
+        };
+        searchedRows.sort(
+          (a, b) =>
+            tier(a) - tier(b) ||
+            (relevanceRank.get(Number(a.id)) ?? 1e9) - (relevanceRank.get(Number(b.id)) ?? 1e9),
+        );
+      }
+
       const seenIds = new Set(foundRows.map((r) => r.id));
-      for (const r of searchRes.results || []) {
+      for (const r of searchedRows) {
         if (!seenIds.has(r.id)) {
           seenIds.add(r.id);
           foundRows.push(r);

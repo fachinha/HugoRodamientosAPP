@@ -66,7 +66,7 @@ A confirmar: `package.json` también tiene `deploy:prod` (`--env production`), p
 - Usuarios iniciales por rol en migración 0021 (contraseña = usuario, `must_change_password = 1`). Cambio obligatorio: `POST /auth/change-password`; tutorial: `OnboardingTutorial.tsx` + `POST /auth/tutorial-completed`.
 - Familias: `src/shared/productFamilies.ts` (tipo de repuesto + vehículo), `related-products.service.ts` (FTS), vínculos manuales en `product_relations`. Panel "Suele llevar también" en el POS.
 - Presupuestos por mail: Gmail API con botón "Conectar Gmail" (`gmail-oauth.ts`), ver `docs/mail-gmail.md`.
-- Migraciones pendientes de aplicar en Turso: 0018, 0019, 0020, 0021, 0022, 0023.
+- Turso tiene aplicadas hasta la 0023 (09/12/2026). Pendiente de aplicar en Turso: 0024 (descuento de proveedores, `discount_chain`), con `scripts/migrate-turso.mjs`.
 
 ## Reglas agregadas en la revisión general (2026-12-09)
 - Permisos: el servidor bloquea toda la API (`PASSWORD_CHANGE_REQUIRED`) mientras el usuario tenga la clave inicial. Rutas de un módulo usan `requireModule(...)` (admin o rol con ese módulo), no `requireAdmin`, cuando el rol del local las necesita (stock e Inventario, facturas de compra, métricas). Los prefijos de cada módulo se controlan en el middleware de `api.ts`.

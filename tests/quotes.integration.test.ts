@@ -183,6 +183,7 @@ describe('Quotes & Presupuestos Integration Tests', () => {
     expect(quote.isExpired).toBe(false);
   });
 
+
   it('searches quotes by vehicle plate, customer name and quote number', async () => {
     // 1. Search by plate
     const reqPlate = new Request(`${baseUrl}/api/quotes?q=AF123BC`, {
@@ -641,5 +642,28 @@ describe('Quotes & Presupuestos Integration Tests', () => {
         null,
       ),
     ).toBeGreaterThan(40);
+  });
+
+  it('creates a wholesale quote without any vehicle data', async () => {
+    const req = new Request(`${baseUrl}/api/quotes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: sellerCookie },
+      body: JSON.stringify({
+        customerName: 'Taller Mecánico Mayorista',
+        customerType: 'empresa',
+        vehicleBrand: null,
+        vehicleModel: null,
+        vehicleYear: null,
+        vehicleEngine: null,
+        vehiclePlate: null,
+        items: [{ description: 'Rulemán 6204 2RS (caja x10)', unitPriceCents: 500000, quantity: 10, discountPct: 0 }],
+      }),
+    });
+    const res = await worker.fetch(req, env);
+    expect(res.status).toBe(201);
+    const quote = (await res.json()) as any;
+    expect(quote.vehicleBrand).toBeNull();
+    expect(quote.vehicleModel).toBeNull();
+    expect(quote.vehiclePlate).toBeNull();
   });
 });

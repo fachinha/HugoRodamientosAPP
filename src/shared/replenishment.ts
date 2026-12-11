@@ -17,6 +17,40 @@ export const PURCHASE_ORDER_STATUS_LABELS: Record<PurchaseOrderStatus, string> =
   cancelled: 'Anulado',
 };
 
+/**
+ * Descuento que nos hace un proveedor, simple o en cascada: "40", "40+10", "40 + 10 + 5", "12,5%".
+ * Devuelve los escalones (cada uno 0–95 %) o null si el texto no es válido. Texto vacío = sin descuento.
+ */
+export function parseDiscountChain(text: string | null | undefined): number[] | null {
+  const clean = String(text ?? '').replace(/%/g, '').replace(/\s+/g, '').replace(/,/g, '.');
+  if (!clean) return [];
+  const parts = clean.split('+');
+  if (parts.length > 5) return null;
+  const out: number[] = [];
+  for (const p of parts) {
+    if (!/^\d{1,2}(\.\d{1,2})?$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 0 || n > 95) return null;
+    out.push(n);
+  }
+  return out;
+}
+
+/** Descuento total equivalente de una cascada: "40+10" = 46 %. Redondeado a 2 decimales. */
+export function effectiveDiscountPct(text: string | null | undefined): number {
+  const steps = parseDiscountChain(text) ?? [];
+  const factor = steps.reduce((acc, d) => acc * (1 - d / 100), 1);
+  return Math.round((1 - factor) * 10000) / 100;
+}
+
+const discountChainSchema = z
+  .string()
+  .trim()
+  .max(40)
+  .refine((v) => parseDiscountChain(v) !== null, 'El descuento tiene que ser un número o una cascada como 40+10 (cada uno hasta 95 %).')
+  .transform((v) => (parseDiscountChain(v) ?? []).join('+') || null)
+  .nullish();
+
 // 1. Alta / Edición de Proveedor
 export const supplierCreateSchema = z.object({
   name: z.string().trim().min(1, 'El nombre del proveedor es obligatorio').max(120),
@@ -32,6 +66,8 @@ export const supplierCreateSchema = z.object({
   leadTimeLabel: z.string().trim().max(80).nullish(),
   freightPct: z.number().min(0).max(200).default(5.5),
   freightFixedCents: z.number().int().min(0).default(0),
+  /** Descuento/bonificación que nos hace sobre su lista: "40" o en cascada "40+10". */
+  discountChain: discountChainSchema,
   paymentTerms: z.string().trim().max(150).default('Cuenta corriente 30 días'),
   brandsSupplied: z.string().trim().max(300).nullish(),
   notes: z.string().trim().max(1000).nullish(),
@@ -147,6 +183,10 @@ export interface SupplierDetail {
   hasDelayAlert: boolean;
   freightPct: number;
   freightFixedCents?: number;
+  /** Descuento que nos hace sobre su lista ("40+10"); solo para quien ve costos. */
+  discountChain?: string | null;
+  /** Descuento total equivalente de la cascada (ej. 46 para "40+10"). */
+  discountPct?: number;
   paymentTerms: string | null;
   brandsSupplied: string | null;
   notes: string | null;

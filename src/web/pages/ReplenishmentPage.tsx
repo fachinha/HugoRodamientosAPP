@@ -36,6 +36,8 @@ import {
   type SupplierOptionComparison,
   type PurchaseOrderDetail,
   PURCHASE_ORDER_STATUS_LABELS,
+  parseDiscountChain,
+  effectiveDiscountPct,
 } from '../../shared/replenishment';
 import { Logo } from '../components/Logo';
 import { arTodayIso } from '../../shared/time';
@@ -74,6 +76,7 @@ export const ReplenishmentPage: React.FC = () => {
   const [posQuery, setPosQuery] = useState<string>('');
   const [posResults, setPosResults] = useState<ReplenishmentCandidateItem[]>([]);
   const [posLoading, setPosLoading] = useState<boolean>(false);
+  const [posError, setPosError] = useState<string | null>(null);
   const [posFeedback, setPosFeedback] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
   const posInputRef = useRef<HTMLInputElement>(null);
 
@@ -117,6 +120,7 @@ export const ReplenishmentPage: React.FC = () => {
   const [supAlertDays, setSupAlertDays] = useState<number>(3);
   const [supFreightPct, setSupFreightPct] = useState<number>(5.0);
   const [supFreightFixedStr, setSupFreightFixedStr] = useState<string>('24000');
+  const [supDiscountText, setSupDiscountText] = useState<string>('');
   const [supPaymentTerms, setSupPaymentTerms] = useState('Cuenta corriente 30 días');
   const [supBrands, setSupBrands] = useState('');
   const [supNotes, setSupNotes] = useState('');
@@ -203,6 +207,7 @@ export const ReplenishmentPage: React.FC = () => {
     const q = posQuery.trim();
     if (q.length < 2) {
       setPosResults([]);
+      setPosError(null);
       return;
     }
     const timer = window.setTimeout(async () => {
@@ -212,8 +217,10 @@ export const ReplenishmentPage: React.FC = () => {
           `/replenishment/lookup?q=${encodeURIComponent(q)}`,
         );
         setPosResults(res.items || []);
-      } catch {
+        setPosError(null);
+      } catch (err: any) {
         setPosResults([]);
+        setPosError(err?.message || 'No se pudo buscar. Probá de nuevo.');
       } finally {
         setPosLoading(false);
       }
@@ -585,6 +592,7 @@ export const ReplenishmentPage: React.FC = () => {
     setSupAlertDays(3);
     setSupFreightPct(5.0);
     setSupFreightFixedStr('24000');
+    setSupDiscountText('');
     setSupPaymentTerms('Cuenta corriente 30 días');
     setSupBrands('');
     setSupNotes('');
@@ -604,6 +612,7 @@ export const ReplenishmentPage: React.FC = () => {
     setSupAlertDays(s.leadTimeAlertDays);
     setSupFreightPct(s.freightPct);
     setSupFreightFixedStr(s.freightFixedCents ? centsToInput(s.freightFixedCents) : '0');
+    setSupDiscountText(s.discountChain ?? '');
     setSupPaymentTerms(s.paymentTerms || 'Cuenta corriente 30 días');
     setSupBrands(s.brandsSupplied || '');
     setSupNotes(s.notes || '');
@@ -626,6 +635,10 @@ export const ReplenishmentPage: React.FC = () => {
 
   const handleCreateSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (parseDiscountChain(supDiscountText) === null) {
+      alert('El descuento tiene que ser un número o una cascada como 40+10.');
+      return;
+    }
     setSavingSupplier(true);
     try {
       const parsedFixedFreight = parseMoneyToCents(supFreightFixedStr) || 0;
@@ -641,6 +654,7 @@ export const ReplenishmentPage: React.FC = () => {
         leadTimeAlertDays: Number(supAlertDays) || 3,
         freightPct: Number(supFreightPct) || 0,
         freightFixedCents: parsedFixedFreight,
+        discountChain: supDiscountText.trim() || null,
         paymentTerms: supPaymentTerms.trim(),
         brandsSupplied: supBrands.trim() || null,
         notes: supNotes.trim() || null,
@@ -952,6 +966,10 @@ export const ReplenishmentPage: React.FC = () => {
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
+            )}
+
+            {posError && (
+              <p className="px-3 py-2 bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium rounded-lg">{posError}</p>
             )}
 
             {/* Resultados rápidos desplegables del buscador POS */}
@@ -2084,6 +2102,26 @@ export const ReplenishmentPage: React.FC = () => {
                     onChange={(e) => setSupAlertDays(parseInt(e.target.value) || 4)}
                     className="w-full px-2.5 py-1.5 bg-white border border-amber-300 rounded font-mono font-bold"
                   />
+                </div>
+                <div className="col-span-2 sm:col-span-4">
+                  <label className="block font-bold text-amber-950 mb-1">Descuento que nos hace sobre su lista (%)</label>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={supDiscountText}
+                      onChange={(e) => setSupDiscountText(e.target.value)}
+                      placeholder="Ej: 40 o en cascada 40+10"
+                      className={`w-48 px-2.5 py-1.5 bg-white border rounded font-mono font-bold ${parseDiscountChain(supDiscountText) === null ? 'border-rose-400' : 'border-amber-300'}`}
+                    />
+                    <span className="text-[11px] text-amber-900">
+                      {parseDiscountChain(supDiscountText) === null
+                        ? 'Escribí un número o una cascada como 40+10.'
+                        : supDiscountText.trim()
+                          ? `Total: ${effectiveDiscountPct(supDiscountText).toLocaleString('es-AR')} %. Se aplica solo al actualizar precios con su lista.`
+                          : 'Sin descuento. Se aplica solo al actualizar precios con su lista.'}
+                    </span>
+                  </div>
                 </div>
               </div>
 

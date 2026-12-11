@@ -297,6 +297,13 @@ apiRoutes.get('/products/:id/movements', async (c) => {
   return c.json(data);
 });
 
+// Códigos que cada proveedor usa para este artículo (sin costos), para completar solo la entrada de mercadería.
+apiRoutes.get('/products/:id/supplier-codes', requireModule('inventory'), async (c) => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) throw Errors.badRequest('Artículo inválido.');
+  return c.json(await new StockService(createCtx(c)).supplierCodes(id));
+});
+
 apiRoutes.post('/stock/entries', requireModule('inventory'), async (c) => {
   const body = parseOrThrow(stockEntrySchema, await c.req.json());
   const service = new StockService(createCtx(c));
@@ -1162,7 +1169,11 @@ apiRoutes.get('/replenishment/lookup', async (c) => {
 apiRoutes.get('/suppliers', async (c) => {
   const service = new ReplenishmentService(createCtx(c));
   const list = await service.listSuppliers();
-  return c.json(list);
+  // El descuento que nos hacen es dato de costo: solo para admin o quien maneja pedidos a proveedores.
+  const user = c.get('user');
+  const seesCosts =
+    user?.role === 'admin' || !Array.isArray(user?.allowedModules) || user.allowedModules.length === 0 || user.allowedModules.includes('replenishment');
+  return c.json(seesCosts ? list : list.map((s) => ({ ...s, discountChain: undefined, discountPct: undefined })));
 });
 
 apiRoutes.post('/suppliers', async (c) => {

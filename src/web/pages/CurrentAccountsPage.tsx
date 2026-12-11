@@ -28,6 +28,7 @@ import {
   Scale,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
+import { CustomerNameAutocomplete } from '../components/CustomerNameAutocomplete';
 import { formatARS, parseMoneyToCents } from '../../shared/money';
 import { formatDate } from '../../shared/time';
 import { formatWhatsAppPhone, type QuoteDetail } from '../../shared/quotes';
@@ -1783,12 +1784,20 @@ export const CurrentAccountsPage: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div className="col-span-2">
                   <label className="block font-semibold text-slate-700 mb-1">Cliente / Razón Social *</label>
-                  <input
-                    type="text"
+                  <CustomerNameAutocomplete
                     required
                     value={cmpCustomerName}
-                    onChange={(e) => setCmpCustomerName(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    selectedId={cmpCustomerId}
+                    onChange={(name) => {
+                      setCmpCustomerName(name);
+                      setCmpCustomerId(null);
+                    }}
+                    onSelect={(c) => {
+                      setCmpCustomerId(c.id);
+                      setCmpCustomerName(c.name);
+                      setCmpCustomerPhone(c.phone || '');
+                      setCmpCustomerCuit(c.cuit || '');
+                    }}
                   />
                 </div>
                 <div>
@@ -1896,12 +1905,20 @@ export const CurrentAccountsPage: React.FC = () => {
             <form onSubmit={handleCreateReceipt} className="space-y-3 text-xs">
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Cliente / Razón Social *</label>
-                <input
-                  type="text"
+                <CustomerNameAutocomplete
                   required
                   value={recCustomerName}
-                  onChange={(e) => setRecCustomerName(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  selectedId={recCustomerId}
+                  onChange={(name) => {
+                    setRecCustomerName(name);
+                    setRecCustomerId(null);
+                  }}
+                  onSelect={(c) => {
+                    setRecCustomerId(c.id);
+                    setRecCustomerName(c.name);
+                    setRecCustomerPhone(c.phone || '');
+                    setRecCustomerCuit(c.cuit || '');
+                  }}
                 />
               </div>
               {recLines.map((ln, idx) => (
@@ -2020,12 +2037,20 @@ export const CurrentAccountsPage: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Cliente *</label>
-                  <input
-                    type="text"
+                  <CustomerNameAutocomplete
                     required
                     value={depCustomerName}
-                    onChange={(e) => setDepCustomerName(e.target.value)}
+                    selectedId={depCustomerId}
                     className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
+                    onChange={(name) => {
+                      setDepCustomerName(name);
+                      setDepCustomerId(null);
+                    }}
+                    onSelect={(c) => {
+                      setDepCustomerId(c.id);
+                      setDepCustomerName(c.name);
+                      setDepCustomerPhone(c.phone || '');
+                    }}
                   />
                 </div>
                 <div>

@@ -86,7 +86,7 @@ export const TutorialProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       module: null,
       icon: GraduationCap,
       title: 'Listo',
-      body: 'Podés volver a ver este tutorial cuando quieras con el botón "Ver tutorial", abajo en el menú.',
+      body: 'Podés volver a ver este tutorial cuando quieras con el botón "Ver tutorial", arriba a la derecha.',
     };
     return [intro, ...SLIDES.filter((s) => canSee(s.module, user.allowedModules, isAdmin)), outro];
   }, [user]);
