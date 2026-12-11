@@ -7,6 +7,10 @@ interface BarcodeScannerProps {
   placeholder?: string;
   autoFocus?: boolean;
   className?: string;
+  /** id del campo, para poder pasarle el foco desde otro buscador. */
+  inputId?: string;
+  /** Teclas extra (por ejemplo, flechas para pasar a otro buscador). */
+  onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
 }
 
 export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
@@ -14,6 +18,8 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
   placeholder = 'Escanear código de barras o ingresar SKU...',
   autoFocus = true,
   className = '',
+  inputId,
+  onKeyDown,
 }) => {
   const [inputVal, setInputVal] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -60,9 +66,10 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
       showFeedback('error', err?.message || 'Error al procesar el código.');
     } finally {
       setIsProcessing(false);
-      // Mantener foco en el campo para lecturas consecutivas
-      if (autoFocus && inputRef.current) {
-        inputRef.current.focus();
+      // Mantener foco en el campo para lecturas consecutivas (se estaba usando este campo).
+      if (inputRef.current) {
+        const el = inputRef.current;
+        setTimeout(() => el.focus(), 0);
       }
     }
   };
@@ -72,7 +79,9 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
     if (e.key === 'Enter') {
       e.preventDefault();
       handleProcessCode(inputVal);
+      return;
     }
+    onKeyDown?.(e);
   };
 
   return (
@@ -83,6 +92,7 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
         </div>
         <input
           ref={inputRef}
+          id={inputId}
           type="text"
           value={inputVal}
           onChange={(e) => setInputVal(e.target.value)}

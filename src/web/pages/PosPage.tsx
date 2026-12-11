@@ -113,6 +113,8 @@ export const PosPage: React.FC = () => {
   const [predictiveLoading, setPredictiveLoading] = useState(false);
   const [showPredictiveDropdown, setShowPredictiveDropdown] = useState(false);
   const predictiveContainerRef = useRef<HTMLDivElement>(null);
+  /** Resultado marcado con las flechas arriba/abajo (Enter lo agrega). */
+  const [predictiveHighlight, setPredictiveHighlight] = useState(0);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [lastSale, setLastSale] = useState<SaleDetail | null>(null);
@@ -279,12 +281,14 @@ export const PosPage: React.FC = () => {
         if (!isOnline) throw new ApiClientError(0, 'NETWORK_ERROR', 'offline');
         const res = await apiFetch<any>(`/products?q=${encodeURIComponent(q)}&pageSize=25&active=1`);
         setPredictiveResults(res.items || []);
+        setPredictiveHighlight(0);
         setShowPredictiveDropdown(true);
       } catch (e) {
         if (e instanceof ApiClientError && e.code === 'NETWORK_ERROR') {
           if (isOnline) offlineSync.reportNetworkError();
           const local = await searchLocal(q).catch(() => []);
           setPredictiveResults(local.map(toPosProduct));
+          setPredictiveHighlight(0);
           setShowPredictiveDropdown(true);
         } else {
           setPredictiveResults([]);
@@ -824,17 +828,8 @@ export const PosPage: React.FC = () => {
         <>
           {/* Barra superior de lectura rápida, búsqueda predictiva y carga manual */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center gap-3 no-print">
-        {/* Lector de código de barras */}
-        <div className="w-full md:w-4/12">
-          <BarcodeScanner
-            onScan={handleScanCode}
-            placeholder="Pistola de código de barras: escaneá aquí..."
-            autoFocus
-          />
-        </div>
-
         {/* Buscador predictivo en tiempo real con dropdown de ubicación y stock */}
-        <div className="w-full md:w-5/12 relative" ref={predictiveContainerRef}>
+        <div className="w-full md:w-6/12 relative" ref={predictiveContainerRef}>
           <div className="relative">
             <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
@@ -845,13 +840,31 @@ export const PosPage: React.FC = () => {
                 if (predictiveResults.length > 0) setShowPredictiveDropdown(true);
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && predictiveResults.length > 0) {
-                  addToCart(predictiveResults[0]);
+                const el = e.currentTarget;
+                const open = showPredictiveDropdown && predictiveResults.length > 0;
+                if (e.key === 'ArrowDown' && open) {
+                  e.preventDefault();
+                  setPredictiveHighlight((h) => Math.min(predictiveResults.length - 1, h + 1));
+                } else if (e.key === 'ArrowUp' && open) {
+                  e.preventDefault();
+                  setPredictiveHighlight((h) => Math.max(0, h - 1));
+                } else if (e.key === 'Enter' && predictiveResults.length > 0) {
+                  addToCart(predictiveResults[Math.min(predictiveHighlight, predictiveResults.length - 1)]);
                   setPredictiveQuery('');
                   setShowPredictiveDropdown(false);
+                } else if (e.key === 'Escape') {
+                  setShowPredictiveDropdown(false);
+                } else if (e.key === 'ArrowRight' && el.selectionStart === el.value.length && el.selectionEnd === el.value.length) {
+                  // Al final del texto, la flecha derecha pasa al lector de código de barras.
+                  e.preventDefault();
+                  setShowPredictiveDropdown(false);
+                  document.getElementById('pos-barcode-input')?.focus();
                 }
               }}
-              placeholder="Buscar por descripción, medidas (25x52x15), SKU o marca..."
+              id="pos-description-input"
+              autoFocus
+              autoComplete="off"
+              placeholder="Buscar por descripción, medidas (25x52x15), código o marca..."
               className="w-full pl-9 pr-9 py-2.5 bg-slate-50 focus:bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-orange-500 font-medium transition-all"
             />
             {predictiveLoading ? (
@@ -890,15 +903,21 @@ export const PosPage: React.FC = () => {
                   </button>
                 </div>
               ) : (
-                predictiveResults.map((prod) => (
+                predictiveResults.map((prod, idx) => (
                   <div
                     key={prod.id}
+                    ref={(el) => {
+                      if (idx === predictiveHighlight && el) el.scrollIntoView({ block: 'nearest' });
+                    }}
+                    onMouseEnter={() => setPredictiveHighlight(idx)}
                     onClick={() => {
                       addToCart(prod);
                       setPredictiveQuery('');
                       setShowPredictiveDropdown(false);
                     }}
-                    className="p-3 hover:bg-orange-50/60 transition-colors flex items-center justify-between cursor-pointer group"
+                    className={`p-3 transition-colors flex items-center justify-between cursor-pointer group ${
+                      idx === predictiveHighlight ? 'bg-orange-50' : 'hover:bg-orange-50/60'
+                    }`}
                   >
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-2">
@@ -958,6 +977,23 @@ export const PosPage: React.FC = () => {
               )}
             </div>
           )}
+        </div>
+
+        {/* Lector de código de barras (a la derecha; flecha izquierda vuelve a la descripción) */}
+        <div className="w-full md:w-3/12">
+          <BarcodeScanner
+            inputId="pos-barcode-input"
+            onScan={handleScanCode}
+            placeholder="Código de barras: escaneá aquí..."
+            autoFocus={false}
+            onKeyDown={(e) => {
+              const el = e.currentTarget;
+              if (e.key === 'ArrowLeft' && el.selectionStart === 0 && el.selectionEnd === 0) {
+                e.preventDefault();
+                document.getElementById('pos-description-input')?.focus();
+              }
+            }}
+          />
         </div>
 
         {/* Botón para Carga Manual (productos que no están en catálogo, ej: Retén de palier / MercadoLibre) */}
