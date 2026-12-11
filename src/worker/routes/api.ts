@@ -24,6 +24,7 @@ import {
   movementListQuerySchema,
   saleCreateSchema,
   saleVoidSchema,
+  saleAddItemsSchema,
   saleReturnSchema,
   discountApprovalSchema,
   saleListQuerySchema,
@@ -436,6 +437,14 @@ apiRoutes.post('/sales/:id/void', requireModule('inventory'), async (c) => {
   const service = new SalesService(createCtx(c));
   const sale = await service.voidSale(id, body.idempotencyKey, body.reason);
   return c.json(sale);
+});
+
+apiRoutes.post('/sales/:id/add-items', requireModule('inventory'), async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = parseOrThrow(saleAddItemsSchema, await c.req.json());
+  const service = new SalesService(createCtx(c));
+  const sale = await service.addItemsToSale(id, body.idempotencyKey, body.items);
+  return c.json(sale, 201);
 });
 
 apiRoutes.post('/sales/:id/returns', requireModule('inventory'), async (c) => {

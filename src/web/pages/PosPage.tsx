@@ -23,6 +23,7 @@ import {
   Calendar,
   Clock,
   Eye,
+  Pencil,
 } from 'lucide-react';
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import { apiFetch, ApiClientError } from '../api/client';
@@ -38,6 +39,7 @@ import { arTodayIso } from '../../shared/time';
 import { Logo } from '../components/Logo';
 import { ArcaInvoicePanel } from '../components/ArcaInvoicePanel';
 import { SaleReversalModal } from '../components/SaleReversalModal';
+import { SaleEditModal } from '../components/SaleEditModal';
 import { canUseModule } from '../../shared/roles';
 import { CashClosurePanel } from '../components/CashClosurePanel';
 import { RelatedProductsPanel } from '../components/RelatedProductsPanel';
@@ -90,6 +92,8 @@ export const PosPage: React.FC = () => {
   const [dailySales, setDailySales] = useState<SaleDetail[]>([]);
   // Anulación o devolución de una venta del día (Dueño, Encargado o Administrativo)
   const [reversalSale, setReversalSale] = useState<SaleDetail | null>(null);
+  /** Ticket abierto en "Editar cantidades" (sumar o restar unidades). */
+  const [editSale, setEditSale] = useState<SaleDetail | null>(null);
   const [loadingDailySales, setLoadingDailySales] = useState<boolean>(false);
 
   // Cuotas, Tipo (Débito / Crédito), Marca (Visa / Mastercard) y Recargo por Tarjeta
@@ -1947,6 +1951,18 @@ export const PosPage: React.FC = () => {
                 : 'Comprobante interno sin validez fiscal. Guardá este ticket para reclamos o cambios.'}
             </div>
 
+            {/* Editar cantidades: sumar o restar unidades de un ticket ya cobrado */}
+            {canReverseSales && lastSale.id > 0 && lastSale.status !== 'voided' && lastSale.status !== 'returned' && (
+              <button
+                type="button"
+                onClick={() => setEditSale(lastSale)}
+                className="w-full py-2 border border-orange-300 bg-orange-50 hover:bg-orange-100 text-orange-800 text-xs font-semibold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer active:scale-96 transition-all no-print"
+              >
+                <Pencil className="h-4 w-4" />
+                <span>Editar cantidades (lleva más o menos)</span>
+              </button>
+            )}
+
             {/* Acciones del comprobante */}
             <div className="flex gap-2 pt-2 no-print">
               <button
@@ -2094,6 +2110,21 @@ export const PosPage: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+
+      {editSale && (
+        <SaleEditModal
+          sale={editSale}
+          onClose={() => setEditSale(null)}
+          onDone={(show) => {
+            setEditSale(null);
+            fetchDailySales(cashDateFilter);
+            setLastSale(show);
+            setReceiptFiscal(null);
+            setReceiptInvoiceError(null);
+            setReceiptOpen(true);
+          }}
+        />
       )}
 
       {reversalSale && (

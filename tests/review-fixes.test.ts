@@ -325,3 +325,51 @@ describe('Caja: clientes con CUIT', () => {
     expect(bad.status).toBe(400);
   });
 });
+
+describe('Editar cantidades de un ticket', () => {
+  it('sumar cobra un ticket complementario con el mismo precio y descuento; en cuenta corriente suma a la deuda', async () => {
+    const pid = await product('REV-EDIT1', 10000, 10);
+    const sale = await new SalesService(adminCtx).createSale({
+      idempotencyKey: 'rev-edit-0001',
+      paymentMethodId: cashId,
+      discountCents: 2000, // 10 % sobre 2 unidades
+      items: [{ productId: pid, quantity: 2, expectedUnitPriceCents: 10000 }],
+    } as any);
+
+    // El precio de lista sube después de la venta: lo agregado se cobra al precio del ticket.
+    await db.prepare(`UPDATE products SET price_cents = 12000 WHERE id = ?`).bind(pid).run();
+    const svc = new SalesService(adminCtx);
+    const extra = await svc.addItemsToSale(sale.id, 'rev-edit-add-0001', [{ saleItemId: sale.items[0].id, quantity: 1 }]);
+    expect(extra.id).not.toBe(sale.id);
+    expect(extra).toMatchObject({ subtotalCents: 10000, discountCents: 1000, totalCents: 9000, paymentMethodId: cashId });
+    expect(extra.notes).toContain(sale.saleNumber);
+    const again = await svc.addItemsToSale(sale.id, 'rev-edit-add-0001', [{ saleItemId: sale.items[0].id, quantity: 1 }]);
+    expect(again.id).toBe(extra.id); // mismo pedido: no cobra dos veces
+    expect((await db.prepare(`SELECT stock FROM products WHERE id = ?`).bind(pid).first<any>()).stock).toBe(7);
+
+    // Restar todo y anular: vuelve el stock del ticket original.
+    await svc.voidSale(sale.id, 'rev-edit-void-0001', 'Al final no lleva');
+    expect((await db.prepare(`SELECT stock FROM products WHERE id = ?`).bind(pid).first<any>()).stock).toBe(9);
+    await expect(svc.addItemsToSale(sale.id, 'rev-edit-add-0002', [{ saleItemId: sale.items[0].id, quantity: 1 }])).rejects.toMatchObject({ status: 400 });
+
+    // Cuenta corriente: lo agregado va a la misma cuenta del cliente.
+    const pid2 = await product('REV-EDIT2', 5000, 5);
+    const cid = await customer('Taller Rev Edit');
+    const ccSale = await new SalesService(adminCtx).createSale({
+      idempotencyKey: 'rev-edit-cc-0001',
+      paymentMethodId: ccId,
+      customerId: cid,
+      items: [{ productId: pid2, quantity: 1, expectedUnitPriceCents: 5000 }],
+    } as any);
+    await svc.addItemsToSale(ccSale.id, 'rev-edit-cc-add-0001', [{ saleItemId: ccSale.items[0].id, quantity: 2 }]);
+    expect(await balanceOf('Taller Rev Edit')).toBe(15000);
+
+    // Sin permiso de anular/devolver (venta), tampoco puede editar.
+    const venta = await login('rev_venta', 'ClaveVenta123');
+    const denied = await call(venta.cookie, `/sales/${ccSale.id}/add-items`, 'POST', {
+      idempotencyKey: 'rev-edit-cc-add-0002',
+      items: [{ saleItemId: ccSale.items[0].id, quantity: 1 }],
+    });
+    expect(denied.status).toBe(403);
+  });
+});

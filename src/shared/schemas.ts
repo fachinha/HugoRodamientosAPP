@@ -374,6 +374,13 @@ export const saleReturnSchema = z.object({
     .max(100),
 });
 
+export const saleAddItemsSchema = z.object({
+  idempotencyKey: idempotencyKeySchema,
+  items: z
+    .array(z.object({ saleItemId: z.number().int().positive(), quantity: qty('La cantidad', 1) }))
+    .min(1, 'Indicá qué artículo se lleva de más'),
+});
+
 export const saleVoidSchema = z.object({
   idempotencyKey: idempotencyKeySchema,
   reason: trimmed(3, 500, 'El motivo'),

@@ -789,6 +789,56 @@ export class SalesService {
   }
 
   /**
+   * El cliente se lleva más unidades de un ticket ya cobrado: se registra una venta complementaria
+   * con el mismo medio de pago, cliente y precio por unidad (y el mismo descuento o recargo proporcional).
+   * El ticket original no se modifica, así la caja, la cuenta corriente y la factura quedan cuadradas.
+   */
+  async addItemsToSale(
+    saleId: number,
+    idempotencyKey: string,
+    items: { saleItemId: number; quantity: number }[],
+  ): Promise<SaleDetail> {
+    const sale = await this.getSaleById(saleId);
+    if (!sale) throw Errors.notFound('La venta');
+    if (sale.status === 'voided') throw Errors.badRequest('La venta está anulada: cargá una venta nueva.');
+
+    const itemMap = new Map(sale.items.map((it) => [it.id, it]));
+    const merged = new Map<number, number>();
+    for (const r of items) merged.set(r.saleItemId, (merged.get(r.saleItemId) ?? 0) + r.quantity);
+
+    const lines = [...merged.entries()].map(([saleItemId, quantity]) => {
+      const it = itemMap.get(saleItemId);
+      if (!it) throw Errors.badRequest(`El artículo ID ${saleItemId} no pertenece a esta venta.`);
+      if (it.isManual) {
+        throw Errors.badRequest(`"${it.name}" se cargó a mano: para llevar más, cargalo de nuevo en una venta.`);
+      }
+      return { productId: it.productId, quantity, expectedUnitPriceCents: it.unitPriceCents };
+    });
+
+    const addSubtotal = lines.reduce((a, l) => a + l.expectedUnitPriceCents * l.quantity, 0);
+    const ratio = (part: number) => (sale.subtotalCents > 0 ? Math.round((addSubtotal * part) / sale.subtotalCents) : 0);
+
+    return this.createSale(
+      {
+        idempotencyKey,
+        paymentMethodId: sale.paymentMethodId,
+        customerId: sale.customerId ?? null,
+        discountCents: ratio(sale.discountCents),
+        surchargeCents: ratio(sale.surchargeCents),
+        installments: sale.installments || 1,
+        cardType: sale.cardType ?? null,
+        cardBrand: sale.cardBrand ?? null,
+        exchangeRateUsd: sale.exchangeRateUsd ?? null,
+        notes: `Agregado al ticket ${sale.saleNumber}`,
+        terminalId: sale.terminalId ?? null,
+        items: lines.map((l) => ({ ...l, isManual: false })),
+      } as any,
+      // Mismo precio y descuento que el ticket original (ya autorizados al cobrarlo).
+      { honorExpectedPrices: true },
+    );
+  }
+
+  /**
    * Registra una devolución parcial o total de artículos seleccionados.
    */
   async returnItems(
