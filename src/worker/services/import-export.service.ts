@@ -1,7 +1,7 @@
 import type { ServiceContext } from '../env';
 import { parseMoneyToCents } from '../../shared/money';
 import { normalizeCode, isValidCode } from '../../shared/barcode';
-import { codeVariants, normalizeImportCode, parseImportQty } from '../../shared/productImport';
+import { codeVariants, normalizeImportCode, parseImportQty, parseImportMoney } from '../../shared/productImport';
 import { ivaConditionFromText, normalizeCustomerDoc } from '../../shared/customerImport';
 import { normalizeCuit } from '../../shared/arca';
 import { auditStmt, nowIso } from '../lib/db';
@@ -126,14 +126,14 @@ export class ImportExportService {
       const priceRaw = r.precio_venta ?? r.precio ?? r.price;
       let priceCents: number | null = null;
       if (text(priceRaw) !== null) {
-        priceCents = parseMoneyToCents(priceRaw);
+        priceCents = parseImportMoney(priceRaw);
         if (priceCents === null || priceCents < 0) issue('precio_venta', 'El precio de venta no es un importe válido en pesos.');
       }
 
       const costRaw = r.costo ?? r.cost;
       let costCents: number | null = null;
       if (text(costRaw) !== null) {
-        costCents = parseMoneyToCents(costRaw);
+        costCents = parseImportMoney(costRaw);
         if (costCents === null) issue('costo', 'El costo contiene un formato numérico inválido.');
       }
 
@@ -179,7 +179,9 @@ export class ImportExportService {
         supplierName: text(r.proveedor)?.slice(0, 120) ?? null,
         supplierCode: (() => {
           const c = text(r.codigo_proveedor);
-          return c && !/^0+$/.test(c) ? c.slice(0, 80) : null;
+          // GestionFE suele repetir acá el código interno: eso no es el código del proveedor.
+          if (!c || /^0+$/.test(c) || normalizeImportCode(c).toLowerCase() === sku.toLowerCase()) return null;
+          return c.slice(0, 80);
         })(),
         supplierLegacyCode: (() => {
           const c = normalizeImportCode(r.proveedor_id ?? '');

@@ -249,6 +249,8 @@ describe('Proveedor desde el listado de GestionFE', () => {
     const table = [
       ['codigo', 'descripcion', 'codigo_proveedor_id', 'proveedor', 'codigo_de_proveedor', 'codigo_barras', 'costo', 'precio_venta', 'stock_actual'],
       ['77001', 'RETEN PRUEBA', '918', 'ALFA RODAM.', '16265', '0', '1.234,50', '2.500,00', '3'],
+      // GestionFE repite el código interno como código de proveedor: no se guarda.
+      ['77002', 'RETEN PRUEBA 2', '918', 'ALFA RODAM.', '77002', '0', '100,00', '200,00', '1'],
     ];
     const { rows, columns } = tableToImportRows(table);
     expect(columns).toMatchObject({ sku: 'codigo', proveedor_id: 'codigo_proveedor_id', codigo_proveedor: 'codigo_de_proveedor', proveedor: 'proveedor' });
@@ -257,6 +259,8 @@ describe('Proveedor desde el listado de GestionFE', () => {
       .prepare(`SELECT id, supplier_name, supplier_code, supplier_legacy_code, cost_cents FROM products WHERE sku = '77001'`)
       .first<any>();
     expect(p).toMatchObject({ supplier_name: 'Alfa Rodamientos Test', supplier_code: '16265', supplier_legacy_code: '918', cost_cents: 123450 });
+    const p2 = await db.prepare(`SELECT supplier_code, supplier_legacy_code FROM products WHERE sku = '77002'`).first<any>();
+    expect(p2).toEqual({ supplier_code: null, supplier_legacy_code: '918' });
 
     const { StockService } = await import('../src/worker/services/stock.service');
     const stock = new StockService((svc as any).ctx);
@@ -268,5 +272,30 @@ describe('Proveedor desde el listado de GestionFE', () => {
     await stock.registerAdjustment({ idempotencyKey: 'adj-sin-motivo-0001', productId: p.id, direction: 'in', quantity: 1 } as any);
     const mov = await db.prepare(`SELECT reason FROM stock_movements WHERE product_id = ? ORDER BY id DESC LIMIT 1`).bind(p.id).first<any>();
     expect(mov.reason).toBe('Ajuste manual');
+  });
+});
+
+describe('Decimales de GestionFE', () => {
+  it('lee el costo con 4 decimales y el stock con 3 sin multiplicarlos', async () => {
+    const { tableToImportRows, parseImportMoney } = await import('../src/shared/productImport');
+    const table = [
+      ['codigo', 'descripcion', 'costo', 'precio_venta', 'stock_actual'],
+      ['88001', 'ART DEC 1', '90424.8300', '105100.00', '1.000'],
+      ['88002', 'ART DEC 2', '5558.2400', '14000.00', '0.000'],
+      ['88003', 'ART DEC 3', '12.5000', '30.00', '15.000'],
+    ];
+    const { rows } = tableToImportRows(table);
+    expect(rows.map((r) => [r.costo, r.stock])).toEqual([[90424.83, 1], [5558.24, 0], [12.5, 15]]);
+    await svc.commitImport({ rows: rows as any, updateExisting: true, skipInvalid: false });
+    const got = await db.prepare(`SELECT sku, cost_cents, price_cents, stock FROM products WHERE sku IN ('88001','88002','88003') ORDER BY sku`).all<any>();
+    expect(got.results).toEqual([
+      { sku: '88001', cost_cents: 9042483, price_cents: 10510000, stock: 1 },
+      { sku: '88002', cost_cents: 555824, price_cents: 1400000, stock: 0 },
+      { sku: '88003', cost_cents: 1250, price_cents: 3000, stock: 15 },
+    ]);
+    // Formato argentino de siempre.
+    expect(parseImportMoney('1.234,50')).toBe(123450);
+    expect(parseImportMoney('12.500')).toBe(1250000);
+    expect(parseImportMoney('90424.8300')).toBe(9042483);
   });
 });

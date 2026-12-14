@@ -1,3 +1,4 @@
+import { parseMoneyToCents } from './money';
 /**
  * Lectura flexible de planillas de artículos (CSV o Excel) para la importación masiva.
  * Acepta el formato propio del sistema y el listado de GestionFE10 ("Código", "Descripción",
@@ -118,13 +119,34 @@ export function normalizeImportCode(v: unknown): string {
 }
 
 /** Cantidad de stock: acepta "12", "12,00", "1.234", "-3", números de Excel. null si está vacía o no es número. */
+/**
+ * Número con punto decimal que no puede ser un separador de miles: "90424.8300", "12.5", "0.000",
+ * "1234.000". GestionFE exporta así el costo (4 decimales) y el stock (3 decimales).
+ */
+export function isUnambiguousDotDecimal(v: unknown): boolean {
+  const s = String(v ?? '').trim().replace(/\$/g, '').replace(/\s/g, '');
+  const m = s.match(/^-?(\d+)\.(\d+)$/);
+  if (!m) return false;
+  return m[2].length !== 3 || m[1].length > 3 || m[1].startsWith('0');
+}
+
+/** Importe con punto decimal (formato GestionFE / planilla en inglés) o en formato argentino. */
+export function parseImportMoney(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) && v >= 0 ? Math.round(v * 100) : null;
+  if (isUnambiguousDotDecimal(v)) {
+    const n = Number(String(v).trim().replace(/\$/g, '').replace(/\s/g, ''));
+    return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : null;
+  }
+  return parseMoneyToCents(v as string | null | undefined);
+}
+
 export function parseImportQty(v: unknown): number | null {
   if (v === null || v === undefined) return null;
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;
   let s = String(v).trim().replace(/\s/g, '');
   if (s === '') return null;
   if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
-  else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+  else if (!isUnambiguousDotDecimal(s) && /^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
   const n = Number(s);
   return Number.isFinite(n) ? n : null;
 }
@@ -189,5 +211,27 @@ export function tableToImportRows(table: unknown[][]): TableToRowsResult {
     }
     rows.push(row);
   }
+  normalizeDotDecimalColumns(rows);
   return { rows, columns, duplicatesDropped };
+}
+
+const NUMERIC_FIELDS: ImportField[] = ['precio_venta', 'costo', 'stock', 'stock_minimo', 'stock_objetivo'];
+
+/**
+ * Si una columna numérica usa punto decimal (sin comas y con algún valor que no puede ser "miles",
+ * como "90424.8300" o "0.000"), toda la columna se lee con punto decimal: así "1.000" es 1 y no 1000.
+ * Los valores quedan como números para que el servidor no los vuelva a interpretar.
+ */
+export function normalizeDotDecimalColumns(rows: CanonicalImportRow[]): void {
+  for (const f of NUMERIC_FIELDS) {
+    const values = rows.map((r) => r[f]).filter((v): v is string => typeof v === 'string' && v.trim() !== '');
+    if (!values.length || values.some((v) => v.includes(','))) continue;
+    if (!values.some(isUnambiguousDotDecimal)) continue;
+    for (const r of rows) {
+      const v = r[f];
+      if (typeof v !== 'string' || !v.trim()) continue;
+      const n = Number(v.trim().replace(/\$/g, '').replace(/\s/g, ''));
+      if (Number.isFinite(n)) r[f] = n;
+    }
+  }
 }
