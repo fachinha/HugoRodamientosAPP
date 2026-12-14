@@ -146,7 +146,7 @@ export const CashClosurePanel: React.FC<{ date: string; isAdmin: boolean; refres
                 <p className="font-mono font-bold text-slate-900 text-sm">{formatARS(summary.cashSalesCents)}</p>
               </div>
               <div className="space-y-0.5">
-                <p className="text-slate-500">Cobros de cta. cte. en efectivo</p>
+                <p className="text-slate-500">Cobros de cta. cte. y señas en efectivo</p>
                 <p className="font-mono font-bold text-slate-900 text-sm">{formatARS(summary.cashReceiptsCents)}</p>
               </div>
               <div className="space-y-0.5">

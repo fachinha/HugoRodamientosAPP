@@ -334,6 +334,30 @@ apiRoutes.post('/sales', async (c) => {
   const body = parseOrThrow(saleCreateSchema, await c.req.json());
   const ctx = createCtx(c);
   const service = new SalesService(ctx);
+  if (body.depositId) {
+    // Seña que se retira: venta por el total, se descuenta lo señado y la seña queda entregada.
+    const accounts = new CurrentAccountsService(ctx);
+    const charge = await accounts.depositChargeOptions(body.depositId);
+    const pm = await ctx.db.prepare('SELECT name FROM payment_methods WHERE id = ?').bind(body.paymentMethodId).first<{ name: string }>();
+    if (pm && pm.name.toLowerCase().includes('cuenta corriente')) {
+      throw Errors.badRequest('El saldo de una seña no se carga en Cuenta Corriente: cobralo con otro medio de pago.');
+    }
+    if (charge.alreadySaleId) {
+      const existing = await service.getSaleById(charge.alreadySaleId);
+      if (existing && existing.idempotencyKey === body.idempotencyKey) return c.json(existing, 201);
+      throw Errors.badRequest(`La seña ${charge.deposit.depositNumber} ya se cobró en la venta ${existing?.saleNumber ?? ''}.`);
+    }
+    const sale = await service.createSale(
+      {
+        ...body,
+        customerId: body.customerId ?? charge.deposit.customerId ?? undefined,
+        notes: [body.notes, `Seña ${charge.deposit.depositNumber}`].filter(Boolean).join(' · '),
+      },
+      charge.options,
+    );
+    const applied = await accounts.markDepositCharged(body.depositId, sale.id, sale.totalCents, charge.deposit.depositAmountCents);
+    return c.json({ ...sale, depositAppliedCents: applied }, 201);
+  }
   if (!body.quoteId) {
     const sale = await service.createSale(body);
     return c.json(sale, 201);

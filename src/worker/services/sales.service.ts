@@ -45,6 +45,8 @@ export interface SaleDetail {
   exchangeRateUsd: number | null;
   totalCents: number;
   refundedCents: number;
+  /** Parte del total que el cliente ya había pagado de seña (no entra en la caja del día). */
+  depositAppliedCents?: number;
   status: 'completed' | 'partially_returned' | 'returned' | 'voided';
   notes: string | null;
   createdAt: string;
@@ -529,7 +531,7 @@ export class SalesService {
       .prepare(
         `SELECT s.id, s.idempotency_key, s.user_id, s.payment_method_id, s.customer_id,
                 s.subtotal_cents, s.discount_cents, s.surcharge_cents, s.installments, s.card_type, s.card_brand, s.exchange_rate_usd,
-                s.total_cents, s.refunded_cents,
+                s.total_cents, s.refunded_cents, s.deposit_applied_cents,
                 s.status, s.notes, s.created_at, s.terminal_id, s.offline_created_at,
                 u.display_name AS user_name,
                 pm.name AS payment_method_name,
@@ -581,6 +583,7 @@ export class SalesService {
       exchangeRateUsd: sale.exchange_rate_usd ?? null,
       totalCents: sale.total_cents,
       refundedCents: sale.refunded_cents,
+      depositAppliedCents: sale.deposit_applied_cents ?? 0,
       status: sale.status,
       notes: sale.notes,
       createdAt: sale.created_at,
@@ -788,6 +791,19 @@ export class SalesService {
 
     const caVoid = await this.currentAccountCreditStmt(saleId, refundCents, `Anulación de venta ${sale.saleNumber}: ${reason}`);
     if (caVoid) batch.push(caVoid);
+
+    // Si la venta cobraba una seña, la seña vuelve a quedar en el local esperando el retiro.
+    if ((sale.depositAppliedCents ?? 0) > 0) {
+      batch.push(
+        this.ctx.db
+          .prepare(
+            `UPDATE customer_deposits SET status = 'arrived_in_store', sale_id = NULL,
+                    remaining_balance_cents = MAX(0, estimated_total_cents - deposit_amount_cents), updated_at = ?
+              WHERE sale_id = ?`,
+          )
+          .bind(now, saleId),
+      );
+    }
 
     batch.push(
       auditStmt(this.ctx, 'pos.sale_void', 'sales', saleId, {
@@ -1032,7 +1048,7 @@ export class SalesService {
     const { results } = await this.ctx.db
       .prepare(
         `SELECT s.id, s.idempotency_key, s.user_id, s.payment_method_id,
-                s.subtotal_cents, s.discount_cents, s.surcharge_cents, s.total_cents, s.refunded_cents,
+                s.subtotal_cents, s.discount_cents, s.surcharge_cents, s.total_cents, s.refunded_cents, s.deposit_applied_cents,
                 s.installments, s.card_type, s.card_brand, s.exchange_rate_usd,
                 s.status, s.notes, s.created_at, s.terminal_id, s.offline_created_at,
                 u.display_name AS user_name,
@@ -1068,6 +1084,7 @@ export class SalesService {
         surchargeCents: r.surcharge_cents ?? 0,
         totalCents: r.total_cents,
         refundedCents: r.refunded_cents,
+        depositAppliedCents: r.deposit_applied_cents ?? 0,
         installments: r.installments ?? 1,
         cardType: r.card_type ?? null,
         cardBrand: r.card_brand ?? null,

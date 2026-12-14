@@ -44,7 +44,7 @@ export interface CashSummary {
   byPaymentMethod: CashPaymentTotal[];
   /** Ventas en efectivo (pesos), netas de devoluciones. */
   cashSalesCents: number;
-  /** Cobros de cuenta corriente en efectivo hechos por el cajero ese día. */
+  /** Cobros de cuenta corriente y señas en efectivo hechos por el cajero ese día. */
   cashReceiptsCents: number;
   offlineSalesCount: number;
   closures: CashClosureRecord[];

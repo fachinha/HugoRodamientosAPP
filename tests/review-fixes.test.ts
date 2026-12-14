@@ -6,6 +6,9 @@ import { SalesService } from '../src/worker/services/sales.service';
 import { QuotesService } from '../src/worker/services/quotes.service';
 import { InvoicesService } from '../src/worker/services/invoices.service';
 import { ReplenishmentService } from '../src/worker/services/replenishment.service';
+import { CurrentAccountsService } from '../src/worker/services/current-accounts.service';
+import { CashService } from '../src/worker/services/cash.service';
+import { arTodayIso } from '../src/shared/time';
 
 const db = (env as any).DB as D1Database;
 const base = 'http://localhost';
@@ -421,5 +424,50 @@ describe('Mandar a caja', () => {
     expect(again.json.id).toBe(ok.json.id);
     const twice = await call(venta.cookie, '/sales', 'POST', { ...base, idempotencyKey: 'rev-caja-0002', items });
     expect(twice.status).toBe(400);
+  });
+});
+
+describe('Seña cobrada en la caja', () => {
+  it('la venta va por el total, la caja espera solo el saldo y anular devuelve la seña a pendiente', async () => {
+    const pid = await product('REV-SENA1', 50000, 3);
+    const accounts = new CurrentAccountsService(adminCtx);
+    const cash = new CashService(adminCtx);
+    const before = await cash.summary(arTodayIso());
+    // Seña de $ 200 en efectivo sobre un artículo pactado a $ 450 (hoy sale $ 500 de lista).
+    const dep = await accounts.createDeposit({
+      customerName: 'Cliente Seña Rev',
+      productId: pid,
+      productSku: 'REV-SENA1',
+      productDescription: 'Producto REV-SENA1',
+      quantity: 1,
+      estimatedUnitPriceCents: 45000,
+      depositAmountCents: 20000,
+      paymentFormat: 'efectivo',
+    } as any);
+    const afterDeposit = await cash.summary(arTodayIso());
+    expect(afterDeposit.cashReceiptsCents - before.cashReceiptsCents).toBe(20000);
+
+    const venta = await login('rev_venta', 'ClaveVenta123');
+    const body = {
+      paymentMethodId: cashId,
+      depositId: dep.id,
+      items: [{ productId: pid, quantity: 1, expectedUnitPriceCents: 45000 }],
+    };
+    const ok = await call(venta.cookie, '/sales', 'POST', { ...body, idempotencyKey: 'rev-sena-0001' });
+    expect(ok.status).toBe(201);
+    expect(ok.json).toMatchObject({ totalCents: 45000, depositAppliedCents: 20000 });
+    const d = await accounts.getDepositById(dep.id);
+    expect(d).toMatchObject({ status: 'delivered_and_settled', saleId: ok.json.id, remainingBalanceCents: 0 });
+    const afterSale = await cash.summary(arTodayIso());
+    expect(afterSale.cashSalesCents - afterDeposit.cashSalesCents).toBe(25000);
+
+    // Reintento: misma venta. Otro cobro de la misma seña: no.
+    expect((await call(venta.cookie, '/sales', 'POST', { ...body, idempotencyKey: 'rev-sena-0001' })).json.id).toBe(ok.json.id);
+    expect((await call(venta.cookie, '/sales', 'POST', { ...body, idempotencyKey: 'rev-sena-0002' })).status).toBe(400);
+
+    // Anular la venta: la seña vuelve a quedar en el local esperando el retiro.
+    await new SalesService(adminCtx).voidSale(ok.json.id, 'rev-sena-void', 'Prueba');
+    const back = await accounts.getDepositById(dep.id);
+    expect(back).toMatchObject({ status: 'arrived_in_store', saleId: null, remainingBalanceCents: 25000 });
   });
 });

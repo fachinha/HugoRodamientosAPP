@@ -26,6 +26,8 @@ import {
   Clock,
   Eye,
   Pencil,
+  Users,
+  PackageCheck,
 } from 'lucide-react';
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import { apiFetch, ApiClientError } from '../api/client';
@@ -43,6 +45,8 @@ import { ArcaInvoicePanel } from '../components/ArcaInvoicePanel';
 import { SaleReversalModal } from '../components/SaleReversalModal';
 import { SaleEditModal } from '../components/SaleEditModal';
 import { canUseModule } from '../../shared/roles';
+import { CurrentAccountsPage } from './CurrentAccountsPage';
+import { CHARGE_DEPOSIT_KEY, type CustomerDepositDetail } from '../../shared/current-accounts';
 import { CashClosurePanel } from '../components/CashClosurePanel';
 import { RelatedProductsPanel } from '../components/RelatedProductsPanel';
 import { PosFiscalClient, DEFAULT_FISCAL, fiscalDataProblem, type PosFiscalData } from '../components/PosFiscalClient';
@@ -51,6 +55,19 @@ import type { ArcaInvoiceRecord } from '../../shared/arca';
 import type { SaleDetail } from '../../worker/services/sales.service';
 
 const AUTO_PRINT_KEY = 'rh_auto_print';
+
+function readSession<T>(key: string): T | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+function writeSession(key: string, value: unknown) {
+  if (value) sessionStorage.setItem(key, JSON.stringify(value));
+  else sessionStorage.removeItem(key);
+}
 
 /** Presupuesto mandado a caja desde otra PC (PC2, PC3, notebook). */
 interface RegisterOrder {
@@ -114,7 +131,7 @@ export const PosPage: React.FC = () => {
   const [notes, setNotes] = useState<string>('');
 
   // Pestaña activa en POS: 'pos' (Mostrador) | 'cash_register' (Caja del Día / Seguimiento Diario)
-  const [activePosTab, setActivePosTab] = useState<'pos' | 'cash_register'>('pos');
+  const [activePosTab, setActivePosTab] = useState<'pos' | 'cash_register' | 'clients'>('pos');
 
   // Estado de Caja del Día (Seguimiento diario de facturación)
   const todayIsoDate = arTodayIso();
@@ -164,7 +181,20 @@ export const PosPage: React.FC = () => {
   const [cashNotice, setCashNotice] = useState<string | null>(null);
   /** Pedidos mandados a caja desde otras PCs y el que está cargado en el carrito. */
   const [registerOrders, setRegisterOrders] = useState<RegisterOrder[]>([]);
-  const [activeOrder, setActiveOrder] = useState<{ id: number; quoteNumber: string; maxDiscountPct: number } | null>(null);
+  // Pedido de caja y seña se guardan con el carrito: si se recarga la página, el cobro sigue vinculado.
+  const [activeOrder, setActiveOrder] = useState<{ id: number; quoteNumber: string; maxDiscountPct: number } | null>(() =>
+    readSession('rh_pos_active_order'),
+  );
+  /** Seña que el cliente retira: la venta va por el total y se descuenta lo ya pagado. */
+  const [activeDeposit, setActiveDeposit] = useState<{ id: number; depositNumber: string; amountCents: number; customerName: string } | null>(() =>
+    readSession('rh_pos_active_deposit'),
+  );
+  useEffect(() => {
+    writeSession('rh_pos_active_order', activeOrder);
+  }, [activeOrder]);
+  useEffect(() => {
+    writeSession('rh_pos_active_deposit', activeDeposit);
+  }, [activeDeposit]);
   /** Nombre de esta PC ("Caja 1", "Mostrador 2"...): queda en cada venta y en el cierre de caja. */
   const [terminalName, setTerminalName] = useState(() => getTerminalId());
   const renameTerminal = () => {
@@ -450,6 +480,7 @@ export const PosPage: React.FC = () => {
   const clearCart = () => {
     setCart([]);
     setActiveOrder(null);
+    setActiveDeposit(null);
     setDiscountPct(0);
     setSupervisorAuthorized(false);
     setSupervisorAuthorizedBy('');
@@ -519,6 +550,7 @@ export const PosPage: React.FC = () => {
   const selectedPaymentMethod = paymentMethods.find((pm) => pm.id === selectedPaymentMethodId);
   const isCurrentAccountSale = (selectedPaymentMethod?.name || '').toLowerCase().includes('cuenta corriente');
   const canReverseSales = canUseModule(user, 'inventory');
+  const canUseClients = canUseModule(user, 'current-accounts');
 
   useEffect(() => {
     if (!isCurrentAccountSale) return;
@@ -583,15 +615,20 @@ export const PosPage: React.FC = () => {
   const subtotalCents = cart.reduce((acc, item) => acc + item.unitPriceCents * item.quantity, 0);
   const discountCents = Math.round((subtotalCents * discountPct) / 100);
   const taxableBase = Math.max(0, subtotalCents - discountCents);
-  const surchargeCents = isCard ? Math.round((taxableBase * surchargePct) / 100) : 0;
+  // Con una seña, el recargo de tarjeta va solo sobre lo que se cobra hoy.
+  const depositBaseCents = activeDeposit ? Math.min(activeDeposit.amountCents, taxableBase) : 0;
+  const surchargeCents = isCard ? Math.round(((taxableBase - depositBaseCents) * surchargePct) / 100) : 0;
   const totalCents = Math.max(0, taxableBase + surchargeCents);
+  /** Lo que ya pagó de seña y lo que resta cobrar hoy. */
+  const depositAppliedCents = activeDeposit ? Math.min(activeDeposit.amountCents, totalCents) : 0;
+  const amountDueCents = totalCents - depositAppliedCents;
 
   // Conversión a Dólares
-  const totalUsdFloat = exchangeRateUsd > 0 ? totalCents / 100 / exchangeRateUsd : 0;
+  const totalUsdFloat = exchangeRateUsd > 0 ? amountDueCents / 100 / exchangeRateUsd : 0;
   const usdCashNum = parseFloat(usdCashReceived);
   const isCashUsdValid = !isNaN(usdCashNum) && usdCashNum > 0;
   const usdCashInArs = isCashUsdValid ? usdCashNum * exchangeRateUsd : 0;
-  const changeInArs = isCashUsdValid ? usdCashInArs - totalCents / 100 : null;
+  const changeInArs = isCashUsdValid ? usdCashInArs - amountDueCents / 100 : null;
 
   // Validación de descuento (Vendedor hasta 5% o autorizado por Supervisor)
   const isDiscountAllowed =
@@ -605,6 +642,10 @@ export const PosPage: React.FC = () => {
     if (cart.length === 0) return;
     if (!isDiscountAllowed) {
       setErrorMessage(`El descuento supera el máximo autorizado para vendedores (${maxSellerDiscount}%). Pedile autorización al Supervisor.`);
+      return;
+    }
+    if (isCurrentAccountSale && activeDeposit) {
+      setErrorMessage('El saldo de una seña no se carga en Cuenta Corriente: cobralo con otro medio de pago.');
       return;
     }
     if (isCurrentAccountSale && !accountCustomer) {
@@ -637,6 +678,7 @@ export const PosPage: React.FC = () => {
       notes: notes.trim() || undefined,
       terminalId,
       quoteId: activeOrder?.id ?? undefined,
+      depositId: activeDeposit?.id ?? undefined,
       customerId: (isCurrentAccountSale ? accountCustomer?.id : null) ?? fiscalForSale.customerId ?? undefined,
       items: cart.map((i) =>
         i.isManual
@@ -658,6 +700,10 @@ export const PosPage: React.FC = () => {
 
     /** Sin conexión: la venta queda en la cola de esta PC y se sube sola al volver internet. */
     const saveOffline = async () => {
+      if (payload.depositId) {
+        setErrorMessage('Sin conexión no se puede cobrar una seña: la seña se controla en el servidor. Esperá a que vuelva internet.');
+        return;
+      }
       const pm = paymentMethods.find((m) => m.id === selectedPaymentMethodId);
       if (pm && pm.name.toLowerCase().includes('cuenta corriente')) {
         setErrorMessage('Sin conexión no se puede vender en Cuenta Corriente: el saldo del cliente se controla en el servidor. Cobrá con otro medio o esperá a que vuelva internet.');
@@ -911,6 +957,67 @@ export const PosPage: React.FC = () => {
     setNotes(`${o.customerName}${o.vehiclePlate ? ` - ${o.vehiclePlate}` : ''}`.slice(0, 500));
   };
 
+  /** Carga en el carrito la seña que el cliente viene a retirar (precio pactado; se descuenta lo señado). */
+  const loadDepositIntoCart = async (d: CustomerDepositDetail) => {
+    if (cart.length > 0 && !window.confirm(`El carrito tiene artículos. ¿Los reemplazo por la seña ${d.depositNumber}?`)) return;
+    setErrorMessage(null);
+    let item: CartItem;
+    if (d.productId) {
+      try {
+        const p = await apiFetch<any>(`/products/${d.productId}`);
+        item = {
+          productId: p.id,
+          sku: p.sku,
+          name: p.name,
+          brand: p.brand ?? null,
+          unit: p.unit || 'unidad',
+          unitPriceCents: d.estimatedUnitPriceCents > 0 ? d.estimatedUnitPriceCents : p.priceCents,
+          quantity: d.quantity,
+          availableStock: p.stock,
+          location: p.location || null,
+          dimensions: p.dimensions || null,
+        };
+      } catch (err: any) {
+        setErrorMessage(err?.message || 'No se pudo cargar el artículo de la seña.');
+        return;
+      }
+    } else {
+      item = {
+        productId: -(Date.now() % 1000000),
+        sku: 'MANUAL',
+        name: d.productDescription,
+        brand: d.brand,
+        unit: 'unidad',
+        unitPriceCents: d.estimatedUnitPriceCents,
+        quantity: d.quantity,
+        availableStock: 999,
+        location: 'CARGA MANUAL',
+        dimensions: null,
+        isManual: true,
+        manualReason: `Seña ${d.depositNumber}`,
+      };
+    }
+    clearCart();
+    setCart([item]);
+    setActiveDeposit({ id: d.id, depositNumber: d.depositNumber, amountCents: d.depositAmountCents, customerName: d.customerName });
+    setNotes(d.customerName.slice(0, 500));
+    setActivePosTab('pos');
+    if (item.unitPriceCents <= 0) setErrorMessage('La seña no tiene precio pactado: cargá el precio del artículo antes de cobrar.');
+  };
+
+  // Seña elegida desde la pantalla Clientes ("Cobrar en caja"): se abre acá cargada.
+  useEffect(() => {
+    const raw = sessionStorage.getItem(CHARGE_DEPOSIT_KEY);
+    if (!raw) return;
+    sessionStorage.removeItem(CHARGE_DEPOSIT_KEY);
+    try {
+      loadDepositIntoCart(JSON.parse(raw));
+    } catch {
+      /* dato viejo o roto: se ignora */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const dismissOrder = async (o: RegisterOrder) => {
     if (!window.confirm(`¿Sacar ${o.quoteNumber} de la caja? El presupuesto queda guardado.`)) return;
     try {
@@ -1021,12 +1128,47 @@ export const PosPage: React.FC = () => {
             <Clock className="h-3.5 w-3.5" />
             <span>Caja del Día (Seguimiento)</span>
           </button>
+
+          {canUseClients && (
+            <button
+              type="button"
+              onClick={() => setActivePosTab('clients')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer active:scale-95 ${
+                activePosTab === 'clients'
+                  ? 'bg-orange-600 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>Clientes y Señas</span>
+            </button>
+          )}
         </div>
         </div>
       </div>
 
       {activePosTab === 'pos' && (
         <>
+          {/* Seña que se está cobrando: la venta va por el total y se descuenta lo señado */}
+          {activeDeposit && (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between gap-3 text-xs no-print">
+              <p className="flex items-center gap-2 text-emerald-900">
+                <PackageCheck className="h-4 w-4 shrink-0" />
+                <span>
+                  Retiro de la seña <strong>{activeDeposit.depositNumber}</strong> de {activeDeposit.customerName}: ya pagó{' '}
+                  <strong>{formatARS(activeDeposit.amountCents)}</strong>. Cobrá el resto y emití la factura por el total.
+                </span>
+              </p>
+              <button
+                type="button"
+                onClick={() => clearCart()}
+                className="shrink-0 px-2.5 py-1.5 rounded-lg border border-emerald-300 text-emerald-800 hover:bg-emerald-100 font-semibold cursor-pointer active:scale-96"
+              >
+                Cancelar
+              </button>
+            </div>
+          )}
+
           {/* Pedidos mandados a caja desde otras PCs */}
           {registerOrders.length > 0 && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2 no-print">
@@ -1823,15 +1965,27 @@ export const PosPage: React.FC = () => {
 
           {/* Total Destacado */}
           <div className="p-4 bg-slate-900 text-white rounded-xl shadow-xs space-y-1">
+            {activeDeposit && (
+              <div className="space-y-0.5 pb-2 mb-1 border-b border-slate-700 text-xs">
+                <div className="flex justify-between text-slate-300">
+                  <span>Total factura</span>
+                  <span className="font-mono">{formatARS(totalCents)}</span>
+                </div>
+                <div className="flex justify-between text-emerald-300">
+                  <span>Seña {activeDeposit.depositNumber}</span>
+                  <span className="font-mono">− {formatARS(depositAppliedCents)}</span>
+                </div>
+              </div>
+            )}
             <div className="flex items-center justify-between">
-              <p className="text-xs uppercase tracking-wider text-slate-400 font-medium">Total a cobrar</p>
+              <p className="text-xs uppercase tracking-wider text-slate-400 font-medium">{activeDeposit ? 'Resta cobrar' : 'Total a cobrar'}</p>
               {isCard && cardType === 'credito' && installments > 1 && (
                 <span className="text-[11px] font-mono text-amber-300 font-bold">
-                  {installments}x de {formatARS(Math.round(totalCents / installments))}
+                  {installments}x de {formatARS(Math.round(amountDueCents / installments))}
                 </span>
               )}
             </div>
-            <p className="text-3xl font-extrabold tracking-tight text-white">{formatARS(totalCents)}</p>
+            <p className="text-3xl font-extrabold tracking-tight text-white">{formatARS(amountDueCents)}</p>
           </div>
 
           {/* Observaciones opcionales */}
@@ -1907,21 +2061,28 @@ export const PosPage: React.FC = () => {
         </div>
       )}
 
+      {/* PESTAÑA 3: CLIENTES, CUENTAS CORRIENTES Y SEÑAS (todo lo de Clientes, desde la caja) */}
+      {activePosTab === 'clients' && canUseClients && (
+        <div className="no-print">
+          <CurrentAccountsPage embedded onChargeDeposit={loadDepositIntoCart} />
+        </div>
+      )}
+
       {/* PESTAÑA 2: CAJA DEL DÍA Y SEGUIMIENTO DIARIO DE FACTURACIÓN */}
       {activePosTab === 'cash_register' && (() => {
         const activeSales = dailySales.filter((s) => s.status !== 'voided');
-        const totalDayCents = activeSales.reduce((acc, s) => acc + (s.totalCents - s.refundedCents), 0);
+        const totalDayCents = activeSales.reduce((acc, s) => acc + (s.totalCents - s.refundedCents - (s.depositAppliedCents ?? 0)), 0);
         const cashDayCents = activeSales
           .filter((s) => s.paymentMethodName.toLowerCase().includes('efectivo') && !s.paymentMethodName.toLowerCase().includes('dólar'))
-          .reduce((acc, s) => acc + (s.totalCents - s.refundedCents), 0);
+          .reduce((acc, s) => acc + (s.totalCents - s.refundedCents - (s.depositAppliedCents ?? 0)), 0);
         const cardSales = activeSales.filter((s) => s.paymentMethodName.toLowerCase().includes('tarjeta'));
-        const cardDayCents = cardSales.reduce((acc, s) => acc + (s.totalCents - s.refundedCents), 0);
+        const cardDayCents = cardSales.reduce((acc, s) => acc + (s.totalCents - s.refundedCents - (s.depositAppliedCents ?? 0)), 0);
         const debitDayCents = cardSales
           .filter((s) => s.cardType === 'debito')
-          .reduce((acc, s) => acc + (s.totalCents - s.refundedCents), 0);
+          .reduce((acc, s) => acc + (s.totalCents - s.refundedCents - (s.depositAppliedCents ?? 0)), 0);
         const creditDayCents = cardSales
           .filter((s) => s.cardType !== 'debito')
-          .reduce((acc, s) => acc + (s.totalCents - s.refundedCents), 0);
+          .reduce((acc, s) => acc + (s.totalCents - s.refundedCents - (s.depositAppliedCents ?? 0)), 0);
         const digitalDayCents = activeSales
           .filter(
             (s) =>
@@ -1930,7 +2091,7 @@ export const PosPage: React.FC = () => {
               s.paymentMethodName.toLowerCase().includes('dólar') ||
               s.paymentMethodName.toLowerCase().includes('dolar'),
           )
-          .reduce((acc, s) => acc + (s.totalCents - s.refundedCents), 0);
+          .reduce((acc, s) => acc + (s.totalCents - s.refundedCents - (s.depositAppliedCents ?? 0)), 0);
 
         return (
           <div className="space-y-4 no-print">
@@ -2196,6 +2357,18 @@ export const PosPage: React.FC = () => {
                 <span>TOTAL</span>
                 <span>{formatARS(lastSale.totalCents)}</span>
               </div>
+              {(lastSale.depositAppliedCents ?? 0) > 0 && (
+                <>
+                  <div className="flex justify-between text-emerald-700">
+                    <span>Pagado de seña</span>
+                    <span>− {formatARS(lastSale.depositAppliedCents ?? 0)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-slate-900">
+                    <span>Abonado hoy</span>
+                    <span>{formatARS(lastSale.totalCents - (lastSale.depositAppliedCents ?? 0))}</span>
+                  </div>
+                </>
+              )}
               {lastSale.exchangeRateUsd && (
                 <div className="flex justify-between text-[11px] text-slate-400 font-mono pt-0.5">
                   <span>Equivalente en divisas:</span>

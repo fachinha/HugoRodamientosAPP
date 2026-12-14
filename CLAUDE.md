@@ -66,7 +66,8 @@ A confirmar: `package.json` también tiene `deploy:prod` (`--env production`), p
 - Usuarios iniciales por rol en migración 0021 (contraseña = usuario, `must_change_password = 1`). Cambio obligatorio: `POST /auth/change-password`; tutorial: `OnboardingTutorial.tsx` + `POST /auth/tutorial-completed`.
 - Familias: `src/shared/productFamilies.ts` (tipo de repuesto + vehículo), `related-products.service.ts` (FTS), vínculos manuales en `product_relations`. Panel "Suele llevar también" en el POS.
 - Presupuestos por mail: Gmail API con botón "Conectar Gmail" (`gmail-oauth.ts`), ver `docs/mail-gmail.md`.
-- Turso tiene aplicadas hasta la 0024 (11/12/2026). Pendiente de aplicar en Turso: 0025 ("Mandar a caja": `quotes.sent_to_register_at/by`), con `scripts/migrate-turso.mjs`, antes del deploy que la usa.
+- Turso tiene aplicadas hasta la 0024 (11/12/2026). Pendientes de aplicar en Turso: 0025 ("Mandar a caja": `quotes.sent_to_register_at/by`) y 0026 (seña cobrada en caja: `customer_deposits.sale_id`, `sales.deposit_applied_cents`), con `scripts/migrate-turso.mjs`, antes del deploy que las usa.
+- Señas: se entregan cobrando en el POS ("Cobrar en caja", `depositId` en `POST /sales`): venta por el total para la factura, `deposit_applied_cents` no entra en la caja; las señas en efectivo sí suman en la caja del día que se cobran. Anular la venta devuelve la seña a "En el local".
 
 ## Reglas agregadas en la revisión general (2026-12-09)
 - Permisos: el servidor bloquea toda la API (`PASSWORD_CHANGE_REQUIRED`) mientras el usuario tenga la clave inicial. Rutas de un módulo usan `requireModule(...)` (admin o rol con ese módulo), no `requireAdmin`, cuando el rol del local las necesita (stock e Inventario, facturas de compra, métricas). Los prefijos de cada módulo se controlan en el middleware de `api.ts`.

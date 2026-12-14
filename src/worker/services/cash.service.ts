@@ -58,7 +58,7 @@ export class CashService {
     }
     const rows = await this.ctx.db
       .prepare(
-        `SELECT pm.name AS name, COUNT(*) AS cnt, SUM(s.total_cents - s.refunded_cents) AS net,
+        `SELECT pm.name AS name, COUNT(*) AS cnt, SUM(s.total_cents - s.refunded_cents - COALESCE(s.deposit_applied_cents, 0)) AS net,
                 SUM(CASE WHEN s.offline_created_at IS NOT NULL THEN 1 ELSE 0 END) AS offline_cnt
          FROM sales s JOIN payment_methods pm ON pm.id = s.payment_method_id
          WHERE ${cond.join(' AND ')}
@@ -93,6 +93,18 @@ export class CashService {
       .bind(...recParams, ...recParams)
       .first<{ total: number }>();
 
+    // Señas cobradas en efectivo ese día: la plata entró al cajón cuando el cliente señó.
+    const depCond: string[] = ["payment_format = 'efectivo'", "status <> 'cancelled'", 'created_at BETWEEN ? AND ?'];
+    const depParams: unknown[] = [startIso, endIso];
+    if (filter.userId) {
+      depCond.push('user_id = ?');
+      depParams.push(filter.userId);
+    }
+    const dep = await this.ctx.db
+      .prepare(`SELECT COALESCE(SUM(deposit_amount_cents), 0) AS total FROM customer_deposits WHERE ${depCond.join(' AND ')}`)
+      .bind(...depParams)
+      .first<{ total: number }>();
+
     const closures = await this.ctx.db
       .prepare(
         `SELECT c.*, u.display_name AS user_name FROM cash_closures c JOIN users u ON u.id = c.user_id
@@ -113,7 +125,7 @@ export class CashService {
       totalCents: byPaymentMethod.reduce((a, t) => a + t.cents, 0),
       byPaymentMethod,
       cashSalesCents,
-      cashReceiptsCents: Number(rec?.total || 0),
+      cashReceiptsCents: Number(rec?.total || 0) + Number(dep?.total || 0),
       offlineSalesCount: rows.results.reduce((a, r) => a + Number(r.offline_cnt || 0), 0),
       closures: closures.results.map(mapClosure),
       openSyncIssues: Number(issues?.n || 0),

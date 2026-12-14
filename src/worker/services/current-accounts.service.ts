@@ -589,7 +589,42 @@ export class CurrentAccountsService {
       userName: r.user_name || 'Mostrador',
       createdAt: r.created_at,
       updatedAt: r.updated_at,
+      saleId: r.sale_id ?? null,
     };
+  }
+
+  /**
+   * Seña que el cliente retira y se cobra en la caja: el precio pactado se respeta y la venta
+   * va por el total (para la factura); lo señado se descuenta de lo que se cobra hoy.
+   */
+  async depositChargeOptions(id: number) {
+    const deposit = await this.getDepositById(id);
+    if (!deposit) throw Errors.notFound('La seña');
+    if (deposit.saleId) return { deposit, alreadySaleId: deposit.saleId, options: {} };
+    if (deposit.status === 'cancelled') throw Errors.badRequest(`La seña ${deposit.depositNumber} está anulada.`);
+    if (deposit.status === 'delivered_and_settled') {
+      throw Errors.badRequest(`La seña ${deposit.depositNumber} ya figura como entregada y saldada.`);
+    }
+    const quotePrices = new Map<number, number>();
+    if (deposit.productId && deposit.estimatedUnitPriceCents > 0) quotePrices.set(deposit.productId, deposit.estimatedUnitPriceCents);
+    return { deposit, alreadySaleId: null as number | null, options: { quotePrices } };
+  }
+
+  /** Marca la seña como entregada con esa venta y guarda en la venta lo que ya estaba pagado. */
+  async markDepositCharged(id: number, saleId: number, saleTotalCents: number, depositAmountCents: number) {
+    const applied = Math.max(0, Math.min(depositAmountCents, saleTotalCents));
+    const now = nowIso();
+    await this.ctx.db.batch([
+      this.ctx.db
+        .prepare(
+          `UPDATE customer_deposits SET status = 'delivered_and_settled', sale_id = ?, remaining_balance_cents = 0, updated_at = ?
+            WHERE id = ? AND sale_id IS NULL`,
+        )
+        .bind(saleId, now, id),
+      this.ctx.db.prepare('UPDATE sales SET deposit_applied_cents = ? WHERE id = ?').bind(applied, saleId),
+      auditStmt(this.ctx, 'deposit.charged_at_register', 'customer_deposits', id, { saleId, appliedCents: applied }),
+    ]);
+    return applied;
   }
 
   async listDeposits(query: { q?: string; status?: string } = {}): Promise<{

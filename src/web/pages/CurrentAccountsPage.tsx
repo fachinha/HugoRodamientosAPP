@@ -43,6 +43,7 @@ import {
   type Client360Profile,
   PAYMENT_FORMAT_LABELS,
   DEPOSIT_STATUS_LABELS,
+  CHARGE_DEPOSIT_KEY,
 } from '../../shared/current-accounts';
 import type { CustomerProfileDetail } from '../../shared/crm';
 import { CustomerEditorModal } from '../components/CustomerEditorModal';
@@ -51,8 +52,26 @@ import { Logo } from '../components/Logo';
 import { CutoffBalancesModal } from '../components/CutoffBalancesModal';
 import { useAuth } from '../context/AuthContext';
 
-export const CurrentAccountsPage: React.FC = () => {
+interface CurrentAccountsPageProps {
+  /** Dentro del POS (pestaña "Clientes y Señas"): sin el título de la página. */
+  embedded?: boolean;
+  /** Cobrar en la caja la seña que el cliente retira (venta por el total, se descuenta lo señado). */
+  onChargeDeposit?: (deposit: CustomerDepositDetail) => void;
+}
+
+export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedded = false, onChargeDeposit }) => {
   const navigate = useNavigate();
+  /** Las señas se entregan cobrando en la caja: así sale la venta y la factura de ARCA. */
+  const canChargeDeposit = (d: CustomerDepositDetail) => !d.saleId && d.status !== 'delivered_and_settled' && d.status !== 'cancelled';
+  const chargeDeposit = (d: CustomerDepositDetail) => {
+    setSelectedProfile(null);
+    if (onChargeDeposit) {
+      onChargeDeposit(d);
+      return;
+    }
+    sessionStorage.setItem(CHARGE_DEPOSIT_KEY, JSON.stringify(d));
+    navigate('/pos');
+  };
   const { user } = useAuth();
   const [cutoffOpen, setCutoffOpen] = useState(false);
 
@@ -526,12 +545,14 @@ export const CurrentAccountsPage: React.FC = () => {
       {cutoffOpen && <CutoffBalancesModal onClose={() => setCutoffOpen(false)} onApplied={() => refreshAll()} />}
       {/* Encabezado directo sin eyebrow tags */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Clientes</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Padrón y fichas integrales de clientes: cuenta corriente, presupuestos emitidos, señas y control de seguimientos atrasados.
-          </p>
-        </div>
+        {!embedded && (
+          <div>
+            <h1 className="text-xl font-bold text-slate-900 tracking-tight">Clientes</h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Padrón y fichas integrales de clientes: cuenta corriente, presupuestos emitidos, señas y control de seguimientos atrasados.
+            </p>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           <button
@@ -1246,14 +1267,27 @@ export const CurrentAccountsPage: React.FC = () => {
                           </select>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setPrintDeposit(d)}
-                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
-                            title="Imprimir comprobante de seña"
-                          >
-                            <Printer className="h-4 w-4" />
-                          </button>
+                          <div className="flex items-center justify-end gap-1.5">
+                            {canChargeDeposit(d) && (
+                              <button
+                                type="button"
+                                onClick={() => chargeDeposit(d)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold cursor-pointer active:scale-96 whitespace-nowrap"
+                                title="Cargar la seña en el POS, cobrar el resto y facturar"
+                              >
+                                <ShoppingCart className="h-3.5 w-3.5" />
+                                Cobrar en caja
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setPrintDeposit(d)}
+                              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                              title="Imprimir comprobante de seña"
+                            >
+                              <Printer className="h-4 w-4" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1635,13 +1669,15 @@ export const CurrentAccountsPage: React.FC = () => {
                                   </p>
                                 </div>
                                 <div className="flex items-center gap-2">
-                                  {d.status !== 'delivered_and_settled' && (
+                                  {canChargeDeposit(d) && (
                                     <button
                                       type="button"
-                                      onClick={() => handleUpdateDepositStatus(d.id, 'delivered_and_settled')}
-                                      className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold cursor-pointer active:scale-96"
+                                      onClick={() => chargeDeposit(d)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold cursor-pointer active:scale-96"
+                                      title="Cargar la seña en el POS, cobrar el resto y facturar"
                                     >
-                                      Confirmar Retiro
+                                      <ShoppingCart className="h-3.5 w-3.5" />
+                                      Cobrar en caja
                                     </button>
                                   )}
                                   <button

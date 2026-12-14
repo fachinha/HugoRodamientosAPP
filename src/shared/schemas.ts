@@ -281,6 +281,8 @@ export const saleCreateSchema = z
     terminalId: z.string().trim().min(1).max(40).nullish(),
     /** Presupuesto mandado a caja que se está cobrando (precio pactado y queda convertido). */
     quoteId: z.number().int().positive().nullish(),
+    /** Seña que el cliente retira: la venta va por el total y se descuenta lo ya señado. */
+    depositId: z.number().int().positive().nullish(),
     /** Hora real de la venta si se hizo sin conexión y se sincroniza después (ISO). */
     offlineCreatedAt: z.string().datetime({ offset: true }).nullish(),
     items: z
@@ -299,6 +301,9 @@ export const saleCreateSchema = z
       .max(100, 'Máximo 100 artículos distintos por venta'),
   })
   .superRefine((data, ctx) => {
+    if (data.quoteId && data.depositId) {
+      ctx.addIssue({ code: 'custom', path: ['depositId'], message: 'Cobrá el presupuesto y la seña en ventas separadas.' });
+    }
     const ids = new Set<number>();
     data.items.forEach((it, i) => {
       if (it.isManual) {

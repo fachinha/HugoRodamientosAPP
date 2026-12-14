@@ -18,6 +18,9 @@ export const PAYMENT_FORMAT_LABELS: Record<AccountPaymentFormat, string> = {
   mixto: 'Mixto (Varios formatos)',
 };
 
+/** Seña elegida en Clientes para cobrar en el POS (sessionStorage). */
+export const CHARGE_DEPOSIT_KEY = 'rh_pos_charge_deposit';
+
 export const DEPOSIT_STATUS_LABELS: Record<DepositStatus, string> = {
   pending_order: 'Pendiente de pedir al proveedor',
   ordered_to_supplier: 'Ya pedido al proveedor (En camino)',
@@ -163,6 +166,8 @@ export interface CustomerDepositDetail {
   userName: string;
   createdAt: string;
   updatedAt: string;
+  /** Venta con la que se cobró el retiro en la caja (y se facturó). */
+  saleId?: number | null;
 }
 
 export interface ClientDirectoryItem {
