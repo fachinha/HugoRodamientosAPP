@@ -307,6 +307,12 @@ apiRoutes.get('/products/:id/supplier-codes', requireModule('inventory'), async 
   return c.json(await new StockService(createCtx(c)).supplierCodes(id));
 });
 
+apiRoutes.get('/products/:id/entry-defaults', requireModule('inventory'), async (c) => {
+  const id = Number(c.req.param('id'));
+  if (!Number.isInteger(id) || id <= 0) throw Errors.badRequest('Artículo inválido.');
+  return c.json(await new StockService(createCtx(c)).entryDefaults(id));
+});
+
 apiRoutes.post('/stock/entries', requireModule('inventory'), async (c) => {
   const body = parseOrThrow(stockEntrySchema, await c.req.json());
   const service = new StockService(createCtx(c));
@@ -326,8 +332,25 @@ apiRoutes.post('/stock/adjustments', requireModule('inventory'), async (c) => {
 // ---------------------------------------------------------------------------
 apiRoutes.post('/sales', async (c) => {
   const body = parseOrThrow(saleCreateSchema, await c.req.json());
-  const service = new SalesService(createCtx(c));
-  const sale = await service.createSale(body);
+  const ctx = createCtx(c);
+  const service = new SalesService(ctx);
+  if (!body.quoteId) {
+    const sale = await service.createSale(body);
+    return c.json(sale, 201);
+  }
+  // Presupuesto mandado a caja: precio pactado y el presupuesto queda cobrado.
+  const quotes = new QuotesService(ctx);
+  const charge = await quotes.registerChargeOptions(body.quoteId);
+  if (charge.alreadySaleId) {
+    const existing = await service.getSaleById(charge.alreadySaleId);
+    if (existing && existing.idempotencyKey === body.idempotencyKey) return c.json(existing, 201);
+    throw Errors.badRequest(`El presupuesto ${charge.quote.quoteNumber} ya se cobró en la venta ${existing?.saleNumber ?? ''}.`);
+  }
+  const sale = await service.createSale(
+    { ...body, notes: [body.notes, `Presupuesto ${charge.quote.quoteNumber}`].filter(Boolean).join(' · ') },
+    charge.options,
+  );
+  await quotes.markChargedAtRegister(body.quoteId, sale.id);
   return c.json(sale, 201);
 });
 
@@ -336,6 +359,11 @@ apiRoutes.get('/sales', async (c) => {
   const service = new SalesService(createCtx(c));
   const data = await service.listSales(query);
   return c.json(data);
+});
+
+// Antes de /sales/:id. La caja (módulo pos) ve los pedidos aunque no tenga Presupuestos.
+apiRoutes.get('/sales/register-queue', async (c) => {
+  return c.json(await new QuotesService(createCtx(c)).registerQueue());
 });
 
 apiRoutes.get('/sales/:id', async (c) => {
@@ -938,6 +966,18 @@ apiRoutes.patch('/quotes/:id/follow-up', async (c) => {
   const service = new QuotesService(createCtx(c));
   const quote = await service.updateFollowUp(id, body);
   return c.json(quote);
+});
+
+apiRoutes.post('/quotes/:id/send-to-register', async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = (await c.req.json().catch(() => ({}))) as { from?: unknown };
+  const from = typeof body.from === 'string' ? body.from.trim().slice(0, 40) || null : null;
+  return c.json(await new QuotesService(createCtx(c)).sendToRegister(id, from));
+});
+
+apiRoutes.delete('/quotes/:id/send-to-register', async (c) => {
+  const id = Number(c.req.param('id'));
+  return c.json(await new QuotesService(createCtx(c)).removeFromRegister(id));
 });
 
 apiRoutes.post('/quotes/:id/convert', async (c) => {

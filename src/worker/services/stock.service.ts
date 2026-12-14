@@ -249,11 +249,11 @@ export class StockService {
     productId: number;
     direction: 'in' | 'out';
     quantity: number;
-    reason: string;
+    reason?: string | null;
   }): Promise<{ movement: MovementListItem; currentStock: number }> {
-    const { idempotencyKey, productId, direction, quantity, reason } = params;
+    const { idempotencyKey, productId, direction, quantity } = params;
+    const reason = params.reason?.trim() || 'Ajuste manual';
     if (quantity <= 0) throw Errors.badRequest('La cantidad debe ser mayor a 0');
-    if (!reason || reason.trim().length < 3) throw Errors.badRequest('El motivo del ajuste es obligatorio.');
 
     // 1. Idempotencia
     const existing = await this.ctx.db
@@ -379,6 +379,21 @@ export class StockService {
       }
     }
     return [...bySupplier.values()];
+  }
+
+  /** Lo que se completa solo en la entrada de stock: códigos por proveedor, proveedor habitual y costo neto actual. */
+  async entryDefaults(productId: number) {
+    const p = await this.ctx.db
+      .prepare('SELECT cost_cents, supplier_name, supplier_code FROM products WHERE id = ?')
+      .bind(productId)
+      .first<{ cost_cents: number | null; supplier_name: string | null; supplier_code: string | null }>();
+    if (!p) throw Errors.notFound('El artículo');
+    return {
+      supplierCodes: await this.supplierCodes(productId),
+      supplierName: p.supplier_name,
+      supplierCode: p.supplier_code,
+      costCents: p.cost_cents,
+    };
   }
 
   async getMovementById(id: number): Promise<MovementListItem | null> {

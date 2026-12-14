@@ -52,6 +52,9 @@ interface ParsedImportRow {
   category: string | null;
   description: string | null;
   unit: string | null;
+  supplierName: string | null;
+  supplierCode: string | null;
+  supplierLegacyCode: string | null;
   valid: boolean;
   existing: { id: number; sku: string; stock: number } | null;
 }
@@ -98,7 +101,9 @@ export class ImportExportService {
       const sku = normalizeImportCode(r.sku ?? r.SKU ?? r.codigo_interno ?? (hasOwnSku ? '' : r.codigo) ?? '');
       const name = String(r.nombre ?? r.name ?? r.descripcion_corta ?? (r.nombre === undefined ? r.descripcion : '') ?? '').trim();
       const rawBarcode = r.codigo_barras ?? r.barcode ?? (hasOwnSku ? r.codigo : null);
-      const barcode = text(rawBarcode) ? normalizeCode(String(rawBarcode)) : null;
+      const normalizedBarcode = text(rawBarcode) ? normalizeCode(String(rawBarcode)) : null;
+      // GestionFE pone "0" (o "0.0", "000") cuando el artículo no tiene código de barras: es vacío, no un código repetido.
+      const barcode = normalizedBarcode && !/^0+(\.0+)?$/.test(normalizedBarcode) ? normalizedBarcode : null;
       let valid = true;
       const issue = (field: string, message: string) => {
         issues.push({ rowNumber, sku: sku || undefined, field, message });
@@ -171,6 +176,15 @@ export class ImportExportService {
         category: text(r.categoria)?.slice(0, 80) ?? null,
         description: r.nombre !== undefined || r.name !== undefined ? text(r.descripcion) : null,
         unit: text(r.unidad)?.slice(0, 20) ?? null,
+        supplierName: text(r.proveedor)?.slice(0, 120) ?? null,
+        supplierCode: (() => {
+          const c = text(r.codigo_proveedor);
+          return c && !/^0+$/.test(c) ? c.slice(0, 80) : null;
+        })(),
+        supplierLegacyCode: (() => {
+          const c = normalizeImportCode(r.proveedor_id ?? '');
+          return c && /^\d+$/.test(c) && !/^0+$/.test(c) ? c.padStart(3, '0') : null;
+        })(),
         valid,
         existing: null,
       };
@@ -287,6 +301,19 @@ export class ImportExportService {
       }
     }
 
+    // Proveedor: por su número de GestionFE ("018") o por nombre, con el nombre tal cual está cargado en Proveedores
+    // (la entrada de stock y los pedidos lo buscan por ese nombre).
+    if (rows.some((r) => r.supplierName || r.supplierLegacyCode)) {
+      const sups = (await db.prepare('SELECT name, legacy_code FROM suppliers').all<{ name: string; legacy_code: string | null }>()).results ?? [];
+      const byLegacy = new Map(sups.filter((s) => s.legacy_code).map((s) => [String(s.legacy_code).padStart(3, '0'), s.name]));
+      const byName = new Map(sups.map((s) => [s.name.trim().toUpperCase(), s.name]));
+      for (const r of rows) {
+        const known =
+          (r.supplierLegacyCode && byLegacy.get(r.supplierLegacyCode)) || (r.supplierName && byName.get(r.supplierName.trim().toUpperCase()));
+        if (known) r.supplierName = known;
+      }
+    }
+
     const stmts: D1PreparedStatement[] = [];
     for (const r of rows) {
       const categoryId = r.category ? categoryIds.get(r.category.toLowerCase()) ?? null : null;
@@ -304,12 +331,15 @@ export class ImportExportService {
                  category_id = COALESCE(?, category_id), unit = COALESCE(?, unit),
                  price_cents = COALESCE(?, price_cents),
                  cost_cents = CASE WHEN ? > 0 THEN ? ELSE cost_cents END,
-                 min_stock = COALESCE(?, min_stock), target_stock = COALESCE(?, target_stock), updated_at = ?
+                 min_stock = COALESCE(?, min_stock), target_stock = COALESCE(?, target_stock),
+                 supplier_name = COALESCE(?, supplier_name), supplier_code = COALESCE(?, supplier_code),
+                 supplier_legacy_code = COALESCE(?, supplier_legacy_code), updated_at = ?
                WHERE id = ?`,
             )
             .bind(
               r.name, r.description, r.brand, categoryId, r.unit, r.priceCents,
-              r.costCents ?? 0, r.costCents ?? 0, r.minStock, r.targetStock, now, ex.id,
+              r.costCents ?? 0, r.costCents ?? 0, r.minStock, r.targetStock,
+              r.supplierName, r.supplierCode, r.supplierLegacyCode, now, ex.id,
             ),
         );
         if (params.setStockToCutoff && r.stock !== null && r.stock !== ex.stock) {
@@ -345,12 +375,14 @@ export class ImportExportService {
             .prepare(
               `INSERT INTO products (
                  sku, name, description, brand, category_id, unit, price_cents, cost_cents,
-                 stock, min_stock, target_stock, active, last_movement_at, created_at, updated_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+                 stock, min_stock, target_stock, active, last_movement_at,
+                 supplier_name, supplier_code, supplier_legacy_code, created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
             )
             .bind(
               r.sku, r.name, r.description, r.brand, categoryId, r.unit || 'unidad', r.priceCents ?? 0,
-              r.costCents, stock, r.minStock, r.targetStock, stock > 0 ? now : null, now, now,
+              r.costCents, stock, r.minStock, r.targetStock, stock > 0 ? now : null,
+              r.supplierName, r.supplierCode, r.supplierLegacyCode, now, now,
             ),
         );
         if (r.barcode) {
@@ -612,7 +644,7 @@ export class ImportExportService {
                 p.stock, p.min_stock, p.target_stock, p.active, p.supplier_name, p.description2
          FROM products p
          LEFT JOIN categories c ON c.id = p.category_id
-         WHERE p.id > ? ${ownOnly ? 'AND p.supplier_name IS NULL' : ''} ${numericOnly ? "AND p.sku NOT GLOB '*[^0-9]*'" : ''}
+         WHERE p.id > ? ${ownOnly ? 'AND p.supplier_name IS NULL' : ''} ${numericOnly ? "AND p.sku NOT GLOB '*[^0-9.]*' AND p.sku GLOB '[0-9]*'" : ''}
          ORDER BY p.id ASC
          LIMIT ?`,
       )

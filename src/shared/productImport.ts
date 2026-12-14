@@ -17,7 +17,10 @@ export type ImportField =
   | 'stock_objetivo'
   | 'marca'
   | 'categoria'
-  | 'unidad';
+  | 'unidad'
+  | 'proveedor'
+  | 'codigo_proveedor'
+  | 'proveedor_id';
 
 export type CanonicalImportRow = Partial<Record<ImportField, string | number | null>>;
 
@@ -35,6 +38,10 @@ const ALIASES: Record<ImportField, string[]> = {
   marca: ['marca', 'brand'],
   categoria: ['categoria', 'rubro', 'familia'],
   unidad: ['unidad', 'unidad_medida', 'um'],
+  // GestionFE: "codigo_proveedor_id" = número del proveedor ("018"), "codigo_de_proveedor" = código del artículo en el proveedor.
+  proveedor_id: ['codigo_proveedor_id', 'proveedor_id', 'id_proveedor', 'nro_proveedor'],
+  codigo_proveedor: ['codigo_de_proveedor', 'codigo_proveedor', 'cod_proveedor', 'codigo_en_proveedor', 'supplier_code'],
+  proveedor: ['proveedor', 'nombre_proveedor', 'supplier'],
 };
 
 export function foldHeader(raw: unknown): string {
@@ -71,7 +78,7 @@ export function mapImportColumns(header: unknown[]): Partial<Record<ImportField,
   // El costo va antes que el precio ("precio costo" no es precio de venta) y los mínimos antes que el stock.
   // La descripción larga solo toma una columna si el nombre ya tiene la suya.
   const order: ImportField[] = [
-    'codigo_barras', 'sku', 'costo', 'precio_venta', 'stock_minimo', 'stock_objetivo', 'stock',
+    'codigo_barras', 'sku', 'proveedor_id', 'codigo_proveedor', 'proveedor', 'costo', 'precio_venta', 'stock_minimo', 'stock_objetivo', 'stock',
     'marca', 'categoria', 'unidad', 'nombre', 'descripcion',
   ];
   for (const field of order) {

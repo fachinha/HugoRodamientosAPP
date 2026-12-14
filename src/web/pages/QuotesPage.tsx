@@ -25,6 +25,7 @@ import {
   FileCheck,
   RefreshCw,
   Calculator,
+  Send,
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS } from '../../shared/money';
@@ -46,6 +47,7 @@ import {
   type PreloadedCalculatedItem,
 } from '../components/SupplierQuoteCalculator';
 import { useAuth } from '../context/AuthContext';
+import { getTerminalId } from '../offline/terminal';
 
 export const QuotesPage: React.FC = () => {
   const { user } = useAuth();
@@ -121,6 +123,27 @@ export const QuotesPage: React.FC = () => {
   const [convertNotes, setConvertNotes] = useState('');
   const [converting, setConverting] = useState(false);
   const [convertSuccess, setConvertSuccess] = useState<string | null>(null);
+  const [registerMsg, setRegisterMsg] = useState<string | null>(null);
+  const [sendingToRegister, setSendingToRegister] = useState<number | null>(null);
+
+  /** "Mandar a caja": la PC1 lo ve arriba del POS, lo carga con el precio del presupuesto y lo cobra. */
+  const handleSendToRegister = async (q: QuoteDetail) => {
+    setSendingToRegister(q.id);
+    try {
+      if (q.sentToRegisterAt) {
+        await apiFetch(`/quotes/${q.id}/send-to-register`, { method: 'DELETE' });
+        setRegisterMsg(`${q.quoteNumber} ya no está en la caja.`);
+      } else {
+        await apiFetch(`/quotes/${q.id}/send-to-register`, { method: 'POST', body: JSON.stringify({ from: getTerminalId() }) });
+        setRegisterMsg(`${q.quoteNumber} mandado a caja: ya aparece en el POS de la caja para cobrarlo.`);
+      }
+      fetchQuotes();
+    } catch (err: any) {
+      alert(err.message || 'No se pudo mandar a caja.');
+    } finally {
+      setSendingToRegister(null);
+    }
+  };
 
   // Cargar medios de pago al montar
   useEffect(() => {
@@ -558,6 +581,17 @@ export const QuotesPage: React.FC = () => {
           </div>
         ) : (
           <div className="overflow-x-auto">
+            {registerMsg && (
+              <div className="m-3 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <Check className="h-4 w-4" />
+                  {registerMsg}
+                </span>
+                <button type="button" onClick={() => setRegisterMsg(null)} className="text-emerald-600 hover:text-emerald-800 cursor-pointer">
+                  <XCircle className="h-4 w-4" />
+                </button>
+              </div>
+            )}
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-600 uppercase font-semibold text-[10px] tracking-wider border-b border-slate-200">
                 <tr>
@@ -788,6 +822,24 @@ export const QuotesPage: React.FC = () => {
                               title="Editar cotización"
                             >
                               <Edit2 className="h-4 w-4" />
+                            </button>
+                          )}
+
+                          {/* Mandar a caja (se cobra en la PC1) */}
+                          {q.status !== 'converted' && (
+                            <button
+                              type="button"
+                              onClick={() => handleSendToRegister(q)}
+                              disabled={sendingToRegister === q.id}
+                              className={`px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer active:scale-96 transition-colors disabled:opacity-50 ${
+                                q.sentToRegisterAt
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                                  : 'bg-orange-600 text-white hover:bg-orange-700'
+                              }`}
+                              title={q.sentToRegisterAt ? 'Está esperando en caja. Tocá para sacarlo de la caja.' : 'Mandar a la caja para cobrarlo'}
+                            >
+                              {sendingToRegister === q.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                              {q.sentToRegisterAt ? 'En caja' : 'Mandar a caja'}
                             </button>
                           )}
 

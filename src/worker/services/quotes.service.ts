@@ -536,6 +536,7 @@ export class QuotesService {
       convertedSaleId: q.converted_sale_id,
       createdAt: q.created_at,
       emailSentAt: q.email_sent_at ?? null,
+      sentToRegisterAt: q.sent_to_register_at ?? null,
       emailSentTo: q.email_sent_to ?? null,
       emailError: q.email_error ?? null,
       updatedAt: q.updated_at,
@@ -811,6 +812,7 @@ export class QuotesService {
       convertedSaleId: q.converted_sale_id,
       createdAt: q.created_at,
       emailSentAt: q.email_sent_at ?? null,
+      sentToRegisterAt: q.sent_to_register_at ?? null,
       emailSentTo: q.email_sent_to ?? null,
       emailError: q.email_error ?? null,
       updatedAt: q.updated_at,
@@ -839,6 +841,127 @@ export class QuotesService {
   /**
    * Convierte una cotización aceptada en una venta de mostrador con descuento de stock.
    */
+  /** "Mandar a caja": el presupuesto aparece arriba del POS de la caja para cobrarlo. */
+  async sendToRegister(id: number, from: string | null) {
+    const quote = await this.getQuoteById(id);
+    if (!quote) throw Errors.notFound('El presupuesto');
+    if (quote.status === 'converted') throw Errors.badRequest(`El presupuesto ${quote.quoteNumber} ya se cobró.`);
+    if (quote.items.length === 0) throw Errors.badRequest('El presupuesto no tiene artículos.');
+    const by = [this.ctx.user.displayName, from].filter(Boolean).join(' · ').slice(0, 80);
+    await this.ctx.db.batch([
+      this.ctx.db
+        .prepare('UPDATE quotes SET sent_to_register_at = ?, sent_to_register_by = ?, updated_at = ? WHERE id = ?')
+        .bind(nowIso(), by || null, nowIso(), id),
+      auditStmt(this.ctx, 'quote.send_to_register', 'quotes', id, { quoteNumber: quote.quoteNumber, from }),
+    ]);
+    return { ok: true, quoteNumber: quote.quoteNumber };
+  }
+
+  /** Saca el presupuesto de la lista de la caja (el cliente se fue o se cargó mal). */
+  async removeFromRegister(id: number) {
+    await this.ctx.db.batch([
+      this.ctx.db.prepare('UPDATE quotes SET sent_to_register_at = NULL, sent_to_register_by = NULL WHERE id = ?').bind(id),
+      auditStmt(this.ctx, 'quote.remove_from_register', 'quotes', id, null),
+    ]);
+    return { ok: true };
+  }
+
+  /** Pedidos esperando en caja, con lo necesario para cargarlos en el carrito (stock incluido). */
+  async registerQueue() {
+    const rows =
+      (
+        await this.ctx.db
+          .prepare(
+            `SELECT q.id, q.quote_number, q.customer_name, q.customer_id, q.customer_cuit, q.vehicle_plate,
+                    q.discount_cents, q.tax_cents, q.total_cents, q.includes_tax, q.valid_until, q.status,
+                    q.sent_to_register_at, q.sent_to_register_by, u.display_name AS user_name
+               FROM quotes q JOIN users u ON u.id = q.user_id
+              WHERE q.sent_to_register_at IS NOT NULL AND q.status <> 'converted'
+              ORDER BY q.sent_to_register_at ASC
+              LIMIT 30`,
+          )
+          .all<any>()
+      ).results ?? [];
+    if (rows.length === 0) return { items: [] };
+    const ids = rows.map((r) => r.id);
+    const items =
+      (
+        await this.ctx.db
+          .prepare(
+            `SELECT qi.quote_id, qi.product_id, qi.sku, qi.description, qi.brand, qi.unit_price_cents, qi.quantity,
+                    p.unit, p.stock, p.location, p.dimensions, p.name AS product_name, p.sku AS product_sku
+               FROM quote_items qi LEFT JOIN products p ON p.id = qi.product_id
+              WHERE qi.quote_id IN (${ids.map(() => '?').join(',')})
+              ORDER BY qi.sort_order ASC, qi.id ASC`,
+          )
+          .bind(...ids)
+          .all<any>()
+      ).results ?? [];
+    return {
+      items: rows.map((r) => ({
+        id: r.id as number,
+        quoteNumber: r.quote_number as string,
+        customerName: r.customer_name as string,
+        customerId: (r.customer_id as number | null) ?? null,
+        customerCuit: (r.customer_cuit as string | null) ?? null,
+        vehiclePlate: (r.vehicle_plate as string | null) ?? null,
+        discountCents: r.discount_cents as number,
+        // Cotizado "+ IVA": el IVA se cobra como recargo, igual que al convertir el presupuesto.
+        surchargeCents: r.includes_tax ? 0 : (r.tax_cents as number),
+        totalCents: r.total_cents as number,
+        isExpired: isQuoteExpired(r.valid_until),
+        sentAt: r.sent_to_register_at as string,
+        sentBy: (r.sent_to_register_by as string | null) ?? (r.user_name as string),
+        lines: items
+          .filter((i) => i.quote_id === r.id)
+          .map((i) => ({
+            productId: (i.product_id as number | null) ?? null,
+            sku: (i.product_sku ?? i.sku ?? '') as string,
+            name: (i.product_name ?? i.description) as string,
+            brand: (i.brand as string | null) ?? null,
+            unit: (i.unit as string | null) ?? 'unidad',
+            unitPriceCents: i.unit_price_cents as number,
+            quantity: i.quantity as number,
+            stock: (i.stock as number | null) ?? 0,
+            location: (i.location as string | null) ?? null,
+            dimensions: (i.dimensions as string | null) ?? null,
+          })),
+      })),
+    };
+  }
+
+  /**
+   * Opciones de cobro de un presupuesto mandado a caja (precio pactado mientras esté vigente).
+   * Si ya se cobró con esta misma venta (reintento), devuelve `alreadySaleId`.
+   */
+  async registerChargeOptions(id: number) {
+    const quote = await this.getQuoteById(id);
+    if (!quote) throw Errors.notFound('El presupuesto');
+    if (quote.status === 'converted') return { quote, alreadySaleId: quote.convertedSaleId, options: {} };
+    const quotePrices = new Map<number, number>();
+    if (!quote.isExpired) for (const it of quote.items) if (it.productId) quotePrices.set(it.productId, it.unitPriceCents);
+    return {
+      quote,
+      alreadySaleId: null as number | null,
+      options: quote.isExpired ? {} : { quotePrices, quoteDiscountCents: quote.discountCents },
+    };
+  }
+
+  /** Marca el presupuesto como cobrado en caja con esa venta. */
+  async markChargedAtRegister(id: number, saleId: number) {
+    const now = nowIso();
+    await this.ctx.db.batch([
+      this.ctx.db
+        .prepare(
+          `UPDATE quotes SET status = 'converted', follow_up_status = 'accredited', converted_sale_id = ?,
+                  sent_to_register_at = NULL, updated_at = ?
+            WHERE id = ? AND status <> 'converted'`,
+        )
+        .bind(saleId, now, id),
+      auditStmt(this.ctx, 'quote.charged_at_register', 'quotes', id, { saleId }),
+    ]);
+  }
+
   async convertToSale(id: number, paymentMethodId: number): Promise<{ saleId: number; quote: QuoteDetail }> {
     const quote = await this.getQuoteById(id);
     if (!quote) {
@@ -901,7 +1024,7 @@ export class QuotesService {
     // 3. Marcar la cotización como convertida y acreditada, y vincular el cliente a la venta
     const updateBatch = [
       this.ctx.db
-        .prepare('UPDATE quotes SET status = ?, follow_up_status = ?, converted_sale_id = ?, updated_at = ? WHERE id = ?')
+        .prepare('UPDATE quotes SET status = ?, follow_up_status = ?, converted_sale_id = ?, sent_to_register_at = NULL, updated_at = ? WHERE id = ?')
         .bind('converted', 'accredited', sale.id, now, id),
     ];
     await this.ctx.db.batch(updateBatch);

@@ -151,7 +151,10 @@ export function planRecode(
   if (opts.reserveNumericCodes) {
     const fileCodes = new Set(fileRows.map((r) => r.code.toLowerCase()));
     for (const p of products) {
-      if (listed.has(p.id) || !/^\d+$/.test(p.sku) || fileCodes.has(p.sku.toLowerCase()) || (p.stock ?? 0) > 0) continue;
+      if (listed.has(p.id) || (p.stock ?? 0) > 0) continue;
+      // "10.089" se lee igual que el "10089" de GestionFE en el mostrador: también se mueve.
+      const dotted = /^\d+(\.\d+)+$/.test(p.sku) && fileCodes.has(p.sku.replace(/\./g, ''));
+      if (!dotted && (!/^\d+$/.test(p.sku) || fileCodes.has(p.sku.toLowerCase()))) continue;
       listed.add(p.id);
       conflicts.push({
         id: p.id,

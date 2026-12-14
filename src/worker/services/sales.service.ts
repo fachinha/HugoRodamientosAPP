@@ -11,6 +11,12 @@ import type { DiscountApprovalInput } from '../../shared/schemas';
 export interface CreateSaleOptions {
   /** Respeta el precio que trae cada ítem (conversión de un presupuesto con precio pactado). */
   honorExpectedPrices?: boolean;
+  /**
+   * Cobro en caja de un presupuesto mandado a caja: precio pactado por artículo y descuento cotizado.
+   * Solo se respeta el precio si coincide con el del presupuesto; lo que se agregue en caja va a precio de lista.
+   */
+  quotePrices?: Map<number, number>;
+  quoteDiscountCents?: number;
 }
 
 /** Medio de pago de cuenta corriente: la venta queda como deuda del cliente. */
@@ -214,8 +220,11 @@ export class SalesService {
         if (prod.active !== 1) {
           syncIssues.push({ productId: prod.id, kind: 'inactive_product', detail: `Se vendió sin conexión "${prod.name}" (${prod.sku}), que estaba inactivo.` });
         }
+        const quotedPrice = options.quotePrices?.get(prod.id);
         if (options.honorExpectedPrices && !isOfflineSync) {
           // Precio pactado (presupuesto): se respeta aunque la lista haya cambiado.
+        } else if (quotedPrice !== undefined && quotedPrice === item.expectedUnitPriceCents) {
+          // Presupuesto mandado a caja: precio pactado.
         } else if (isOfflineSync && prod.price_cents !== item.expectedUnitPriceCents) {
           syncIssues.push({
             productId: prod.id,
@@ -243,7 +252,10 @@ export class SalesService {
           );
         }
 
-        const soldPrice = honorPrices ? item.expectedUnitPriceCents : prod.price_cents;
+        const soldPrice =
+          honorPrices || (quotedPrice !== undefined && quotedPrice === item.expectedUnitPriceCents)
+            ? item.expectedUnitPriceCents
+            : prod.price_cents;
         pricedLines.push({
           product: prod,
           quantity: item.quantity,
@@ -269,7 +281,8 @@ export class SalesService {
     // (POST /sales/discount-approval); un vendedor no puede autorizarse solo.
     let approval: { tokenHash: string; approverName: string } | null = null;
     // En la conversión de un presupuesto el descuento ya se validó al cotizar.
-    if (discountCents > 0 && this.ctx.user.role !== 'admin' && !options.honorExpectedPrices) {
+    const withinQuoteDiscount = options.quoteDiscountCents !== undefined && discountCents <= options.quoteDiscountCents;
+    if (discountCents > 0 && this.ctx.user.role !== 'admin' && !options.honorExpectedPrices && !withinQuoteDiscount) {
       let maxPct = this.ctx.user.maxDiscountPct;
       if (maxPct === undefined || maxPct === null) {
         const maxDiscountRow = await this.ctx.db

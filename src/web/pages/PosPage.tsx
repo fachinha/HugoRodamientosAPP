@@ -6,6 +6,8 @@ import {
   Minus,
   Check,
   Printer,
+  Monitor,
+  Inbox,
   X,
   CreditCard,
   Percent,
@@ -34,7 +36,7 @@ import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useOfflineSync } from '../offline/OfflineSyncProvider';
 import { searchLocal, findByCodeLocal, toPosProduct, decrementLocalStock } from '../offline/catalog';
 import { enqueueSale } from '../offline/outbox';
-import { getTerminalId, cacheJson } from '../offline/terminal';
+import { getTerminalId, setTerminalId, cacheJson } from '../offline/terminal';
 import { arTodayIso } from '../../shared/time';
 import { Logo } from '../components/Logo';
 import { ArcaInvoicePanel } from '../components/ArcaInvoicePanel';
@@ -47,6 +49,34 @@ import { PosFiscalClient, DEFAULT_FISCAL, fiscalDataProblem, type PosFiscalData 
 import { normalizeCuit, isValidCuit } from '../../shared/arca';
 import type { ArcaInvoiceRecord } from '../../shared/arca';
 import type { SaleDetail } from '../../worker/services/sales.service';
+
+const AUTO_PRINT_KEY = 'rh_auto_print';
+
+/** Presupuesto mandado a caja desde otra PC (PC2, PC3, notebook). */
+interface RegisterOrder {
+  id: number;
+  quoteNumber: string;
+  customerName: string;
+  vehiclePlate: string | null;
+  discountCents: number;
+  surchargeCents: number;
+  totalCents: number;
+  isExpired: boolean;
+  sentAt: string;
+  sentBy: string;
+  lines: {
+    productId: number | null;
+    sku: string;
+    name: string;
+    brand: string | null;
+    unit: string;
+    unitPriceCents: number;
+    quantity: number;
+    stock: number;
+    location: string | null;
+    dimensions: string | null;
+  }[];
+}
 
 interface CartItem {
   productId: number;
@@ -123,6 +153,24 @@ export const PosPage: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [lastSale, setLastSale] = useState<SaleDetail | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
+  /** 'new' = recién cobrada (botón "Nueva venta"); 'view' = abierto desde Caja del Día (botón "Cerrar"). */
+  const [receiptMode, setReceiptMode] = useState<'new' | 'view'>('new');
+  /** Título del ticket cuando se abre para la nota de crédito después de anular o devolver. */
+  const [receiptTitle, setReceiptTitle] = useState<string | null>(null);
+  /** Imprimir el ticket solo al cobrar (por PC, como el nombre de la caja). Por defecto, manual. */
+  const [autoPrint, setAutoPrint] = useState<boolean>(() => localStorage.getItem(AUTO_PRINT_KEY) === 'auto');
+  /** Venta recién cobrada que falta imprimir; waitCae = esperar la factura de ARCA para que salga con CAE y QR. */
+  const pendingPrint = useRef<{ saleId: number; waitCae: boolean } | null>(null);
+  const [cashNotice, setCashNotice] = useState<string | null>(null);
+  /** Pedidos mandados a caja desde otras PCs y el que está cargado en el carrito. */
+  const [registerOrders, setRegisterOrders] = useState<RegisterOrder[]>([]);
+  const [activeOrder, setActiveOrder] = useState<{ id: number; quoteNumber: string; maxDiscountPct: number } | null>(null);
+  /** Nombre de esta PC ("Caja 1", "Mostrador 2"...): queda en cada venta y en el cierre de caja. */
+  const [terminalName, setTerminalName] = useState(() => getTerminalId());
+  const renameTerminal = () => {
+    const name = window.prompt('Nombre de esta PC (por ejemplo "Caja 1" o "Notebook"). Queda en cada venta y en el cierre de caja.', terminalName);
+    if (name && name.trim()) setTerminalName(setTerminalId(name));
+  };
   const [receiptArcaInvoice, setReceiptArcaInvoice] = useState<ArcaInvoiceRecord | null>(null);
   // Condición del cliente ante ARCA, elegida al empezar el cobro (define Factura A o B).
   const [fiscal, setFiscal] = useState<PosFiscalData>(DEFAULT_FISCAL);
@@ -401,6 +449,7 @@ export const PosPage: React.FC = () => {
 
   const clearCart = () => {
     setCart([]);
+    setActiveOrder(null);
     setDiscountPct(0);
     setSupervisorAuthorized(false);
     setSupervisorAuthorizedBy('');
@@ -546,7 +595,11 @@ export const PosPage: React.FC = () => {
 
   // Validación de descuento (Vendedor hasta 5% o autorizado por Supervisor)
   const isDiscountAllowed =
-    user?.role === 'admin' || discountPct <= maxSellerDiscount || supervisorAuthorized;
+    user?.role === 'admin' ||
+    discountPct <= maxSellerDiscount ||
+    supervisorAuthorized ||
+    // Descuento ya autorizado en el presupuesto mandado a caja.
+    (!!activeOrder && discountPct <= activeOrder.maxDiscountPct);
 
   const handleConfirmSale = async () => {
     if (cart.length === 0) return;
@@ -583,6 +636,7 @@ export const PosPage: React.FC = () => {
       discountApprovalToken: supervisorAuthorized ? approvalToken : null,
       notes: notes.trim() || undefined,
       terminalId,
+      quoteId: activeOrder?.id ?? undefined,
       customerId: (isCurrentAccountSale ? accountCustomer?.id : null) ?? fiscalForSale.customerId ?? undefined,
       items: cart.map((i) =>
         i.isManual
@@ -655,6 +709,10 @@ export const PosPage: React.FC = () => {
         })),
       };
       setLastSale(provisional);
+      setReceiptMode('new');
+      setReceiptTitle(null);
+      setReceiptArcaInvoice(null);
+      if (autoPrint) pendingPrint.current = { saleId: provisional.id, waitCae: false };
       setReceiptOpen(true);
       clearCart();
       setFiscal(DEFAULT_FISCAL);
@@ -695,6 +753,7 @@ export const PosPage: React.FC = () => {
       });
 
       // Factura electrónica en el mismo paso, con la condición elegida al empezar.
+      let invoiced = false;
       if (emitInvoice && arcaAvailable) {
         const isCfNoId = fiscalForSale.condicionIvaReceptorId === 5 && !normalizeCuit(fiscalForSale.docNro);
         try {
@@ -708,14 +767,21 @@ export const PosPage: React.FC = () => {
               saveToCustomer: true,
             }),
           });
+          invoiced = true;
         } catch (invErr: any) {
           setReceiptInvoiceError(`La venta quedó registrada, pero ARCA no autorizó la factura: ${invErr?.message || 'error desconocido'}`);
         }
       }
 
       setLastSale(sale);
+      setReceiptMode('new');
+      setReceiptTitle(null);
+      setReceiptArcaInvoice(null);
+      // Si ARCA no autorizó, se imprime igual el ticket interno.
+      if (autoPrint) pendingPrint.current = { saleId: sale.id, waitCae: invoiced };
       setReceiptOpen(true);
       clearCart();
+      if (payload.quoteId) loadRegisterOrders();
       setFiscal(DEFAULT_FISCAL);
       if (activePosTab === 'cash_register') {
         fetchDailySales(cashDateFilter);
@@ -788,6 +854,124 @@ export const PosPage: React.FC = () => {
     window.print();
   };
 
+  const loadRegisterOrders = async () => {
+    try {
+      const r = await apiFetch<{ items: RegisterOrder[] }>('/sales/register-queue');
+      setRegisterOrders(r.items);
+    } catch {
+      /* sin conexión o sin permiso: no se muestran */
+    }
+  };
+  useEffect(() => {
+    if (activePosTab !== 'pos' || !isOnline) return;
+    loadRegisterOrders();
+    const t = window.setInterval(loadRegisterOrders, 15000);
+    return () => window.clearInterval(t);
+  }, [activePosTab, isOnline]);
+
+  /** Carga en el carrito un pedido mandado a caja, con el precio y el descuento del presupuesto. */
+  const loadOrderIntoCart = (o: RegisterOrder) => {
+    if (cart.length > 0 && !window.confirm('El carrito tiene artículos. ¿Los reemplazo por el pedido ' + o.quoteNumber + '?')) return;
+    clearCart();
+    const items: CartItem[] = o.lines.map((l, i) =>
+      l.productId
+        ? {
+            productId: l.productId,
+            sku: l.sku,
+            name: l.name,
+            brand: l.brand,
+            unit: l.unit,
+            unitPriceCents: l.unitPriceCents,
+            quantity: l.quantity,
+            availableStock: l.stock,
+            location: l.location,
+            dimensions: l.dimensions,
+          }
+        : {
+            productId: -(Date.now() % 1000000) - i,
+            sku: 'MANUAL',
+            name: l.name,
+            brand: l.brand,
+            unit: 'unidad',
+            unitPriceCents: l.unitPriceCents,
+            quantity: l.quantity,
+            availableStock: 999,
+            location: 'CARGA MANUAL',
+            dimensions: null,
+            isManual: true,
+            manualReason: `Presupuesto ${o.quoteNumber}`,
+          },
+    );
+    setCart(items);
+    const sub = items.reduce((a, it) => a + it.unitPriceCents * it.quantity, 0);
+    // Porcentaje redondeado para abajo: el descuento en pesos nunca pasa el del presupuesto.
+    const pct = sub > 0 && o.discountCents > 0 ? Math.floor(((o.discountCents / sub) * 100) * 10000) / 10000 : 0;
+    setDiscountPct(pct);
+    setActiveOrder({ id: o.id, quoteNumber: o.quoteNumber, maxDiscountPct: pct });
+    setNotes(`${o.customerName}${o.vehiclePlate ? ` - ${o.vehiclePlate}` : ''}`.slice(0, 500));
+  };
+
+  const dismissOrder = async (o: RegisterOrder) => {
+    if (!window.confirm(`¿Sacar ${o.quoteNumber} de la caja? El presupuesto queda guardado.`)) return;
+    try {
+      await apiFetch(`/quotes/${o.id}/send-to-register`, { method: 'DELETE' });
+      if (activeOrder?.id === o.id) setActiveOrder(null);
+      loadRegisterOrders();
+    } catch (err: any) {
+      setErrorMessage(err.message || 'No se pudo sacar el pedido de la caja.');
+    }
+  };
+
+  const toggleAutoPrint = (v: boolean) => {
+    setAutoPrint(v);
+    localStorage.setItem(AUTO_PRINT_KEY, v ? 'auto' : 'manual');
+  };
+
+  // Impresión automática: una sola vez por venta recién cobrada, cuando el ticket ya está dibujado
+  // (y con la factura cargada si se facturó). Nunca al abrir un ticket desde Caja del Día.
+  useEffect(() => {
+    const pending = pendingPrint.current;
+    if (!pending || !receiptOpen || !lastSale || lastSale.id !== pending.saleId) return;
+    const fire = () => {
+      if (pendingPrint.current?.saleId !== pending.saleId) return;
+      pendingPrint.current = null;
+      window.print();
+    };
+    if (pending.waitCae && !receiptArcaInvoice) {
+      const t = setTimeout(fire, 8000); // si la factura no aparece, sale el ticket igual
+      return () => clearTimeout(t);
+    }
+    const t = setTimeout(fire, 400);
+    return () => clearTimeout(t);
+  }, [receiptOpen, lastSale?.id, receiptArcaInvoice?.id]);
+
+  /** ¿La venta tiene factura electrónica autorizada? (para decidir si hace falta nota de crédito). */
+  const saleHasInvoice = async (saleId: number) => {
+    if (!arcaAvailable) return false;
+    try {
+      const r = await apiFetch<{ items: ArcaInvoiceRecord[] }>(`/sales/${saleId}/arca`);
+      return r.items.some((x) => x.kind === 'invoice' && x.status === 'authorized');
+    } catch {
+      return false;
+    }
+  };
+
+  /** Después de anular, devolver o editar: aviso en Caja del Día y ticket solo si hay que emitir nota de crédito. */
+  const afterSaleChange = async (updated: SaleDetail, message: string, showTicket: boolean) => {
+    fetchDailySales(cashDateFilter);
+    pendingPrint.current = null;
+    setCashNotice(message);
+    if (!showTicket) {
+      setReceiptOpen(false); // el ticket abierto quedó con los datos de antes
+      return;
+    }
+    setLastSale(updated);
+    setReceiptMode('view');
+    setReceiptFiscal(null);
+    setReceiptInvoiceError(null);
+    setReceiptOpen(true);
+  };
+
   return (
     <div className="max-w-7xl mx-auto space-y-4">
       {/* Encabezado y Pestañas: Mostrador POS vs Caja del Día */}
@@ -799,7 +983,19 @@ export const PosPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 p-1 bg-white rounded-xl border border-slate-200 shadow-2xs self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+        <button
+          type="button"
+          onClick={renameTerminal}
+          title="Cambiar el nombre de esta PC"
+          className="flex items-center gap-1.5 px-3 py-2 bg-white rounded-xl border border-slate-200 shadow-2xs text-xs text-slate-600 hover:bg-slate-50 cursor-pointer active:scale-96"
+        >
+          <Monitor className="h-3.5 w-3.5" />
+          <span>
+            Cobrando desde <strong className="text-slate-900">{terminalName}</strong>
+          </span>
+        </button>
+        <div className="flex items-center gap-1.5 p-1 bg-white rounded-xl border border-slate-200 shadow-2xs">
           <button
             type="button"
             onClick={() => setActivePosTab('pos')}
@@ -826,10 +1022,61 @@ export const PosPage: React.FC = () => {
             <span>Caja del Día (Seguimiento)</span>
           </button>
         </div>
+        </div>
       </div>
 
       {activePosTab === 'pos' && (
         <>
+          {/* Pedidos mandados a caja desde otras PCs */}
+          {registerOrders.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2 no-print">
+              <p className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                <Inbox className="h-4 w-4" />
+                Pedidos para cobrar ({registerOrders.length})
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {registerOrders.map((o) => (
+                  <div
+                    key={o.id}
+                    className={`flex items-center gap-2 px-3 py-2 rounded-lg border bg-white text-xs ${
+                      activeOrder?.id === o.id ? 'border-orange-500 ring-2 ring-orange-200' : 'border-amber-200'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900">
+                        {o.quoteNumber} · {formatARS(o.totalCents)}
+                      </p>
+                      <p className="text-slate-600 truncate max-w-[220px]">
+                        {o.customerName} · {o.lines.length} art. · {o.sentBy}
+                      </p>
+                      {o.isExpired && <p className="text-[11px] text-rose-700">Vencido: se cobra a precio de hoy</p>}
+                      {o.surchargeCents > 0 && <p className="text-[11px] text-amber-800">Cotizado + IVA: sumá el IVA al cobrar</p>}
+                    </div>
+                    {activeOrder?.id === o.id ? (
+                      <span className="px-2.5 py-1.5 rounded-md bg-orange-100 text-orange-800 font-bold">En el carrito</span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => loadOrderIntoCart(o)}
+                        className="px-2.5 py-1.5 rounded-md bg-orange-600 hover:bg-orange-700 text-white font-bold cursor-pointer active:scale-96"
+                      >
+                        Cobrar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => dismissOrder(o)}
+                      title="Sacar de la caja"
+                      className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Barra superior de lectura rápida, búsqueda predictiva y carga manual */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center gap-3 no-print">
         {/* Buscador predictivo en tiempo real con dropdown de ubicación y stock */}
@@ -1599,6 +1846,31 @@ export const PosPage: React.FC = () => {
             />
           </div>
 
+          {/* Impresión del ticket al cobrar (se guarda en esta PC) */}
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+            <span className="flex items-center gap-1.5 font-semibold text-slate-700">
+              <Printer className="h-3.5 w-3.5" />
+              Imprimir ticket
+            </span>
+            <div className="flex p-0.5 bg-slate-100 rounded-lg">
+              {[
+                { v: true, label: 'Automático' },
+                { v: false, label: 'Manual' },
+              ].map((o) => (
+                <button
+                  key={o.label}
+                  type="button"
+                  onClick={() => toggleAutoPrint(o.v)}
+                  className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer active:scale-96 transition-all ${
+                    autoPrint === o.v ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Botón de Confirmar Venta */}
           <button
             type="button"
@@ -1621,6 +1893,18 @@ export const PosPage: React.FC = () => {
         </div>
       </div>
         </>
+      )}
+
+      {cashNotice && activePosTab === 'cash_register' && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 text-xs flex items-center justify-between no-print">
+          <div className="flex items-center gap-2">
+            <Check className="h-4 w-4 shrink-0 text-emerald-600" />
+            <span>{cashNotice}</span>
+          </div>
+          <button type="button" onClick={() => setCashNotice(null)} className="text-emerald-500 hover:text-emerald-700 cursor-pointer">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       )}
 
       {/* PESTAÑA 2: CAJA DEL DÍA Y SEGUIMIENTO DIARIO DE FACTURACIÓN */}
@@ -1792,7 +2076,10 @@ export const PosPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => {
+                                pendingPrint.current = null;
                                 setLastSale(s);
+                                setReceiptMode('view');
+                                setReceiptTitle(null);
                                 setReceiptFiscal(null);
                                 setReceiptInvoiceError(null);
                                 setReceiptOpen(true);
@@ -1824,6 +2111,9 @@ export const PosPage: React.FC = () => {
                 <Logo variant="compact" theme="light" className="h-8 w-auto max-w-[200px]" />
               </div>
               <p className="text-xs text-slate-500 font-medium">Bariloche · Río Negro</p>
+              {receiptMode === 'view' && receiptTitle && (
+                <p className="text-sm font-bold text-rose-700 mt-1 no-print">{receiptTitle}</p>
+              )}
               <p className="text-[11px] text-slate-400 mt-0.5 uppercase tracking-wider font-semibold">Comprobante Interno de Venta</p>
               <div className="mt-2 text-xs font-mono font-bold text-orange-950 bg-orange-50 border border-orange-200 py-1 px-2.5 rounded inline-block">
                 N° {lastSale.saleNumber}
@@ -1976,9 +2266,11 @@ export const PosPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setReceiptOpen(false)}
-                className="px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-lg cursor-pointer active:scale-95 transition-all"
+                className={`px-4 py-2 text-xs font-semibold rounded-lg cursor-pointer active:scale-96 transition-all ${
+                  receiptMode === 'new' ? 'bg-orange-600 hover:bg-orange-700 text-white' : 'border border-slate-300 hover:bg-slate-50 text-slate-700'
+                }`}
               >
-                Nueva venta
+                {receiptMode === 'new' ? 'Nueva venta' : 'Cerrar'}
               </button>
             </div>
           </div>
@@ -2117,12 +2409,24 @@ export const PosPage: React.FC = () => {
           sale={editSale}
           onClose={() => setEditSale(null)}
           onDone={(show) => {
+            const original = editSale;
             setEditSale(null);
-            fetchDailySales(cashDateFilter);
-            setLastSale(show);
-            setReceiptFiscal(null);
-            setReceiptInvoiceError(null);
-            setReceiptOpen(true);
+            if (show.id !== original.id) {
+              // Se cobró lo agregado en un ticket nuevo: se muestra para imprimirlo o facturarlo.
+              setReceiptTitle('Agregado al ticket');
+              void afterSaleChange(show, `Se cobró lo agregado en el ticket ${show.saleNumber}.`, true);
+              return;
+            }
+            setReceiptTitle(show.status === 'voided' ? 'Venta anulada' : 'Devolución registrada');
+            void saleHasInvoice(show.id).then((inv) =>
+              afterSaleChange(
+                show,
+                show.status === 'voided'
+                  ? `Venta ${show.saleNumber} anulada.${inv ? ' Emití la nota de crédito desde el ticket.' : ''}`
+                  : `Cantidades de ${show.saleNumber} actualizadas.${inv ? ' Emití la nota de crédito desde el ticket.' : ''}`,
+                inv,
+              ),
+            );
           }}
         />
       )}
@@ -2133,12 +2437,18 @@ export const PosPage: React.FC = () => {
           onClose={() => setReversalSale(null)}
           onDone={(updated) => {
             setReversalSale(null);
-            fetchDailySales(cashDateFilter);
-            // Se abre el ticket: si estaba facturada, desde ahí se emite la nota de crédito.
-            setLastSale(updated);
-            setReceiptFiscal(null);
-            setReceiptInvoiceError(null);
-            setReceiptOpen(true);
+            const voided = updated.status === 'voided';
+            setReceiptTitle(voided ? 'Venta anulada' : 'Devolución registrada');
+            // El ticket se abre solo si estaba facturada: desde ahí se emite la nota de crédito.
+            void saleHasInvoice(updated.id).then((inv) =>
+              afterSaleChange(
+                updated,
+                `${voided ? `Venta ${updated.saleNumber} anulada` : `Devolución de ${updated.saleNumber} registrada`}.${
+                  inv ? ' Emití la nota de crédito desde el ticket.' : ''
+                }`,
+                inv,
+              ),
+            );
           }}
         />
       )}

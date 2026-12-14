@@ -181,6 +181,7 @@ describe('Corrección de códigos contra GestionFE', () => {
     { id: 3, sku: '500', name: 'Rulemán 6205-2RS SKF', supplierName: null, stock: 4 }, // mismo artículo
     { id: 4, sku: '030', name: '030-VANE REFORMA', brand: 'VANE', supplierName: 'Alfa Rodamientos', stock: 0 }, // catálogo, no choca
     { id: 5, sku: '4321', name: 'PROPIO CON STOCK', brand: 'SKF', supplierName: 'Movimiento', stock: 3 }, // no está en el archivo
+    { id: 6, sku: '9.269', name: 'SCHADEK 9.269', brand: 'SCHADEK', supplierName: 'Alfa', stock: 0 }, // con punto, se confunde con 9269
   ];
 
   it('compara descripciones con tolerancia', () => {
@@ -199,7 +200,7 @@ describe('Corrección de códigos contra GestionFE', () => {
     ]);
     const reserved = planRecode(file, products, { reserveNumericCodes: true });
     // Reservar: el "030" sin stock se mueve; el "4321" con stock no se toca.
-    expect(reserved.conflicts.map((c) => c.tempSku)).toEqual(['ANT-3', 'DBH-9269', 'VANE-030']);
+    expect(reserved.conflicts.map((c) => c.tempSku)).toEqual(['ANT-3', 'DBH-9269', 'VANE-030', 'SCHADEK-9.269']);
   });
 
   it('el servidor cambia códigos solo si siguen como estaban y el nuevo está libre; repetir no hace nada', async () => {
@@ -221,11 +222,15 @@ describe('Corrección de códigos contra GestionFE', () => {
 
   it('con ceros de más no toma un artículo de catálogo, y el export por páginas recorre todo', async () => {
     await db.prepare(`INSERT INTO products (sku, name, price_cents, supplier_name) VALUES ('0555', 'CAT 0555', 100, 'Alfa')`).run();
-    const p = await svc.previewImport([{ sku: '555', nombre: 'GESTION 555', precio_venta: '10' }] as any);
+    const p = await svc.previewImport([
+      { sku: '555', nombre: 'GESTION 555', precio_venta: '10', codigo_barras: '0' },
+      { sku: '556', nombre: 'GESTION 556', precio_venta: '10', codigo_barras: '0' },
+    ] as any);
     expect(p.existingSkuCount).toBe(0);
-    expect(p.newSkuCount).toBe(1);
+    expect(p.newSkuCount).toBe(2);
+    expect(p.invalidRowsCount).toBe(0); // "0" como código de barras = sin código, no repetido
 
-    const total = (await db.prepare(`SELECT count(*) n FROM products WHERE sku NOT GLOB '*[^0-9]*'`).first<any>()).n;
+    const total = (await db.prepare(`SELECT count(*) n FROM products WHERE sku NOT GLOB '*[^0-9.]*' AND sku GLOB '[0-9]*'`).first<any>()).n;
     let after = 0;
     let seen = 0;
     for (;;) {
@@ -235,5 +240,33 @@ describe('Corrección de códigos contra GestionFE', () => {
       after = page.nextAfterId;
     }
     expect(seen).toBe(total);
+  });
+});
+
+describe('Proveedor desde el listado de GestionFE', () => {
+  it('lee proveedor y código de proveedor, los guarda y la entrada de stock los completa con el costo', async () => {
+    await db.prepare(`INSERT INTO suppliers (name, legacy_code) VALUES ('Alfa Rodamientos Test', '918')`).run();
+    const table = [
+      ['codigo', 'descripcion', 'codigo_proveedor_id', 'proveedor', 'codigo_de_proveedor', 'codigo_barras', 'costo', 'precio_venta', 'stock_actual'],
+      ['77001', 'RETEN PRUEBA', '918', 'ALFA RODAM.', '16265', '0', '1.234,50', '2.500,00', '3'],
+    ];
+    const { rows, columns } = tableToImportRows(table);
+    expect(columns).toMatchObject({ sku: 'codigo', proveedor_id: 'codigo_proveedor_id', codigo_proveedor: 'codigo_de_proveedor', proveedor: 'proveedor' });
+    await svc.commitImport({ rows: rows as any, updateExisting: true, skipInvalid: false });
+    const p = await db
+      .prepare(`SELECT id, supplier_name, supplier_code, supplier_legacy_code, cost_cents FROM products WHERE sku = '77001'`)
+      .first<any>();
+    expect(p).toMatchObject({ supplier_name: 'Alfa Rodamientos Test', supplier_code: '16265', supplier_legacy_code: '918', cost_cents: 123450 });
+
+    const { StockService } = await import('../src/worker/services/stock.service');
+    const stock = new StockService((svc as any).ctx);
+    const d = await stock.entryDefaults(p.id);
+    expect(d).toMatchObject({ supplierName: 'Alfa Rodamientos Test', supplierCode: '16265', costCents: 123450 });
+    expect(d.supplierCodes[0]).toMatchObject({ supplierCode: '16265' });
+
+    // Ajuste manual sin motivo: queda "Ajuste manual".
+    await stock.registerAdjustment({ idempotencyKey: 'adj-sin-motivo-0001', productId: p.id, direction: 'in', quantity: 1 } as any);
+    const mov = await db.prepare(`SELECT reason FROM stock_movements WHERE product_id = ? ORDER BY id DESC LIMIT 1`).bind(p.id).first<any>();
+    expect(mov.reason).toBe('Ajuste manual');
   });
 });

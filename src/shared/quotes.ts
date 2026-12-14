@@ -145,6 +145,8 @@ export interface QuoteDetail {
   updatedAt: string;
   /** Último envío automático por mail (Gmail). */
   emailSentAt?: string | null;
+  /** Mandado a caja y todavía sin cobrar. */
+  sentToRegisterAt?: string | null;
   emailSentTo?: string | null;
   emailError?: string | null;
   items: QuoteItemDetail[];

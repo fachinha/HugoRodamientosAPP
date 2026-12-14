@@ -234,7 +234,8 @@ export const stockAdjustmentSchema = z.object({
   productId: z.number().int().positive(),
   direction: z.enum(['in', 'out']),
   quantity: qty('La cantidad', 1),
-  reason: trimmed(3, 500, 'El motivo del ajuste'),
+  /** Opcional: sin motivo queda "Ajuste manual" en el kardex (con usuario y hora). */
+  reason: optionalText(500, 'El motivo del ajuste'),
 });
 
 export const movementListQuerySchema = z.object({
@@ -278,6 +279,8 @@ export const saleCreateSchema = z
     notes: optionalText(500, 'La nota'),
     /** PC de cobro ("Caja 1", "PC-3A7F"...). */
     terminalId: z.string().trim().min(1).max(40).nullish(),
+    /** Presupuesto mandado a caja que se está cobrando (precio pactado y queda convertido). */
+    quoteId: z.number().int().positive().nullish(),
     /** Hora real de la venta si se hizo sin conexión y se sincroniza después (ISO). */
     offlineCreatedAt: z.string().datetime({ offset: true }).nullish(),
     items: z

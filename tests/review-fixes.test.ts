@@ -373,3 +373,53 @@ describe('Editar cantidades de un ticket', () => {
     expect(denied.status).toBe(403);
   });
 });
+
+describe('Mandar a caja', () => {
+  it('la caja ve el pedido, lo cobra con el precio y el descuento del presupuesto, y no se cobra dos veces', async () => {
+    const pid = await product('REV-CAJA1', 10000, 5);
+    const pid2 = await product('REV-CAJA2', 3000, 5);
+    // Presupuesto con 20 % de descuento (lo autorizó el dueño al cotizar).
+    const quote = await new QuotesService(adminCtx).createQuote({
+      customerName: 'Cliente Caja Rev',
+      customerType: 'particular',
+      includesTax: true,
+      validDays: 7,
+      paymentTerms: 'Contado',
+      items: [{ productId: pid, sku: 'REV-CAJA1', description: 'Producto REV-CAJA1', unitPriceCents: 10000, quantity: 2, discountPct: 20, availability: 'in_stock' }],
+    } as any);
+    expect(quote.discountCents).toBe(4000);
+
+    const venta = await login('rev_venta', 'ClaveVenta123');
+    expect((await call(venta.cookie, `/quotes/${quote.id}/send-to-register`, 'POST', { from: 'PC2' })).status).toBe(200);
+    const queue = await call(venta.cookie, '/sales/register-queue');
+    const order = queue.json.items.find((o: any) => o.id === quote.id);
+    expect(order).toMatchObject({ quoteNumber: quote.quoteNumber, discountCents: 4000 });
+    expect(order.sentBy).toContain('PC2');
+    expect(order.lines[0]).toMatchObject({ productId: pid, unitPriceCents: 10000, quantity: 2, stock: 5 });
+
+    await db.prepare(`UPDATE products SET price_cents = 12000 WHERE id = ?`).bind(pid).run();
+    const base = { paymentMethodId: cashId, quoteId: quote.id, discountCents: 4000 };
+    const items = [{ productId: pid, quantity: 2, expectedUnitPriceCents: 10000 }];
+
+    // Algo agregado en caja que no estaba en el presupuesto va a precio de lista.
+    const wrong = await call(venta.cookie, '/sales', 'POST', {
+      ...base,
+      idempotencyKey: 'rev-caja-0000',
+      items: [...items, { productId: pid2, quantity: 1, expectedUnitPriceCents: 2000 }],
+    });
+    expect(wrong.status).toBe(409);
+
+    const ok = await call(venta.cookie, '/sales', 'POST', { ...base, idempotencyKey: 'rev-caja-0001', items });
+    expect(ok.status).toBe(201);
+    expect(ok.json).toMatchObject({ subtotalCents: 20000, discountCents: 4000, totalCents: 16000 });
+    const q = await db.prepare(`SELECT status, converted_sale_id, sent_to_register_at FROM quotes WHERE id = ?`).bind(quote.id).first<any>();
+    expect(q).toMatchObject({ status: 'converted', converted_sale_id: ok.json.id, sent_to_register_at: null });
+    expect((await call(venta.cookie, '/sales/register-queue')).json.items.some((o: any) => o.id === quote.id)).toBe(false);
+
+    // Reintento del mismo cobro: devuelve la misma venta. Otro cobro del mismo presupuesto: no.
+    const again = await call(venta.cookie, '/sales', 'POST', { ...base, idempotencyKey: 'rev-caja-0001', items });
+    expect(again.json.id).toBe(ok.json.id);
+    const twice = await call(venta.cookie, '/sales', 'POST', { ...base, idempotencyKey: 'rev-caja-0002', items });
+    expect(twice.status).toBe(400);
+  });
+});

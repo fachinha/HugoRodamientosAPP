@@ -67,6 +67,7 @@ export const InventoryPage: React.FC = () => {
   // Códigos que cada proveedor ya tiene para el artículo elegido, y si el código se escribió a mano.
   const [knownSupplierCodes, setKnownSupplierCodes] = useState<{ supplierId: number; supplierCode: string }[]>([]);
   const [supplierCodeTyped, setSupplierCodeTyped] = useState(false);
+  const costTypedRef = useRef(false);
   const entryProductIdRef = useRef<number | null>(null);
   const entrySupplierIdRef = useRef<number | ''>('');
   const supplierCodeTypedRef = useRef(false);
@@ -164,14 +165,37 @@ export const InventoryPage: React.FC = () => {
     if (supplierId !== '') setEntrySupplierId(supplierId);
     setEntrySupplierCode(code || codeForSupplier(prod, supplierId === '' ? entrySupplierId : supplierId, []));
 
-    // Códigos guardados por proveedor (facturas, pedidos y entradas anteriores).
+    // Proveedor habitual, códigos guardados por proveedor (facturas, pedidos, entradas e importación de GestionFE)
+    // y costo neto actual, para no tener que escribirlos.
     entryProductIdRef.current = prod.id;
-    apiFetch<{ supplierId: number; supplierCode: string }[]>(`/products/${prod.id}/supplier-codes`)
-      .then((known) => {
+    costTypedRef.current = false;
+    setEntryUnitCostStr('');
+    apiFetch<{
+      supplierCodes: { supplierId: number; supplierCode: string }[];
+      supplierName: string | null;
+      supplierCode: string | null;
+      costCents: number | null;
+    }>(`/products/${prod.id}/entry-defaults`)
+      .then((d) => {
         if (entryProductIdRef.current !== prod.id) return; // ya eligieron otro artículo
+        const known = [...d.supplierCodes];
+        let supId = entrySupplierIdRef.current;
+        const usual = d.supplierName
+          ? suppliers.find((s) => s.name.trim().toUpperCase() === d.supplierName!.trim().toUpperCase())
+          : undefined;
+        if (usual && d.supplierCode && !known.some((k) => k.supplierId === usual.id)) {
+          known.push({ supplierId: usual.id, supplierCode: d.supplierCode });
+        }
+        if (supId === '' && usual) {
+          supId = usual.id;
+          setEntrySupplierId(usual.id);
+        }
         setKnownSupplierCodes(known);
+        if (!costTypedRef.current && d.costCents && d.costCents > 0) {
+          setEntryUnitCostStr((d.costCents / 100).toFixed(2).replace('.', ','));
+        }
         if (code || supplierCodeTypedRef.current) return; // lo tipeado manda
-        const filled = codeForSupplier(prod, entrySupplierIdRef.current, known);
+        const filled = codeForSupplier(prod, supId, known);
         if (filled) setEntrySupplierCode(filled);
       })
       .catch(() => {});
@@ -276,7 +300,7 @@ export const InventoryPage: React.FC = () => {
 
   const handleAdjustmentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedProduct || quantity <= 0 || !reason.trim()) return;
+    if (!selectedProduct || quantity <= 0) return;
 
     setSubmitting(true);
     setFeedbackMsg(null);
@@ -290,7 +314,7 @@ export const InventoryPage: React.FC = () => {
           productId: selectedProduct.id,
           direction,
           quantity,
-          reason: reason.trim(),
+          reason: reason.trim() || null,
         }),
       });
 
@@ -706,7 +730,10 @@ export const InventoryPage: React.FC = () => {
                     <input
                       type="text"
                       value={entryUnitCostStr}
-                      onChange={(e) => setEntryUnitCostStr(e.target.value)}
+                      onChange={(e) => {
+                        costTypedRef.current = true;
+                        setEntryUnitCostStr(e.target.value);
+                      }}
                       placeholder="Actualizar costo..."
                       className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-mono"
                     />
@@ -848,11 +875,10 @@ export const InventoryPage: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Motivo obligatorio del ajuste (auditable) *
+                  Motivo del ajuste (opcional)
                 </label>
                 <input
                   type="text"
-                  required
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
                   placeholder="Ej: Recuento físico de mostrador, rotura de empaque, etc."
@@ -870,7 +896,7 @@ export const InventoryPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={!selectedProduct || !reason.trim() || submitting}
+                  disabled={!selectedProduct || submitting}
                   className="px-4 py-2 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
                   {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
