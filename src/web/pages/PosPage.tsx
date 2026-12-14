@@ -29,7 +29,7 @@ import {
   Users,
   PackageCheck,
 } from 'lucide-react';
-import { BarcodeScanner } from '../components/BarcodeScanner';
+import { normalizeCode } from '../../shared/barcode';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS, parseMoneyToCents } from '../../shared/money';
 import { formatDateTime } from '../../shared/time';
@@ -166,6 +166,9 @@ export const PosPage: React.FC = () => {
   const predictiveContainerRef = useRef<HTMLDivElement>(null);
   /** Resultado marcado con las flechas arriba/abajo (Enter lo agrega). */
   const [predictiveHighlight, setPredictiveHighlight] = useState(0);
+  // El cajero eligió un resultado con las flechas: Enter agrega ese, no busca código exacto.
+  const highlightMovedRef = useRef(false);
+  const lastEnterRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [lastSale, setLastSale] = useState<SaleDetail | null>(null);
@@ -408,6 +411,45 @@ export const PosPage: React.FC = () => {
       }
       setErrorMessage(err.message || 'Error al buscar producto por código.');
       return false;
+    }
+  };
+
+  /**
+   * Enter en el buscador (el lector de código de barras lo manda solo al terminar de escanear):
+   * 1) si el cajero eligió un resultado con las flechas, entra ese;
+   * 2) si lo escrito es exactamente un código de barras o un código interno, entra directo;
+   * 3) si no, entra el primer resultado de la lista.
+   */
+  const handleSearchEnter = async (raw: string) => {
+    const q = raw.trim();
+    if (!q) return;
+    const clear = () => {
+      highlightMovedRef.current = false;
+      setPredictiveQuery('');
+      setPredictiveResults([]);
+      setShowPredictiveDropdown(false);
+    };
+    if (highlightMovedRef.current && predictiveResults.length > 0) {
+      addToCart(predictiveResults[Math.min(predictiveHighlight, predictiveResults.length - 1)]);
+      clear();
+      return;
+    }
+    const code = normalizeCode(q);
+    if (code && !/\s/.test(q)) {
+      // Lectores rápidos pueden mandar el mismo código dos veces seguidas.
+      const now = Date.now();
+      if (lastEnterRef.current.code === code && now - lastEnterRef.current.at < 350) return;
+      lastEnterRef.current = { code, at: now };
+      if (await handleScanCode(code)) {
+        clear();
+        return;
+      }
+    }
+    if (predictiveResults.length > 0) {
+      addToCart(predictiveResults[Math.min(predictiveHighlight, predictiveResults.length - 1)]);
+      clear();
+    } else if (!predictiveLoading) {
+      setErrorMessage(`No encontré "${q}" en el catálogo.`);
     }
   };
 
@@ -1222,13 +1264,16 @@ export const PosPage: React.FC = () => {
           {/* Barra superior de lectura rápida, búsqueda predictiva y carga manual */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center gap-3 no-print">
         {/* Buscador predictivo en tiempo real con dropdown de ubicación y stock */}
-        <div className="w-full md:w-6/12 relative" ref={predictiveContainerRef}>
+        <div className="w-full md:w-9/12 relative" ref={predictiveContainerRef}>
           <div className="relative">
             <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={predictiveQuery}
-              onChange={(e) => setPredictiveQuery(e.target.value)}
+              onChange={(e) => {
+                highlightMovedRef.current = false;
+                setPredictiveQuery(e.target.value);
+              }}
               onFocus={() => {
                 if (predictiveResults.length > 0) setShowPredictiveDropdown(true);
               }}
@@ -1237,27 +1282,23 @@ export const PosPage: React.FC = () => {
                 const open = showPredictiveDropdown && predictiveResults.length > 0;
                 if (e.key === 'ArrowDown' && open) {
                   e.preventDefault();
+                  highlightMovedRef.current = true;
                   setPredictiveHighlight((h) => Math.min(predictiveResults.length - 1, h + 1));
                 } else if (e.key === 'ArrowUp' && open) {
                   e.preventDefault();
+                  highlightMovedRef.current = true;
                   setPredictiveHighlight((h) => Math.max(0, h - 1));
-                } else if (e.key === 'Enter' && predictiveResults.length > 0) {
-                  addToCart(predictiveResults[Math.min(predictiveHighlight, predictiveResults.length - 1)]);
-                  setPredictiveQuery('');
-                  setShowPredictiveDropdown(false);
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSearchEnter(el.value);
                 } else if (e.key === 'Escape') {
                   setShowPredictiveDropdown(false);
-                } else if (e.key === 'ArrowRight' && el.selectionStart === el.value.length && el.selectionEnd === el.value.length) {
-                  // Al final del texto, la flecha derecha pasa al lector de código de barras.
-                  e.preventDefault();
-                  setShowPredictiveDropdown(false);
-                  document.getElementById('pos-barcode-input')?.focus();
                 }
               }}
               id="pos-description-input"
               autoFocus
               autoComplete="off"
-              placeholder="Buscar por descripción, medidas (25x52x15), código o marca..."
+              placeholder="Escaneá el código de barras o buscá por descripción, medidas (25x52x15), código o marca..."
               className="w-full pl-9 pr-9 py-2.5 bg-slate-50 focus:bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-orange-500 font-medium transition-all"
             />
             {predictiveLoading ? (
@@ -1370,23 +1411,6 @@ export const PosPage: React.FC = () => {
               )}
             </div>
           )}
-        </div>
-
-        {/* Lector de código de barras (a la derecha; flecha izquierda vuelve a la descripción) */}
-        <div className="w-full md:w-3/12">
-          <BarcodeScanner
-            inputId="pos-barcode-input"
-            onScan={handleScanCode}
-            placeholder="Código de barras: escaneá aquí..."
-            autoFocus={false}
-            onKeyDown={(e) => {
-              const el = e.currentTarget;
-              if (e.key === 'ArrowLeft' && el.selectionStart === 0 && el.selectionEnd === 0) {
-                e.preventDefault();
-                document.getElementById('pos-description-input')?.focus();
-              }
-            }}
-          />
         </div>
 
         {/* Botón para Carga Manual (productos que no están en catálogo, ej: Retén de palier / MercadoLibre) */}
