@@ -65,6 +65,11 @@ describe('Presupuesto por mail', () => {
     const raw = JSON.parse(g.calls[1].body).raw.replace(/-/g, '+').replace(/_/g, '/');
     const mime = atob(raw + '='.repeat((4 - (raw.length % 4)) % 4));
     expect(mime).toContain('To: taller@perez.com');
+    // Lleva el presupuesto en PDF adjunto.
+    expect(mime).toContain('multipart/mixed');
+    expect(mime).toContain('Content-Type: application/pdf');
+    const pdfB64 = mime.split('Content-Transfer-Encoding: base64').pop()!.split('--hm_')[0].replace(/\s/g, '');
+    expect(atob(pdfB64).slice(0, 5)).toBe('%PDF-');
 
     const bad = fakeGoogle({ failToken: true });
     await expect(svc.sendQuoteEmail(quote.id, gmail, undefined, bad.f)).rejects.toMatchObject({ code: 'EMAIL_SEND_FAILED' });

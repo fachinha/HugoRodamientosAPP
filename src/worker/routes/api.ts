@@ -944,11 +944,22 @@ apiRoutes.post('/mail/disconnect', requireAdmin, async (c) => {
   return c.json({ ok: true });
 });
 
+/** Logo para el PDF del presupuesto (sale de los archivos estáticos; si falla, el PDF va sin logo). */
+async function loadQuoteLogo(c: { env: AppEnv['Bindings']; req: { url: string } }): Promise<Uint8Array | null> {
+  try {
+    if (!c.env.ASSETS) return null;
+    const res = await c.env.ASSETS.fetch(new Request(new URL('/hugo_logo_dark.png', c.req.url)));
+    return res.ok ? new Uint8Array(await res.arrayBuffer()) : null;
+  } catch {
+    return null;
+  }
+}
+
 apiRoutes.post('/quotes/:id/send-email', async (c) => {
   const id = Number(c.req.param('id'));
   const body = (await c.req.json().catch(() => ({}))) as { to?: string };
   const service = new QuotesService(createCtx(c));
-  return c.json(await service.sendQuoteEmail(id, await loadGmailConfig(c.env, c.get('db') || c.env.DB), body.to));
+  return c.json(await service.sendQuoteEmail(id, await loadGmailConfig(c.env, c.get('db') || c.env.DB), body.to, fetch, await loadQuoteLogo(c)));
 });
 
 apiRoutes.put('/quotes/:id', async (c) => {

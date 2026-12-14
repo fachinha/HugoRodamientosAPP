@@ -46,16 +46,31 @@ const b64url = (s: string) => s.replace(/\+/g, '-').replace(/\//g, '_').replace(
 const encodeHeader = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${utf8b64(s)}?=`);
 const wrap76 = (s: string) => s.replace(/(.{76})/g, '$1\r\n');
 
-export function buildMimeMessage(p: { from: string; fromName: string; to: string; replyTo?: string; subject: string; text: string; html: string }): string {
+export interface MailAttachment {
+  filename: string;
+  contentType: string;
+  content: Uint8Array;
+}
+
+export function buildMimeMessage(p: {
+  from: string;
+  fromName: string;
+  to: string;
+  replyTo?: string;
+  subject: string;
+  text: string;
+  html: string;
+  attachments?: MailAttachment[];
+}): string {
   const boundary = `hr_${Math.random().toString(36).slice(2)}`;
-  return [
+  const headers = [
     `From: ${encodeHeader(p.fromName)} <${p.from}>`,
     `To: ${p.to}`,
     ...(p.replyTo ? [`Reply-To: ${p.replyTo}`] : []),
     `Subject: ${encodeHeader(p.subject)}`,
     'MIME-Version: 1.0',
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-    '',
+  ];
+  const alternative = [
     `--${boundary}`,
     'Content-Type: text/plain; charset="UTF-8"',
     'Content-Transfer-Encoding: base64',
@@ -67,13 +82,36 @@ export function buildMimeMessage(p: { from: string; fromName: string; to: string
     '',
     wrap76(utf8b64(p.html)),
     `--${boundary}--`,
+  ];
+  if (!p.attachments?.length) {
+    return [...headers, `Content-Type: multipart/alternative; boundary="${boundary}"`, '', ...alternative, ''].join('\r\n');
+  }
+  const mixed = `hm_${Math.random().toString(36).slice(2)}`;
+  const parts = p.attachments.flatMap((a) => [
+    `--${mixed}`,
+    `Content-Type: ${a.contentType}; name="${encodeHeader(a.filename)}"`,
+    `Content-Disposition: attachment; filename="${encodeHeader(a.filename)}"`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrap76(b64(a.content)),
+  ]);
+  return [
+    ...headers,
+    `Content-Type: multipart/mixed; boundary="${mixed}"`,
+    '',
+    `--${mixed}`,
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+    '',
+    ...alternative,
+    ...parts,
+    `--${mixed}--`,
     '',
   ].join('\r\n');
 }
 
 export async function sendGmail(
   cfg: GmailConfig,
-  msg: { to: string; subject: string; text: string; html: string },
+  msg: { to: string; subject: string; text: string; html: string; attachments?: MailAttachment[] },
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ id: string }> {
   if (!cfg.configured) throw new GmailError('El envío de mails no está configurado (faltan las credenciales de Gmail).');

@@ -1,4 +1,5 @@
 import type { ServiceContext } from '../env';
+import { buildQuotePdf } from '../lib/quote-pdf';
 import { Errors } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
 import {
@@ -428,6 +429,7 @@ export class QuotesService {
     gmail: GmailConfig,
     overrideTo?: string,
     fetchImpl: typeof fetch = fetch,
+    logoPng?: Uint8Array | null,
   ): Promise<{ sent: boolean; to: string; quote: QuoteDetail }> {
     const quote = await this.getQuoteById(id);
     if (!quote) throw Errors.notFound(`La cotización #${id}`);
@@ -438,7 +440,19 @@ export class QuotesService {
     try {
       await sendGmail(
         gmail,
-        { to, subject: buildEmailQuoteSubject(quote), text: buildEmailQuoteBody(quote), html: buildEmailQuoteHtml(quote) },
+        {
+          to,
+          subject: buildEmailQuoteSubject(quote),
+          text: buildEmailQuoteBody(quote),
+          html: buildEmailQuoteHtml(quote),
+          attachments: [
+            {
+              filename: `Presupuesto ${quote.quoteNumber} - Hugo Repuestos.pdf`,
+              contentType: 'application/pdf',
+              content: await buildQuotePdf(quote, logoPng),
+            },
+          ],
+        },
         fetchImpl,
       );
     } catch (e) {
