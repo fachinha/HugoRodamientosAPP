@@ -5,6 +5,7 @@ import { csrfProtection, sessionMiddleware } from './middleware/auth';
 import { authRoutes } from './routes/auth';
 import { apiRoutes } from './routes/api';
 import { getTursoAsD1 } from './lib/turso-adapter';
+import { finishGmailOAuth } from './lib/gmail-oauth';
 
 const app = new Hono<AppEnv>();
 
@@ -69,6 +70,25 @@ app.use('*', async (c, next) => {
 // Middleware transversal
 app.use('*', csrfProtection);
 app.use('*', sessionMiddleware);
+
+// Vuelta de "Conectar Gmail". Google redirige desde otro sitio y el navegador no manda la cookie de sesión
+// (SameSite=Strict), así que no se exige sesión: lo valida el `state` de un solo uso, que vence a los 10 minutos
+// y solo puede generar un admin en /api/mail/oauth/start.
+app.get('/api/mail/oauth/callback', async (c) => {
+  const origin = new URL(c.req.url).origin;
+  try {
+    await finishGmailOAuth(
+      c.env,
+      c.get('db') || c.env.DB,
+      origin,
+      { code: c.req.query('code') ?? null, state: c.req.query('state') ?? null, error: c.req.query('error') ?? null },
+      c.get('user')?.id ?? null,
+    );
+    return c.redirect('/settings?gmail=ok');
+  } catch (e) {
+    return c.redirect(`/settings?gmail=error&msg=${encodeURIComponent((e as Error).message)}`);
+  }
+});
 
 // Rutas de API
 app.route('/api/auth', authRoutes);

@@ -50,7 +50,7 @@ import { CashService } from '../services/cash.service';
 import { cashCloseSchema } from '../../shared/cash';
 import { OfflineService } from '../services/offline.service';
 import { RelatedProductsService } from '../services/related-products.service';
-import { loadGmailConfig, startGmailOAuth, finishGmailOAuth, disconnectGmail } from '../lib/gmail-oauth';
+import { loadGmailConfig, startGmailOAuth, disconnectGmail } from '../lib/gmail-oauth';
 import { AnalyticsService } from '../services/analytics.service';
 import { CrmService } from '../services/crm.service';
 import { CopilotService } from '../services/copilot.service';
@@ -936,22 +936,6 @@ apiRoutes.get('/mail/oauth/start', requireAdmin, async (c) => {
     return c.json({ url: await startGmailOAuth(c.env, c.get('db') || c.env.DB, origin, c.get('user').id) });
   } catch (e) {
     throw Errors.badRequest((e as Error).message, 'GMAIL_NOT_READY');
-  }
-});
-
-apiRoutes.get('/mail/oauth/callback', requireAdmin, async (c) => {
-  const origin = new URL(c.req.url).origin;
-  try {
-    await finishGmailOAuth(
-      c.env,
-      c.get('db') || c.env.DB,
-      origin,
-      { code: c.req.query('code') ?? null, state: c.req.query('state') ?? null, error: c.req.query('error') ?? null },
-      c.get('user').id,
-    );
-    return c.redirect('/settings?gmail=ok');
-  } catch (e) {
-    return c.redirect(`/settings?gmail=error&msg=${encodeURIComponent((e as Error).message)}`);
   }
 });
 

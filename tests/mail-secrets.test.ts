@@ -123,6 +123,17 @@ describe('Conectar Gmail con un botón', () => {
     expect((await loadGmailConfig(envCfg, db)).configured).toBe(false);
   });
 
+  it('la vuelta desde Google funciona sin cookie de sesión y queda a nombre de quien conectó', async () => {
+    const f = (async () => new Response(JSON.stringify({ refresh_token: 'RT-456' }), { status: 200 })) as unknown as typeof fetch;
+    const url = new URL(await startGmailOAuth(envCfg, db, origin, 1));
+    await finishGmailOAuth(envCfg, db, origin, { code: 'c', state: url.searchParams.get('state'), error: null }, null, f);
+    const row = await db.prepare(`SELECT updated_by FROM settings WHERE key = 'gmail_oauth'`).first<{ updated_by: number }>();
+    expect(row!.updated_by).toBe(1);
+    // El mismo state no sirve dos veces.
+    await expect(finishGmailOAuth(envCfg, db, origin, { code: 'c', state: url.searchParams.get('state'), error: null }, null, f)).rejects.toThrow('venció');
+    await disconnectGmail(db);
+  });
+
   it('avisa si se canceló en Google', async () => {
     await expect(finishGmailOAuth(envCfg, db, origin, { code: null, state: null, error: 'access_denied' }, 1)).rejects.toThrow('canceló');
   });

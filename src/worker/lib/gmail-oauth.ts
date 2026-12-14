@@ -103,15 +103,17 @@ export async function finishGmailOAuth(
   db: D1Database,
   origin: string,
   params: { code: string | null; state: string | null; error: string | null },
-  userId: number,
+  userId: number | null,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ email: string }> {
   if (params.error) throw new Error(params.error === 'access_denied' ? 'Se canceló la autorización en Google.' : `Google devolvió: ${params.error}`);
-  const saved = await readSetting<{ state: string; expiresAt: number }>(db, 'gmail_oauth_state');
+  const saved = await readSetting<{ state: string; expiresAt: number; userId?: number }>(db, 'gmail_oauth_state');
   if (!saved || !params.state || saved.state !== params.state || saved.expiresAt < Date.now()) {
     throw new Error('La autorización venció o no corresponde. Volvé a tocar "Conectar Gmail".');
   }
   await db.prepare(`DELETE FROM settings WHERE key = 'gmail_oauth_state'`).run();
+  // La vuelta desde Google llega sin la cookie de sesión (SameSite=Strict): el usuario es el que inició la conexión.
+  const actorId = userId ?? saved.userId ?? null;
   const res = await fetchImpl('https://oauth2.googleapis.com/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -132,7 +134,7 @@ export async function finishGmailOAuth(
     db,
     'gmail_oauth',
     { refreshToken: await encryptSecret(json.refresh_token, env.PORTAL_CREDENTIALS_KEY), email, connectedAt: nowIso() } satisfies StoredGmail,
-    userId,
+    actorId,
   );
   return { email };
 }
