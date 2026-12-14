@@ -29,6 +29,13 @@ import type {
   InvoiceConfirmRequest,
 } from '../../shared/schemas';
 import { arTodayIso } from '../../shared/time';
+import {
+  applySupplierDiscount,
+  suggestedSalePriceCents,
+  supplierDiscountFor,
+  DEFAULT_MARGIN_PCT,
+  type SupplierDiscountConfig,
+} from '../../shared/supplierPricing';
 
 interface InvoiceReviewModalProps {
   isOpen: boolean;
@@ -37,6 +44,8 @@ interface InvoiceReviewModalProps {
     invoice: InvoiceParsedHeader;
     items: InvoiceMatchedItem[];
     existingInvoiceWarning?: string | null;
+    pricingMarginPct?: number;
+    supplierDiscounts?: SupplierDiscountConfig | null;
   } | null;
   onConfirmed: (result: any) => void;
 }
@@ -159,6 +168,14 @@ function parseCascadingDiscountInput(expr: string): number {
   return Number.isFinite(val) && val > 0 && val < 100 ? Math.round(val * 100) / 100 : 0;
 }
 
+/** Rentabilidad del local para el precio sugerido (la pasa el servidor al leer la factura). */
+let pricingMarginPct = DEFAULT_MARGIN_PCT;
+
+/** Costo que se guarda: neto de la factura con el descuento del proveedor que no figura en ella. */
+function discountedCost(item: Pick<InvoiceMatchedItem, 'supplierDiscountPct'>, netCents: number): number {
+  return applySupplierDiscount(netCents, item.supplierDiscountPct ?? 0);
+}
+
 function recalculatePricingForCost(
   item: InvoiceMatchedItem,
   newNetUnitCostCents: number,
@@ -166,18 +183,15 @@ function recalculatePricingForCost(
 ): Partial<InvoiceMatchedItem> {
   const curCost = item.currentCostCents || 0;
   const curPrice = item.currentPriceCents || 0;
+  const cost = discountedCost(item, newNetUnitCostCents);
 
   let costDiffPercent: number | null = null;
-  if (curCost > 0 && newNetUnitCostCents > 0) {
-    costDiffPercent = Math.round(((newNetUnitCostCents - curCost) / curCost) * 1000) / 10;
+  if (curCost > 0 && cost > 0) {
+    costDiffPercent = Math.round(((cost - curCost) / curCost) * 1000) / 10;
   }
 
-  let suggestedPriceCents = curPrice > 0 ? curPrice : Math.round(newNetUnitCostCents * 1.5);
-  if (curCost > 0 && curPrice > curCost && newNetUnitCostCents > 0) {
-    suggestedPriceCents = Math.round(newNetUnitCostCents * (curPrice / curCost));
-  } else if (newNetUnitCostCents > 0) {
-    suggestedPriceCents = Math.round(newNetUnitCostCents * 1.5);
-  }
+  // Precio sugerido = costo con descuentos del proveedor + rentabilidad + IVA.
+  const suggestedPriceCents = cost > 0 ? suggestedSalePriceCents(cost, pricingMarginPct) : curPrice;
 
   const shouldSyncSalePrice =
     forceResetNewPrice ||
@@ -187,7 +201,7 @@ function recalculatePricingForCost(
 
   return {
     netUnitCostCents: newNetUnitCostCents,
-    newCostCents: newNetUnitCostCents,
+    newCostCents: cost,
     totalNetCents: newNetUnitCostCents * Math.max(1, item.quantity || 1),
     costDiffPercent,
     suggestedPriceCents,
@@ -242,6 +256,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
 
   useEffect(() => {
     if (!parsedData) return;
+    pricingMarginPct = parsedData.pricingMarginPct ?? DEFAULT_MARGIN_PCT;
     const inv = parsedData.invoice;
     const rows = parsedData.items || [];
     const linesSum = rows
@@ -532,6 +547,31 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
       supplierName: newName,
       supplierCuit: !prev.supplierCuit && matched?.cuit ? matched.cuit : prev.supplierCuit,
     }));
+    // Otro proveedor: sus descuentos (los que no figuran en la factura) cambian el costo y el precio.
+    if (matched) applySupplierDiscounts(matched as SupplierDiscountConfig);
+  };
+
+  /** Recalcula el descuento de cada renglón según el proveedor y la marca del artículo. */
+  const applySupplierDiscounts = (cfg: SupplierDiscountConfig | null) => {
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.lineType === 'charge') return it;
+        const d = supplierDiscountFor(cfg, it.newBrand || it.brand || it.matchedProductBrand);
+        const next = { ...it, supplierDiscountPct: d.pct, supplierDiscountLabel: d.label || null };
+        return { ...next, ...recalculatePricingForCost(next, it.netUnitCostCents, true) };
+      }),
+    );
+  };
+
+  const handleUpdateRowDiscount = (id: string, pct: number) => {
+    const safe = Math.max(0, Math.min(95, Number.isFinite(pct) ? pct : 0));
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== id) return it;
+        const next = { ...it, supplierDiscountPct: safe, supplierDiscountLabel: 'a mano' };
+        return { ...next, ...recalculatePricingForCost(next, it.netUnitCostCents, true) };
+      }),
+    );
   };
 
   const handleUpdateRowCost = (id: string, newNetCostCents: number) => {
@@ -667,7 +707,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
     setItems((prev) =>
       prev.map((it) => {
         if (it.id !== rowId) return it;
-        const suggested = Math.round((it.netUnitCostCents || 0) * 1.5);
+        const suggested = suggestedSalePriceCents(discountedCost(it, it.netUnitCostCents || 0), pricingMarginPct);
         return {
           ...it,
           matchType: 'new_item',
@@ -798,13 +838,16 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                   name: (it.newName || it.description || finalCode).trim(),
                   brand: (it.newBrand ?? it.brand)?.trim() || undefined,
                   priceCents:
-                    it.newPriceCents ?? it.suggestedPriceCents ?? Math.round(it.netUnitCostCents * 1.5),
-                  costCents: Math.max(0, it.netUnitCostCents),
+                    it.newPriceCents ??
+                    it.suggestedPriceCents ??
+                    suggestedSalePriceCents(discountedCost(it, it.netUnitCostCents), pricingMarginPct),
+                  costCents: discountedCost(it, Math.max(0, it.netUnitCostCents)),
                 }
               : undefined,
           updatePrice: it.updatePrice,
           newPriceCents: it.newPriceCents ?? it.suggestedPriceCents ?? undefined,
           saveAlias: it.saveAlias,
+          supplierDiscountPct: Math.max(0, Math.min(95, it.supplierDiscountPct ?? 0)),
         };
       }),
     };
@@ -1338,9 +1381,11 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
 
                 const activeSalePrice =
                   item.newPriceCents ?? item.suggestedPriceCents ?? item.currentPriceCents ?? 0;
+                const rowCost = discountedCost(item, item.netUnitCostCents || 0);
+                // Margen sobre el costo, sin el IVA del precio de venta.
                 const liveMarginPct =
-                  item.netUnitCostCents > 0 && activeSalePrice > 0
-                    ? Math.round(((activeSalePrice - item.netUnitCostCents) / item.netUnitCostCents) * 100)
+                  rowCost > 0 && activeSalePrice > 0
+                    ? Math.round(((activeSalePrice / 1.21 - rowCost) / rowCost) * 100)
                     : null;
 
                 return (
@@ -1648,6 +1693,30 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                       {costBasisMode !== 'final_with_vat' && taxRatioOnNet > 1.001 && (
                         <p className="text-[10px] text-emerald-700 font-mono">
                           c/IVA: {formatARS(rowEquivalentWithVat)} c/u
+                        </p>
+                      )}
+                      {item.lineType !== 'charge' && (
+                        <div className="mt-1 flex items-center justify-end gap-1 text-[10px] max-md:justify-start">
+                          <span className="text-slate-500" title={item.supplierDiscountLabel || 'Descuento del proveedor que no figura en la factura'}>
+                            Dto. prov.
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={95}
+                            step="0.01"
+                            disabled={isSkipped}
+                            value={item.supplierDiscountPct ?? 0}
+                            onChange={(e) => handleUpdateRowDiscount(item.id, Number(e.target.value))}
+                            aria-label={`Descuento del proveedor para ${item.supplierCode || 'artículo'}`}
+                            className="w-14 px-1 py-0.5 border border-slate-300 rounded text-right font-mono"
+                          />
+                          <span className="text-slate-500">%</span>
+                        </div>
+                      )}
+                      {(item.supplierDiscountPct ?? 0) > 0 && (
+                        <p className="text-[10px] text-emerald-700 font-mono font-semibold" title={item.supplierDiscountLabel || undefined}>
+                          Costo: {formatARS(rowCost)} c/u
                         </p>
                       )}
                       {item.currentCostCents != null && item.currentCostCents > 0 && (

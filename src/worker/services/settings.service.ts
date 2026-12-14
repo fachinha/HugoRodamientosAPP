@@ -25,6 +25,7 @@ export class SettingsService {
       maxSellerDiscountPct: map.get('max_seller_discount_pct') ?? 0,
       replenishmentFallbackFactor: map.get('replenishment_fallback_factor') ?? 2,
       receiptFooter: map.get('receipt_footer') ?? 'Comprobante interno sin validez fiscal',
+      pricingMarginPct: Number(map.get('pricing_margin_pct') ?? 48),
     };
   }
 
@@ -43,6 +44,9 @@ export class SettingsService {
       this.ctx.db
         .prepare('INSERT OR REPLACE INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)')
         .bind('receipt_footer', JSON.stringify(data.receiptFooter), now, this.ctx.user.id),
+      this.ctx.db
+        .prepare('INSERT OR REPLACE INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)')
+        .bind('pricing_margin_pct', JSON.stringify(data.pricingMarginPct ?? 48), now, this.ctx.user.id),
       auditStmt(this.ctx, 'settings.update', 'settings', null, data),
     ];
 

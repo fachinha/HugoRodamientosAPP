@@ -39,6 +39,7 @@ import {
   parseDiscountChain,
   effectiveDiscountPct,
 } from '../../shared/replenishment';
+import { parseBrandDiscounts, supplierDiscountFor } from '../../shared/supplierPricing';
 import { Logo } from '../components/Logo';
 import { arTodayIso } from '../../shared/time';
 
@@ -121,6 +122,8 @@ export const ReplenishmentPage: React.FC = () => {
   const [supFreightPct, setSupFreightPct] = useState<number>(5.0);
   const [supFreightFixedStr, setSupFreightFixedStr] = useState<string>('24000');
   const [supDiscountText, setSupDiscountText] = useState<string>('');
+  const [supBrandDiscountText, setSupBrandDiscountText] = useState<string>('');
+  const [supPaymentDiscountText, setSupPaymentDiscountText] = useState<string>('');
   const [supPaymentTerms, setSupPaymentTerms] = useState('Cuenta corriente 30 días');
   const [supBrands, setSupBrands] = useState('');
   const [supNotes, setSupNotes] = useState('');
@@ -593,6 +596,8 @@ export const ReplenishmentPage: React.FC = () => {
     setSupFreightPct(5.0);
     setSupFreightFixedStr('24000');
     setSupDiscountText('');
+    setSupBrandDiscountText('');
+    setSupPaymentDiscountText('');
     setSupPaymentTerms('Cuenta corriente 30 días');
     setSupBrands('');
     setSupNotes('');
@@ -613,6 +618,8 @@ export const ReplenishmentPage: React.FC = () => {
     setSupFreightPct(s.freightPct);
     setSupFreightFixedStr(s.freightFixedCents ? centsToInput(s.freightFixedCents) : '0');
     setSupDiscountText(s.discountChain ?? '');
+    setSupBrandDiscountText(s.brandDiscounts ?? '');
+    setSupPaymentDiscountText(s.paymentDiscountChain ?? '');
     setSupPaymentTerms(s.paymentTerms || 'Cuenta corriente 30 días');
     setSupBrands(s.brandsSupplied || '');
     setSupNotes(s.notes || '');
@@ -635,8 +642,12 @@ export const ReplenishmentPage: React.FC = () => {
 
   const handleCreateSupplier = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (parseDiscountChain(supDiscountText) === null) {
+    if (parseDiscountChain(supDiscountText) === null || parseDiscountChain(supPaymentDiscountText) === null) {
       alert('El descuento tiene que ser un número o una cascada como 40+10.');
+      return;
+    }
+    if (parseBrandDiscounts(supBrandDiscountText) === null) {
+      alert('Escribí el descuento por marca así: SKF=68; GATES, SABO=19');
       return;
     }
     setSavingSupplier(true);
@@ -655,6 +666,8 @@ export const ReplenishmentPage: React.FC = () => {
         freightPct: Number(supFreightPct) || 0,
         freightFixedCents: parsedFixedFreight,
         discountChain: supDiscountText.trim() || null,
+        brandDiscounts: supBrandDiscountText.trim() || null,
+        paymentDiscountChain: supPaymentDiscountText.trim() || null,
         paymentTerms: supPaymentTerms.trim(),
         brandsSupplied: supBrands.trim() || null,
         notes: supNotes.trim() || null,
@@ -2104,7 +2117,7 @@ export const ReplenishmentPage: React.FC = () => {
                   />
                 </div>
                 <div className="col-span-2 sm:col-span-4">
-                  <label className="block font-bold text-amber-950 mb-1">Descuento que nos hace sobre su lista (%)</label>
+                  <label className="block font-bold text-amber-950 mb-1">Descuento de factura, general (%)</label>
                   <div className="flex items-center gap-3">
                     <input
                       type="text"
@@ -2118,8 +2131,48 @@ export const ReplenishmentPage: React.FC = () => {
                       {parseDiscountChain(supDiscountText) === null
                         ? 'Escribí un número o una cascada como 40+10.'
                         : supDiscountText.trim()
-                          ? `Total: ${effectiveDiscountPct(supDiscountText).toLocaleString('es-AR')} %. Se aplica solo al actualizar precios con su lista.`
-                          : 'Sin descuento. Se aplica solo al actualizar precios con su lista.'}
+                          ? `Total: ${effectiveDiscountPct(supDiscountText).toLocaleString('es-AR')} %. Se aplica a sus facturas y listas de precios.`
+                          : 'Sin descuento de factura.'}
+                    </span>
+                  </div>
+                </div>
+                <div className="col-span-2 sm:col-span-4">
+                  <label className="block font-bold text-amber-950 mb-1">Descuento de factura por marca (opcional)</label>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="text"
+                      value={supBrandDiscountText}
+                      onChange={(e) => setSupBrandDiscountText(e.target.value)}
+                      placeholder="Ej: SKF=68; GATES, SABO=19"
+                      className={`w-72 px-2.5 py-1.5 bg-white border rounded font-mono font-bold ${parseBrandDiscounts(supBrandDiscountText) === null ? 'border-rose-400' : 'border-amber-300'}`}
+                    />
+                    <span className="text-[11px] text-amber-900">
+                      {parseBrandDiscounts(supBrandDiscountText) === null
+                        ? 'Escribí marca=descuento, separadas con punto y coma.'
+                        : 'Para esas marcas reemplaza al descuento general.'}
+                    </span>
+                  </div>
+                </div>
+                <div className="col-span-2 sm:col-span-4">
+                  <label className="block font-bold text-amber-950 mb-1">Descuento por pago (%)</label>
+                  <div className="flex items-center gap-3">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={supPaymentDiscountText}
+                      onChange={(e) => setSupPaymentDiscountText(e.target.value)}
+                      placeholder="Ej: 6"
+                      className={`w-48 px-2.5 py-1.5 bg-white border rounded font-mono font-bold ${parseDiscountChain(supPaymentDiscountText) === null ? 'border-rose-400' : 'border-amber-300'}`}
+                    />
+                    <span className="text-[11px] text-amber-900">
+                      {parseDiscountChain(supPaymentDiscountText) === null
+                        ? 'Escribí un número o una cascada como 5+3.'
+                        : (() => {
+                            const d = supplierDiscountFor({ discountChain: supDiscountText, paymentDiscountChain: supPaymentDiscountText });
+                            return d.pct > 0
+                              ? `Descuento total sobre el neto de la factura: ${d.pct.toLocaleString('es-AR')} %. Al costo se le suma la rentabilidad y el IVA.`
+                              : 'Sin descuento por pago.';
+                          })()}
                     </span>
                   </div>
                 </div>

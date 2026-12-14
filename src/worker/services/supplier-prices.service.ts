@@ -1,3 +1,4 @@
+import { supplierDiscountFor, applySupplierDiscount, suggestedSalePriceCents, DEFAULT_MARGIN_PCT } from '../../shared/supplierPricing';
 import type { ServiceContext } from '../env';
 import { decryptSecret } from '../lib/secret-box';
 import { Errors } from '../lib/errors';
@@ -246,19 +247,36 @@ export class SupplierPricesService {
     items: ParsedSupplierPricePreviewItem[];
   }> {
     const sup = await this.ctx.db
-      .prepare('SELECT id, name, legacy_code, freight_pct, discount_chain FROM suppliers WHERE id = ?')
+      .prepare('SELECT id, name, legacy_code, freight_pct, discount_chain, brand_discounts, payment_discount_chain FROM suppliers WHERE id = ?')
       .bind(supplierId)
-      .first<{ id: number; name: string; legacy_code: string | null; freight_pct: number; discount_chain: string | null }>();
+      .first<{
+        id: number;
+        name: string;
+        legacy_code: string | null;
+        freight_pct: number;
+        discount_chain: string | null;
+        brand_discounts: string | null;
+        payment_discount_chain: string | null;
+      }>();
 
     if (!sup) throw Errors.notFound('El proveedor');
 
-    // Sin descuento indicado en la carga, se usa el que el proveedor nos hace (guardado en su ficha).
-    const requestedDiscount =
+    // Sin descuento indicado en la carga, se usa el de la ficha del proveedor: de factura (general o
+    // por marca) y por pago, según la marca de cada renglón.
+    const discountCfg = {
+      discountChain: sup.discount_chain,
+      brandDiscounts: sup.brand_discounts,
+      paymentDiscountChain: sup.payment_discount_chain,
+    };
+    const fixedDiscount =
       payload.supplierDiscountPct === undefined || payload.supplierDiscountPct === null
-        ? effectiveDiscountPct(sup.discount_chain)
-        : Number(payload.supplierDiscountPct) || 0;
-    const discountPct = Math.max(0, Math.min(95, requestedDiscount));
-    const targetMarginPct = Math.max(5, Math.min(400, Number(payload.targetMarginPct) || 45));
+        ? null
+        : Math.max(0, Math.min(95, Number(payload.supplierDiscountPct) || 0));
+    const marginRow = await this.ctx.db.prepare("SELECT value FROM settings WHERE key = 'pricing_margin_pct'").first<{ value: string }>();
+    const targetMarginPct = Math.max(
+      0,
+      Math.min(400, Number(payload.targetMarginPct) || Number(marginRow?.value) || DEFAULT_MARGIN_PCT),
+    );
     const claudeCfg = await resolveAnthropicConfig(this.ctx);
 
     let extractedRaw: {
@@ -523,7 +541,6 @@ export class SupplierPricesService {
     let matchedCount = 0;
     const previewItems: ParsedSupplierPricePreviewItem[] = extractedRaw.map((raw, idx) => {
       const { scUpper, d2 } = itemCanonCodes[idx];
-      const netCostCents = Math.max(1, Math.round(raw.listPriceCents * (1 - discountPct / 100)));
 
       const matched =
         prodByKey.get(`OPT_${scUpper}`) ||
@@ -533,6 +550,8 @@ export class SupplierPricesService {
         null;
 
       if (matched) matchedCount += 1;
+      const discountPct = fixedDiscount ?? supplierDiscountFor(discountCfg, raw.brand || matched?.brand).pct;
+      const netCostCents = Math.max(1, applySupplierDiscount(raw.listPriceCents, discountPct));
 
       const prevCost = matched ? (matched.opt_cost > 0 ? matched.opt_cost : matched.cost_cents) : null;
       const diffPct =
@@ -540,9 +559,8 @@ export class SupplierPricesService {
           ? Math.round(((netCostCents - prevCost) / prevCost) * 1000) / 10
           : null;
 
-      const fPct = matched?.freight_pct || sup.freight_pct || 5.5;
-      const landedNew = Math.round(netCostCents * (1 + fPct / 100));
-      const suggestedSale = Math.round(landedNew * (1 + targetMarginPct / 100) / 100) * 100;
+      // Precio sugerido = costo con descuentos + rentabilidad del local + IVA.
+      const suggestedSale = suggestedSalePriceCents(netCostCents, targetMarginPct);
 
       return {
         rowKey: `row_${idx}_${scUpper}`,

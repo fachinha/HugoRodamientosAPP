@@ -1362,7 +1362,7 @@ apiRoutes.get('/suppliers', async (c) => {
   const user = c.get('user');
   const seesCosts =
     user?.role === 'admin' || !Array.isArray(user?.allowedModules) || user.allowedModules.length === 0 || user.allowedModules.includes('replenishment');
-  return c.json(seesCosts ? list : list.map((s) => ({ ...s, discountChain: undefined, discountPct: undefined })));
+  return c.json(seesCosts ? list : list.map((s) => ({ ...s, discountChain: undefined, discountPct: undefined, brandDiscounts: undefined, paymentDiscountChain: undefined })));
 });
 
 apiRoutes.post('/suppliers', async (c) => {

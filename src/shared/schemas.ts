@@ -420,6 +420,8 @@ export const settingsSchema = z.object({
   maxSellerDiscountPct: z.number().min(0).max(100),
   replenishmentFallbackFactor: z.number().min(1).max(10),
   receiptFooter: z.string().trim().max(300),
+  /** Rentabilidad que se suma al costo para el precio de venta sugerido (después va el IVA). */
+  pricingMarginPct: z.number().min(0).max(400).default(48),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 
@@ -517,6 +519,10 @@ export interface InvoiceMatchedItem extends InvoiceParsedItem {
   newCostCents?: number;
   updatePrice: boolean;
   saveAlias: boolean;
+  /** Descuento del proveedor que no figura en la factura (factura × pago), en %. */
+  supplierDiscountPct?: number;
+  supplierDiscountLabel?: string | null;
+  matchedProductBrand?: string | null;
 }
 
 export const invoiceConfirmItemSchema = z.object({
@@ -539,6 +545,8 @@ export const invoiceConfirmItemSchema = z.object({
   updatePrice: z.boolean().default(false),
   newPriceCents: z.number().int().min(0).nullish(),
   saveAlias: z.boolean().default(true),
+  /** Descuento del proveedor a aplicar al neto para el costo (no figura en la factura). */
+  supplierDiscountPct: z.number().min(0).max(95).optional(),
 });
 
 export const invoiceConfirmRequestSchema = z.object({

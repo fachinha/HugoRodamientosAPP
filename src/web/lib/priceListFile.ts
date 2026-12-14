@@ -90,7 +90,7 @@ export interface PricePreview {
 export async function parseRowsInChunks(
   supplierId: number,
   rows: PriceRow[],
-  opts: { supplierDiscountPct: number; targetMarginPct: number },
+  opts: { supplierDiscountPct?: number; targetMarginPct: number },
   onProgress?: (done: number, total: number) => void,
   knownColumns: unknown = null,
 ): Promise<PricePreview> {

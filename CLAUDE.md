@@ -66,7 +66,7 @@ A confirmar: `package.json` también tiene `deploy:prod` (`--env production`), p
 - Usuarios iniciales por rol en migración 0021 (contraseña = usuario, `must_change_password = 1`). Cambio obligatorio: `POST /auth/change-password`; tutorial: `OnboardingTutorial.tsx` + `POST /auth/tutorial-completed`.
 - Familias: `src/shared/productFamilies.ts` (tipo de repuesto + vehículo), `related-products.service.ts` (FTS), vínculos manuales en `product_relations`. Panel "Suele llevar también" en el POS.
 - Presupuestos por mail: Gmail API con botón "Conectar Gmail" (`gmail-oauth.ts`), ver `docs/mail-gmail.md`.
-- Turso tiene aplicadas hasta la 0026 (14/12/2026). Toda migración nueva se aplica con `scripts/migrate-turso.mjs` antes del deploy que la usa.
+- Turso tiene aplicadas hasta la 0027 (14/12/2026). Toda migración nueva se aplica con `scripts/migrate-turso.mjs` antes del deploy que la usa.
 - Señas: se entregan cobrando en el POS ("Cobrar en caja", `depositId` en `POST /sales`): venta por el total para la factura, `deposit_applied_cents` no entra en la caja; las señas en efectivo sí suman en la caja del día que se cobran. Anular la venta devuelve la seña a "En el local".
 
 ## Reglas agregadas en la revisión general (2026-12-09)
@@ -77,6 +77,7 @@ A confirmar: `package.json` también tiene `deploy:prod` (`--env production`), p
 - Productos de carga manual se crean recién después de validar la venta. La conversión de presupuesto los manda como ítems manuales, respeta el precio mientras el presupuesto esté vigente y usa la clave `quote_conv_<id>`.
 - Facturas de proveedor: misma factura (número + CUIT o nombre) no se carga dos veces. Un costo 0 no pisa el costo guardado.
 - Stock de compras: entra **solo** al cargar la factura de compra (IA en Inventario). Recibir un pedido a proveedor registra la llegada y avisa las señas, sin tocar el stock. Recibir es atómico y un pedido recibido no vuelve a otro estado.
+- Costos y precios: costo = neto de la factura con los descuentos del proveedor que no figuran en ella (`discount_chain` general o `brand_discounts` por marca, y `payment_discount_chain`), en `src/shared/supplierPricing.ts`. Precio sugerido = costo + `pricing_margin_pct` (48 %) + IVA. Sin flete.
 - Fechas: "hoy" siempre con `arTodayIso()`; en SQL, día argentino con `date(created_at, '-3 hours')`.
 
 ## Próximos pasos (detalle en HANDOFF §7)

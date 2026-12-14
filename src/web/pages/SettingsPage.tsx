@@ -56,6 +56,7 @@ export const SettingsPage: React.FC = () => {
   // Negocio
   const [businessName, setBusinessName] = useState('Rodamientos Hugo');
   const [maxSellerDiscount, setMaxSellerDiscount] = useState<number>(5);
+  const [pricingMargin, setPricingMargin] = useState<number>(48);
   const [replenishmentFactor, setReplenishmentFactor] = useState<number>(2);
   const [receiptFooter, setReceiptFooter] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
@@ -118,6 +119,7 @@ export const SettingsPage: React.FC = () => {
     apiFetch<any>('/settings').then((s) => {
       setBusinessName(s.businessName);
       setMaxSellerDiscount(s.maxSellerDiscountPct);
+      setPricingMargin(s.pricingMarginPct ?? 48);
       setReplenishmentFactor(s.replenishmentFallbackFactor);
       setReceiptFooter(s.receiptFooter);
     });
@@ -229,6 +231,7 @@ export const SettingsPage: React.FC = () => {
         body: JSON.stringify({
           businessName: businessName.trim(),
           maxSellerDiscountPct: Number(maxSellerDiscount),
+          pricingMarginPct: Number(pricingMargin),
           replenishmentFallbackFactor: Number(replenishmentFactor),
           receiptFooter: receiptFooter.trim(),
         }),
@@ -548,6 +551,26 @@ export const SettingsPage: React.FC = () => {
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold"
                   />
                   <span className="text-[10px] text-slate-400 mt-0.5 block">0% = requiere autorización de admin</span>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Rentabilidad sobre el costo (%)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="400"
+                    step="0.5"
+                    required
+                    disabled={!isAdmin}
+                    value={pricingMargin}
+                    onChange={(e) => setPricingMargin(Number(e.target.value))}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold"
+                  />
+                  <span className="text-[10px] text-slate-400 mt-0.5 block">
+                    Precio sugerido = costo con descuentos del proveedor + este % + IVA
+                  </span>
                 </div>
 
                 <div>

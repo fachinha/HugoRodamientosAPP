@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseBrandDiscounts, formatBrandDiscounts } from './supplierPricing';
 
 export type ReplenishmentOriginReason = 'sold_today' | 'low_stock' | 'customer_deposit' | 'manual';
 export type PurchaseOrderStatus = 'draft' | 'ordered' | 'received' | 'cancelled';
@@ -68,6 +69,16 @@ export const supplierCreateSchema = z.object({
   freightFixedCents: z.number().int().min(0).default(0),
   /** Descuento/bonificación que nos hace sobre su lista: "40" o en cascada "40+10". */
   discountChain: discountChainSchema,
+  /** Descuento de factura distinto por marca: "SKF=68; GATES, SABO=19". */
+  brandDiscounts: z
+    .string()
+    .trim()
+    .max(300)
+    .refine((v) => parseBrandDiscounts(v) !== null, 'Escribí el descuento por marca así: SKF=68; GATES, SABO=19 (cada uno hasta 95 %).')
+    .transform((v) => formatBrandDiscounts(parseBrandDiscounts(v) ?? []))
+    .nullish(),
+  /** Descuento por pago, aparte del de factura: "6", "18,7". */
+  paymentDiscountChain: discountChainSchema,
   paymentTerms: z.string().trim().max(150).default('Cuenta corriente 30 días'),
   brandsSupplied: z.string().trim().max(300).nullish(),
   notes: z.string().trim().max(1000).nullish(),
@@ -187,6 +198,10 @@ export interface SupplierDetail {
   discountChain?: string | null;
   /** Descuento total equivalente de la cascada (ej. 46 para "40+10"). */
   discountPct?: number;
+  /** Descuento de factura por marca ("SKF=68; GATES, SABO=19"). */
+  brandDiscounts?: string | null;
+  /** Descuento por pago ("6"). */
+  paymentDiscountChain?: string | null;
   paymentTerms: string | null;
   brandsSupplied: string | null;
   notes: string | null;

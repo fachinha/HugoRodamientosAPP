@@ -149,6 +149,8 @@ export class ReplenishmentService {
           freightFixedCents: defaultFixedFreight,
           discountChain: r.discount_chain ?? null,
           discountPct: effectiveDiscountPct(r.discount_chain),
+          brandDiscounts: r.brand_discounts ?? null,
+          paymentDiscountChain: r.payment_discount_chain ?? null,
           paymentTerms: r.payment_terms ?? null,
           brandsSupplied: r.brands_supplied ?? null,
           notes: r.notes ?? null,
@@ -194,9 +196,10 @@ export class ReplenishmentService {
         `INSERT INTO suppliers (
           name, legacy_code, cuit, phone, email, contact_person, address, city,
           lead_time_days, lead_time_alert_days, lead_time_label, freight_pct, freight_fixed_cents, discount_chain,
+          brand_discounts, payment_discount_chain,
           payment_terms, brands_supplied, notes, portal_url, portal_user, portal_pass,
           active, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
       )
       .bind(
         input.name.trim(),
@@ -213,6 +216,8 @@ export class ReplenishmentService {
         input.freightPct,
         resolvedFixedFreight,
         input.discountChain ?? null,
+        input.brandDiscounts ?? null,
+        input.paymentDiscountChain ?? null,
         input.paymentTerms?.trim() || 'Cuenta corriente 30 días',
         input.brandsSupplied?.trim() || null,
         input.notes?.trim() || null,
@@ -251,6 +256,8 @@ export class ReplenishmentService {
       freightFixedCents: row.freight_fixed_cents ?? 0,
       discountChain: row.discount_chain ?? null,
       discountPct: effectiveDiscountPct(row.discount_chain),
+      brandDiscounts: row.brand_discounts ?? null,
+      paymentDiscountChain: row.payment_discount_chain ?? null,
       paymentTerms: row.payment_terms ?? null,
       brandsSupplied: row.brands_supplied ?? null,
       notes: row.notes ?? null,
@@ -293,6 +300,10 @@ export class ReplenishmentService {
     const nextFreightFixed =
       input.freightFixedCents !== undefined ? input.freightFixedCents : (existing.freight_fixed_cents ?? 0);
     const nextDiscount = input.discountChain !== undefined ? input.discountChain ?? null : (existing.discount_chain ?? null);
+    const nextBrandDiscounts =
+      input.brandDiscounts !== undefined ? input.brandDiscounts ?? null : (existing.brand_discounts ?? null);
+    const nextPaymentDiscount =
+      input.paymentDiscountChain !== undefined ? input.paymentDiscountChain ?? null : (existing.payment_discount_chain ?? null);
     const nextTerms =
       input.paymentTerms !== undefined ? input.paymentTerms?.trim() || null : existing.payment_terms;
     const nextBrands =
@@ -312,7 +323,7 @@ export class ReplenishmentService {
         `UPDATE suppliers SET
            name = ?, legacy_code = ?, cuit = ?, phone = ?, email = ?, contact_person = ?, address = ?, city = ?,
            lead_time_days = ?, lead_time_alert_days = ?, lead_time_label = ?, freight_pct = ?, freight_fixed_cents = ?,
-           discount_chain = ?, payment_terms = ?, brands_supplied = ?, notes = ?,
+           discount_chain = ?, brand_discounts = ?, payment_discount_chain = ?, payment_terms = ?, brands_supplied = ?, notes = ?,
            portal_url = ?, portal_user = ?, portal_pass = ?, updated_at = ?
          WHERE id = ?`,
       )
@@ -331,6 +342,8 @@ export class ReplenishmentService {
         nextFreight,
         nextFreightFixed,
         nextDiscount,
+        nextBrandDiscounts,
+        nextPaymentDiscount,
         nextTerms,
         nextBrands,
         nextNotes,
@@ -363,6 +376,8 @@ export class ReplenishmentService {
       freightFixedCents: nextFreightFixed,
       discountChain: nextDiscount,
       discountPct: effectiveDiscountPct(nextDiscount),
+      brandDiscounts: nextBrandDiscounts,
+      paymentDiscountChain: nextPaymentDiscount,
       paymentTerms: nextTerms,
       brandsSupplied: nextBrands,
       notes: nextNotes,

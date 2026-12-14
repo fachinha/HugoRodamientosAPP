@@ -1,4 +1,11 @@
 import type { ServiceContext } from '../env';
+import {
+  supplierDiscountFor,
+  applySupplierDiscount,
+  suggestedSalePriceCents,
+  DEFAULT_MARGIN_PCT,
+  type SupplierDiscountConfig,
+} from '../../shared/supplierPricing';
 import { Errors } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
 import { GeminiService, normalizeInvoiceDateString } from './gemini.service';
@@ -19,7 +26,13 @@ interface MatchedSupplierRow {
   legacy_code: string | null;
   freight_pct: number;
   lead_time_days: number;
+  discount_chain?: string | null;
+  brand_discounts?: string | null;
+  payment_discount_chain?: string | null;
 }
+
+const supplierCfg = (s: MatchedSupplierRow | null) =>
+  s ? { discountChain: s.discount_chain, brandDiscounts: s.brand_discounts, paymentDiscountChain: s.payment_discount_chain } : null;
 
 export class InvoicesService {
   constructor(private ctx: ServiceContext) {}
@@ -38,7 +51,7 @@ export class InvoicesService {
       if (cleanCuit.length >= 10) {
         const byCuit = await this.ctx.db
           .prepare(
-            `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days
+            `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days, discount_chain, brand_discounts, payment_discount_chain
              FROM suppliers
              WHERE REPLACE(REPLACE(COALESCE(cuit, ''), '-', ''), ' ', '') = ? AND active = 1
              LIMIT 1`,
@@ -51,7 +64,7 @@ export class InvoicesService {
       if (cleanName.length >= 3) {
         const byExactName = await this.ctx.db
           .prepare(
-            `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days
+            `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days, discount_chain, brand_discounts, payment_discount_chain
              FROM suppliers
              WHERE lower(trim(name)) = lower(trim(?)) AND active = 1
              LIMIT 1`,
@@ -67,7 +80,7 @@ export class InvoicesService {
         if (firstWord && firstWord.length >= 4) {
           const byPartial = await this.ctx.db
             .prepare(
-              `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days
+              `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days, discount_chain, brand_discounts, payment_discount_chain
                FROM suppliers
                WHERE lower(name) LIKE ? AND active = 1
                ORDER BY length(name) ASC
@@ -125,6 +138,8 @@ export class InvoicesService {
     invoice: InvoiceParsedHeader;
     items: InvoiceMatchedItem[];
     existingInvoiceWarning?: string | null;
+    pricingMarginPct: number;
+    supplierDiscounts: SupplierDiscountConfig | null;
   }> {
     let parsed: InvoiceParsedHeader;
     if (injectedHeader) {
@@ -144,6 +159,10 @@ export class InvoicesService {
     const supplierAliasFallbackKey = matchedSupplier
       ? `SUP_${String(matchedSupplier.id).padStart(7, '0')}`
       : null;
+    // Descuentos del proveedor que no vienen en la factura y rentabilidad del local.
+    const discountCfg = supplierCfg(matchedSupplier);
+    const marginRow = await this.ctx.db.prepare("SELECT value FROM settings WHERE key = 'pricing_margin_pct'").first<{ value: string }>();
+    const marginPct = Number(marginRow?.value ?? DEFAULT_MARGIN_PCT) || DEFAULT_MARGIN_PCT;
 
     // 1. Verificar si este comprobante ya fue ingresado previamente
     const existing = await this.ctx.db
@@ -327,23 +346,26 @@ export class InvoicesService {
         }
       }
 
+      const disc = supplierDiscountFor(discountCfg, item.brand || matchedProduct?.brand);
+      const discountedCost = applySupplierDiscount(item.netUnitCostCents, disc.pct);
+      const discountInfo = {
+        supplierDiscountPct: disc.pct,
+        supplierDiscountLabel: disc.label || null,
+        matchedProductBrand: matchedProduct?.brand ?? null,
+      };
+
       if (matchedProduct) {
         const curCost = matchedProduct.cost_cents || 0;
         let costDiffPercent: number | null = null;
-        if (curCost > 0 && item.netUnitCostCents > 0) {
-          costDiffPercent = Math.round(((item.netUnitCostCents - curCost) / curCost) * 1000) / 10;
+        if (curCost > 0 && discountedCost > 0) {
+          costDiffPercent = Math.round(((discountedCost - curCost) / curCost) * 1000) / 10;
         }
-
-        let suggestedPriceCents = matchedProduct.price_cents;
-        if (curCost > 0 && matchedProduct.price_cents > curCost && item.netUnitCostCents > 0) {
-          const marginRatio = matchedProduct.price_cents / curCost;
-          suggestedPriceCents = Math.round(item.netUnitCostCents * marginRatio);
-        } else if (item.netUnitCostCents > 0) {
-          suggestedPriceCents = Math.round(item.netUnitCostCents * 1.5);
-        }
+        // Precio sugerido = costo con descuentos del proveedor + rentabilidad + IVA.
+        const suggestedPriceCents = discountedCost > 0 ? suggestedSalePriceCents(discountedCost, marginPct) : matchedProduct.price_cents;
 
         matchedItems.push({
           ...item,
+          ...discountInfo,
           id: rowId,
           matchType,
           matchedProductId: matchedProduct.id,
@@ -359,9 +381,10 @@ export class InvoicesService {
           saveAlias: matchType !== 'exact_sku',
         });
       } else {
-        const suggestedPrice = Math.round(item.netUnitCostCents * 1.5);
+        const suggestedPrice = suggestedSalePriceCents(discountedCost, marginPct);
         matchedItems.push({
           ...item,
+          ...discountInfo,
           id: rowId,
           matchType: 'new_item',
           matchedProductId: null,
@@ -376,7 +399,7 @@ export class InvoicesService {
           newSku: cleanCode || `NUEVO-${i + 1}`,
           newName: item.description,
           newBrand: item.brand || undefined,
-          newCostCents: item.netUnitCostCents,
+          newCostCents: discountedCost,
           newPriceCents: suggestedPrice,
           updatePrice: true,
           saveAlias: true,
@@ -388,6 +411,8 @@ export class InvoicesService {
       invoice: parsed,
       items: matchedItems,
       existingInvoiceWarning,
+      pricingMarginPct: marginPct,
+      supplierDiscounts: discountCfg,
     };
   }
 
@@ -565,7 +590,7 @@ export class InvoicesService {
             matchedSupplier?.name || safeSupplierName,
             matchedSupplier?.legacy_code || null,
             p.priceCents,
-            it.netUnitCostCents,
+            applySupplierDiscount(it.netUnitCostCents, it.supplierDiscountPct ?? 0),
             p.minStock ?? null,
             now,
             now,
@@ -632,6 +657,8 @@ export class InvoicesService {
       totalUnitsAdded += item.quantity;
 
       const reason = `Compra Factura ${safeInvoiceNumber} (${safeSupplierName})`;
+      // Costo que se guarda: neto de la factura con los descuentos del proveedor que no figuran en ella.
+      const unitCost = applySupplierDiscount(item.netUnitCostCents, item.supplierDiscountPct ?? 0);
 
       // Actualizar stock, costo unitario neto y opcionalmente precio de venta
       if (item.updatePrice && item.newPriceCents != null && item.newPriceCents > 0) {
@@ -642,7 +669,7 @@ export class InvoicesService {
                SET stock = stock + ?, cost_cents = COALESCE(NULLIF(?, 0), cost_cents), price_cents = ?, last_movement_at = ?, updated_at = ?
                WHERE id = ?`,
             )
-            .bind(item.quantity, item.netUnitCostCents, item.newPriceCents, now, now, productId),
+            .bind(item.quantity, unitCost, item.newPriceCents, now, now, productId),
         );
       } else {
         batchStmts.push(
@@ -652,12 +679,12 @@ export class InvoicesService {
                SET stock = stock + ?, cost_cents = COALESCE(NULLIF(?, 0), cost_cents), last_movement_at = ?, updated_at = ?
                WHERE id = ?`,
             )
-            .bind(item.quantity, item.netUnitCostCents, now, now, productId),
+            .bind(item.quantity, unitCost, now, now, productId),
         );
       }
 
       // Sincronizar opción multi-proveedor si el proveedor existe en el directorio `suppliers`
-      if (matchedSupplier && item.netUnitCostCents > 0) {
+      if (matchedSupplier && unitCost > 0) {
         batchStmts.push(
           this.ctx.db
             .prepare(
@@ -678,7 +705,7 @@ export class InvoicesService {
               matchedSupplier.name,
               item.supplierCode.trim().slice(0, 80) || null,
               item.newProduct?.brand?.trim().slice(0, 80) || null,
-              item.netUnitCostCents,
+              unitCost,
               matchedSupplier.freight_pct ?? 5.5,
               matchedSupplier.lead_time_days ?? 2,
               now,

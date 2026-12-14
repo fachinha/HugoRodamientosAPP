@@ -52,8 +52,16 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
   // Bonificación sobre la lista: arranca con la que tiene guardada el proveedor; acepta cascada "40+10".
   const [discountText, setDiscountText] = useState<string>('');
   const discountValid = parseDiscountChain(discountText) !== null;
-  const supplierDiscountPct = effectiveDiscountPct(discountText);
-  const [targetMarginPct, setTargetMarginPct] = useState<number>(45);
+  /** Solo si se cambia a mano se manda un descuento fijo; si no, el servidor usa el de la ficha por marca y pago. */
+  const [discountEdited, setDiscountEdited] = useState(false);
+  const supplierDiscountPct = discountEdited ? effectiveDiscountPct(discountText) : undefined;
+  const [targetMarginPct, setTargetMarginPct] = useState<number>(48);
+  useEffect(() => {
+    if (!isOpen) return;
+    apiFetch<{ pricingMarginPct?: number }>('/settings')
+      .then((s) => setTargetMarginPct(s.pricingMarginPct ?? 48))
+      .catch(() => undefined);
+  }, [isOpen]);
   const [updateCounterPrices, setUpdateCounterPrices] = useState<boolean>(true);
   const [pastedText, setPastedText] = useState<string>('');
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
@@ -95,6 +103,7 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
     if (!isOpen) return;
     const sup = suppliers.find((x) => x.id === selectedSupplierId);
     setDiscountText(sup?.discountChain ?? '');
+    setDiscountEdited(false);
   }, [isOpen, selectedSupplierId, suppliers]);
 
   useEffect(() => {
@@ -365,13 +374,18 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
                     inputMode="decimal"
                     value={discountText}
                     placeholder="Ej: 40 o 40+10"
-                    onChange={(e) => setDiscountText(e.target.value)}
+                    onChange={(e) => {
+                      setDiscountText(e.target.value);
+                      setDiscountEdited(true);
+                    }}
                     className={`w-full px-2.5 py-1.5 bg-white border rounded-lg font-mono font-bold ${discountValid ? 'border-slate-300' : 'border-rose-400'}`}
                   />
                   <p className={`mt-0.5 text-[10px] ${discountValid ? 'text-slate-500' : 'text-rose-600'}`}>
-                    {discountValid
-                      ? `Total: ${supplierDiscountPct.toLocaleString('es-AR')} %${selectedSupplier?.discountChain ? ' (guardado en el proveedor)' : ''}`
-                      : 'Escribí un número o una cascada como 40+10.'}
+                    {!discountValid
+                      ? 'Escribí un número o una cascada como 40+10.'
+                      : discountEdited
+                        ? `Total: ${(supplierDiscountPct ?? 0).toLocaleString('es-AR')} % para toda la lista`
+                        : `Según la ficha del proveedor${selectedSupplier?.brandDiscounts ? ' (por marca' : ''}${selectedSupplier?.paymentDiscountChain ? `${selectedSupplier?.brandDiscounts ? ' y' : ' (más'} pago ${selectedSupplier.paymentDiscountChain} %` : ''}${selectedSupplier?.brandDiscounts || selectedSupplier?.paymentDiscountChain ? ')' : ''}`}
                   </p>
                 </div>
                 <div>
@@ -384,7 +398,7 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
                     max={300}
                     step={1}
                     value={targetMarginPct}
-                    onChange={(e) => setTargetMarginPct(Math.max(5, Number(e.target.value) || 45))}
+                    onChange={(e) => setTargetMarginPct(Math.max(0, Number(e.target.value) || 0))}
                     className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold"
                   />
                 </div>
@@ -592,7 +606,7 @@ export const SupplierPriceUpdaterModal: React.FC<SupplierPriceUpdaterModalProps>
                       onChange={(e) => setUpdateCounterPrices(e.target.checked)}
                       className="rounded text-orange-500"
                     />
-                    <span>Actualizar también precio de venta sugerido (+{targetMarginPct}%)</span>
+                    <span>Actualizar también precio de venta sugerido (+{targetMarginPct}% e IVA)</span>
                   </label>
 
                   <button
