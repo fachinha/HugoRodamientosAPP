@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { SearchField, searchButtonClass } from './SearchField';
 import {
   Search,
   Barcode,
@@ -533,25 +534,20 @@ export const SupplierQuoteCalculator: React.FC<SupplierQuoteCalculatorProps> = (
 
         <form onSubmit={handleSearchSubmit} className="relative">
           <div className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3.5 top-3" />
-              <input
-                ref={inputRef}
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Escribí o escaneá código, SKU, medida o vehículo (ej: Chevrolet corsa 05012, 6204 SKF, DBH1359)..."
-                className="w-full pl-10 pr-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-orange-500"
-              />
-              {searching && (
-                <Loader2 className="h-4 w-4 animate-spin text-orange-400 absolute right-3.5 top-3" />
-              )}
-            </div>
+            <SearchField
+              ref={inputRef}
+              containerClassName="flex-1"
+              scan
+              value={query}
+              loading={searching}
+              onValueChange={setQuery}
+              placeholder="Escaneá o escribí código, SKU, medida o vehículo (ej: Chevrolet corsa 05012, 6204 SKF, DBH1359)"
+            />
             <button
               type="submit"
-              className="px-4 py-2.5 bg-orange-600 hover:bg-orange-700 hover:-translate-y-0.5 text-white text-xs font-bold rounded-xl cursor-pointer active:scale-96 transition-all shrink-0"
+              className={searchButtonClass()}
             >
-              Buscar y Comparar
+              Buscar y comparar
             </button>
           </div>
 

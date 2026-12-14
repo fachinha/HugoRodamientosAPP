@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { SearchField, searchButtonClass } from '../components/SearchField';
 import { useNavigate } from 'react-router';
 import {
   Users,
@@ -729,19 +730,15 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
               }}
               className="flex-1 w-full flex gap-2"
             >
-              <div className="relative flex-1">
-                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={clientSearch}
-                  onChange={(e) => setClientSearch(e.target.value)}
-                  placeholder="Buscar cliente por nombre, razón social, CUIT, teléfono, mail o patente..."
-                  className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-xs bg-slate-50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-orange-500"
-                />
-              </div>
+              <SearchField
+                containerClassName="flex-1"
+                value={clientSearch}
+                onValueChange={setClientSearch}
+                placeholder="Buscar cliente por nombre, razón social, CUIT, teléfono, mail o patente"
+              />
               <button
                 type="submit"
-                className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer active:scale-96 transition-all"
+                className={searchButtonClass()}
               >
                 Buscar
               </button>
@@ -1062,19 +1059,15 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
               }}
               className="flex-1 w-full flex gap-2"
             >
-              <div className="relative flex-1">
-                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchAccounts}
-                  onChange={(e) => setSearchAccounts(e.target.value)}
-                  placeholder="Buscar por cliente, N° CMP/REC, factura, remito o cheque..."
-                  className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-xs bg-slate-50 focus:bg-white"
-                />
-              </div>
+              <SearchField
+                containerClassName="flex-1"
+                value={searchAccounts}
+                onValueChange={setSearchAccounts}
+                placeholder="Buscar por cliente, N° CMP/REC, factura, remito o cheque"
+              />
               <button
                 type="submit"
-                className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg cursor-pointer active:scale-96"
+                className={searchButtonClass()}
               >
                 Filtrar
               </button>
@@ -1180,19 +1173,15 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
               }}
               className="flex-1 w-full flex gap-2"
             >
-              <div className="relative flex-1">
-                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchDeposits}
-                  onChange={(e) => setSearchDeposits(e.target.value)}
-                  placeholder="Buscar seña por N° SEN, cliente, código o repuesto..."
-                  className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-xs bg-slate-50 focus:bg-white"
-                />
-              </div>
+              <SearchField
+                containerClassName="flex-1"
+                value={searchDeposits}
+                onValueChange={setSearchDeposits}
+                placeholder="Buscar seña por N° SEN, cliente, código o repuesto"
+              />
               <button
                 type="submit"
-                className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                className={searchButtonClass()}
               >
                 Buscar
               </button>

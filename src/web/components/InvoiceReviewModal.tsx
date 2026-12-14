@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { SearchField } from './SearchField';
 import {
   X,
   CheckCircle2,
@@ -1485,13 +1486,13 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                       {searchingRowId === item.id ? (
                         <div className="relative space-y-1">
                           <div className="flex items-center gap-1">
-                            <input
-                              type="text"
+                            <SearchField
+                              size="sm"
                               autoFocus
+                              containerClassName="flex-1"
                               value={searchQuery}
-                              onChange={(e) => handleSearchProduct(e.target.value)}
-                              placeholder="Buscar por SKU, código o nombre..."
-                              className="flex-1 px-2 py-1 text-xs border border-orange-400 rounded focus:outline-none"
+                              onValueChange={handleSearchProduct}
+                              placeholder="Buscar por SKU, código o nombre"
                             />
                             <button
                               type="button"

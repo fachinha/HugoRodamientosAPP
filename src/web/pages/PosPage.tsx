@@ -30,6 +30,7 @@ import {
   PackageCheck,
 } from 'lucide-react';
 import { normalizeCode } from '../../shared/barcode';
+import { SearchField } from '../components/SearchField';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS, parseMoneyToCents } from '../../shared/money';
 import { formatDateTime } from '../../shared/time';
@@ -1265,57 +1266,37 @@ export const PosPage: React.FC = () => {
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center gap-3 no-print">
         {/* Buscador predictivo en tiempo real con dropdown de ubicación y stock */}
         <div className="w-full md:w-9/12 relative" ref={predictiveContainerRef}>
-          <div className="relative">
-            <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={predictiveQuery}
-              onChange={(e) => {
-                highlightMovedRef.current = false;
-                setPredictiveQuery(e.target.value);
-              }}
-              onFocus={() => {
-                if (predictiveResults.length > 0) setShowPredictiveDropdown(true);
-              }}
-              onKeyDown={(e) => {
-                const el = e.currentTarget;
-                const open = showPredictiveDropdown && predictiveResults.length > 0;
-                if (e.key === 'ArrowDown' && open) {
-                  e.preventDefault();
-                  highlightMovedRef.current = true;
-                  setPredictiveHighlight((h) => Math.min(predictiveResults.length - 1, h + 1));
-                } else if (e.key === 'ArrowUp' && open) {
-                  e.preventDefault();
-                  highlightMovedRef.current = true;
-                  setPredictiveHighlight((h) => Math.max(0, h - 1));
-                } else if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleSearchEnter(el.value);
-                } else if (e.key === 'Escape') {
-                  setShowPredictiveDropdown(false);
-                }
-              }}
-              id="pos-description-input"
-              autoFocus
-              autoComplete="off"
-              placeholder="Escaneá el código de barras o buscá por descripción, medidas (25x52x15), código o marca..."
-              className="w-full pl-9 pr-9 py-2.5 bg-slate-50 focus:bg-white border border-slate-300 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-orange-500 font-medium transition-all"
-            />
-            {predictiveLoading ? (
-              <Loader2 className="h-4 w-4 absolute right-3 top-1/2 -translate-y-1/2 text-orange-600 animate-spin" />
-            ) : predictiveQuery ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setPredictiveQuery('');
-                  setShowPredictiveDropdown(false);
-                }}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
-          </div>
+          <SearchField
+            id="pos-description-input"
+            autoFocus
+            scan
+            value={predictiveQuery}
+            loading={predictiveLoading}
+            onValueChange={(v) => {
+              highlightMovedRef.current = false;
+              setPredictiveQuery(v);
+            }}
+            onClear={() => setShowPredictiveDropdown(false)}
+            onFocus={() => {
+              if (predictiveResults.length > 0) setShowPredictiveDropdown(true);
+            }}
+            onKeyDown={(e) => {
+              const open = showPredictiveDropdown && predictiveResults.length > 0;
+              if (e.key === 'ArrowDown' && open) {
+                e.preventDefault();
+                highlightMovedRef.current = true;
+                setPredictiveHighlight((h) => Math.min(predictiveResults.length - 1, h + 1));
+              } else if (e.key === 'ArrowUp' && open) {
+                e.preventDefault();
+                highlightMovedRef.current = true;
+                setPredictiveHighlight((h) => Math.max(0, h - 1));
+              } else if (e.key === 'Escape') {
+                setShowPredictiveDropdown(false);
+              }
+            }}
+            onSubmitValue={(v) => void handleSearchEnter(v)}
+            placeholder="Escaneá el código de barras o buscá por descripción, medidas (25x52x15), código o marca"
+          />
 
           {/* Dropdown de resultados predictivos con ubicación física y stock */}
           {showPredictiveDropdown && (
@@ -1718,11 +1699,11 @@ export const PosPage: React.FC = () => {
                 </div>
               ) : (
                 <>
-                  <input
+                  <SearchField
+                    size="sm"
                     value={accountQuery}
-                    onChange={(e) => setAccountQuery(e.target.value)}
-                    placeholder="Buscar por nombre, CUIT o teléfono"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:border-orange-500"
+                    onValueChange={setAccountQuery}
+                    placeholder="Buscar cliente por nombre, CUIT o teléfono"
                   />
                   {accountResults.length > 0 && (
                     <div className="max-h-40 overflow-y-auto border border-slate-200 rounded-lg bg-white divide-y divide-slate-100">

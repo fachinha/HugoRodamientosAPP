@@ -19,6 +19,8 @@ import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS, parseMoneyToCents, centsToInput } from '../../shared/money';
 import { useAuth } from '../context/AuthContext';
 import { MAX_VALID_DAYS } from '../../shared/quotes';
+import { SearchField } from './SearchField';
+import { normalizeCode } from '../../shared/barcode';
 import type {
   QuoteDetail,
   QuoteItemInput,
@@ -325,6 +327,26 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
     }, 250);
   };
 
+  /** Enter (o el lector): código exacto primero; si no, el primer resultado de la lista. */
+  const handleProductSearchEnter = async (raw: string) => {
+    const q = raw.trim();
+    if (!q) return;
+    if (!/\s/.test(q)) {
+      try {
+        const res = await apiFetch<{ found: boolean; product: any }>(`/products/by-code/${encodeURIComponent(normalizeCode(q))}`);
+        if (res.found && res.product) {
+          if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+          setSearchingProducts(false);
+          handleSelectCatalogProduct(res.product);
+          return;
+        }
+      } catch {
+        // sin conexión o error: sigue con la lista
+      }
+    }
+    if (productSearchResults.length > 0) handleSelectCatalogProduct(productSearchResults[0]);
+  };
+
   const handleSelectCatalogProduct = (prod: any) => {
     const rawPrice = prod.priceCents ?? prod.price_cents ?? 0;
     const rawCost = prod.costCents ?? prod.cost_cents ?? null;
@@ -627,17 +649,12 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
 
             {/* Buscador rápido de clientes registrados */}
             <div className="relative">
-              <Search className="h-3.5 w-3.5 text-orange-600 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
+              <SearchField
                 value={customerSearchQ}
-                onChange={(e) => handleCustomerLookupChange(e.target.value)}
-                placeholder="Buscar cliente registrado en Clientes (por nombre, CUIT, teléfono o patente)..."
-                className="w-full pl-9 pr-8 py-2 bg-orange-50/50 border border-orange-200 rounded-md text-xs text-slate-800 focus:bg-white focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
+                loading={searchingCustomer}
+                onValueChange={handleCustomerLookupChange}
+                placeholder="Buscar cliente registrado (nombre, CUIT, teléfono o patente)"
               />
-              {searchingCustomer && (
-                <Loader2 className="h-3.5 w-3.5 text-orange-600 animate-spin absolute right-3 top-1/2 -translate-y-1/2" />
-              )}
               {customerId && (
                 <span className="mt-1 inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-md">
                   <span>Vinculado a Ficha Cliente #{customerId} ({customerName})</span>
@@ -870,20 +887,15 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
               </div>
 
               {/* Búsqueda rápida en el catálogo oficial para agregar ítems */}
-              <div className="relative min-w-[280px]">
-                <div className="relative">
-                  <input
-                    type="text"
-                    placeholder="Buscar y agregar repuesto del catálogo..."
-                    value={productQuery}
-                    onChange={(e) => handleProductSearchChange(e.target.value)}
-                    className="w-full pl-8 pr-8 py-1.5 bg-white border border-orange-300 rounded-md text-xs focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
-                  />
-                  <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-                  {searchingProducts && (
-                    <Loader2 className="h-3.5 w-3.5 text-orange-500 animate-spin absolute right-2.5 top-2.5" />
-                  )}
-                </div>
+              <div className="relative w-full sm:w-[420px]">
+                <SearchField
+                  scan
+                  value={productQuery}
+                  loading={searchingProducts}
+                  onValueChange={handleProductSearchChange}
+                  onSubmitValue={(v) => void handleProductSearchEnter(v)}
+                  placeholder="Escaneá o buscá un repuesto para agregar"
+                />
 
                 {/* Dropdown de resultados de catálogo */}
                 {productSearchResults.length > 0 && (

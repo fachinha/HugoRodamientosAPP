@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { SearchField, searchButtonClass } from '../components/SearchField';
 import {
   BookOpen,
   Search,
@@ -481,30 +482,14 @@ export const SupplierCatalogsPage: React.FC = () => {
 
             {/* Buscador sin orden ni comas */}
             <div className="flex-1 flex flex-wrap items-center gap-2">
-              <div className="relative flex-1 min-w-[220px]">
-                <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-blue-600" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={pdfSearchQuery}
-                  onChange={(e) => setPdfSearchQuery(e.target.value)}
-                  placeholder="Escribí en cualquier orden: ej. 'Chevrolet corsa 05012' o '05012 corsa'..."
-                  className="w-full pl-9 pr-8 py-2 border border-blue-200 bg-blue-50/30 hover:bg-blue-50/50 focus:bg-white rounded-xl text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-2xs"
-                />
-                {pdfSearchQuery ? (
-                  <button
-                    type="button"
-                    onClick={() => setPdfSearchQuery('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                ) : (
-                  <kbd className="hidden sm:inline-block absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 text-[10px] font-mono text-slate-400 bg-slate-100 border border-slate-200 rounded">
-                    Ctrl+H
-                  </kbd>
-                )}
-              </div>
+              <SearchField
+                ref={searchInputRef}
+                containerClassName="flex-1 min-w-[220px]"
+                value={pdfSearchQuery}
+                onValueChange={setPdfSearchQuery}
+                title="Atajo: Ctrl+H"
+                placeholder="Escribí en cualquier orden: 'Chevrolet corsa 05012' o '05012 corsa'"
+              />
 
               {/* Alcance: todos los PDFs vs solo el actual */}
               <button
@@ -1073,19 +1058,16 @@ export const SupplierCatalogsPage: React.FC = () => {
               }}
               className="flex-1 w-full flex gap-2"
             >
-              <div className="relative flex-1">
-                <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  value={dbQ}
-                  onChange={(e) => setDbQ(e.target.value)}
-                  placeholder="Buscar palabras en cualquier orden: ej. 'Chevrolet corsa 05012', 'chivilcoy corsa', 'bomba agua'..."
-                  className="w-full pl-9 pr-3 py-2 border border-slate-300 rounded-lg text-xs bg-slate-50 focus:bg-white focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-              </div>
+              <SearchField
+                containerClassName="flex-1"
+                scan
+                value={dbQ}
+                onValueChange={setDbQ}
+                placeholder="Buscá palabras en cualquier orden: 'Chevrolet corsa 05012', 'chivilcoy corsa', 'bomba agua'"
+              />
               <button
                 type="submit"
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold rounded-lg cursor-pointer active:scale-96 transition-all"
+                className={searchButtonClass()}
               >
                 Buscar
               </button>

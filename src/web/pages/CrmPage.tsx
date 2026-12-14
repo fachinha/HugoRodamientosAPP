@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { SearchField } from '../components/SearchField';
 import { useSearchParams } from 'react-router';
 import {
   TrendingUp,
@@ -555,16 +556,13 @@ export const CrmPage: React.FC = () => {
         <div className="space-y-4">
           {/* Barra de Filtros y Búsqueda */}
           <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-2xs flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
-            <div className="relative flex-1 w-full">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                placeholder="Buscar por SKU o descripción de repuesto..."
-                value={productSearch}
-                onChange={(e) => setProductSearch(e.target.value)}
-                className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-300 rounded-md focus:bg-white focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
-              />
-            </div>
+            <SearchField
+              containerClassName="flex-1"
+              scan
+              value={productSearch}
+              onValueChange={setProductSearch}
+              placeholder="Buscar por SKU o descripción de repuesto"
+            />
 
             <div className="flex items-center gap-2 w-full sm:w-auto">
               {/* Ordenamiento */}
@@ -744,16 +742,11 @@ export const CrmPage: React.FC = () => {
 
           {/* Buscador Predictivo y Filtros */}
           <div className="bg-white border border-slate-200 rounded-lg p-3.5 shadow-2xs space-y-3">
-            <div className="relative">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                placeholder="Buscar por nombre, CUIT, WhatsApp o patente de vehículo (ej: Scania, AD123XY)..."
-                value={customerSearch}
-                onChange={(e) => handleCustomerSearchChange(e.target.value)}
-                className="w-full pl-9 pr-3 py-1.5 bg-slate-50 border border-slate-300 rounded-md text-xs focus:bg-white focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
-              />
-            </div>
+            <SearchField
+              value={customerSearch}
+              onValueChange={handleCustomerSearchChange}
+              placeholder="Buscar por nombre, CUIT, WhatsApp o patente (ej: Scania, AD123XY)"
+            />
 
             {/* Píldoras de Filtro */}
             <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100 text-xs">

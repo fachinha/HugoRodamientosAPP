@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { SearchField } from '../components/SearchField';
 import { useSearchParams } from 'react-router';
 import {
   FileText,
@@ -504,16 +505,12 @@ export const QuotesPage: React.FC = () => {
       <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-2xs space-y-3">
         <div className="flex flex-col sm:flex-row gap-3 items-center justify-between">
           {/* Input de Búsqueda Predictiva */}
-          <div className="relative flex-1 w-full">
-            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-3" />
-            <input
-              type="text"
-              placeholder="Buscar por N° (COT-00001), cliente, patente (ej: AF123CD), modelo (ej: Ranger) o asesor..."
-              value={search}
-              onChange={(e) => handleSearchChange(e.target.value)}
-              className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:bg-white focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
-            />
-          </div>
+          <SearchField
+            containerClassName="flex-1"
+            value={search}
+            onValueChange={handleSearchChange}
+            placeholder="Buscar por N° (COT-00001), cliente, patente (ej: AF123CD), modelo (ej: Ranger) o asesor"
+          />
 
           {/* Botón de refrescar */}
           <button

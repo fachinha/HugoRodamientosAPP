@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { SearchField } from '../components/SearchField';
 import {
   FileSpreadsheet,
   CreditCard,
@@ -879,16 +880,12 @@ export const FinanceAndPadronPage: React.FC = () => {
           </div>
 
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="relative flex-1 w-full">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                value={searchAgenda}
-                onChange={(e) => setSearchAgenda(e.target.value)}
-                placeholder="Buscar contacto por nombre, número de teléfono, vehículo o marca que vende..."
-                className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs"
-              />
-            </div>
+            <SearchField
+              containerClassName="flex-1"
+              value={searchAgenda}
+              onValueChange={setSearchAgenda}
+              placeholder="Buscar contacto por nombre, número de teléfono, vehículo o marca que vende"
+            />
             <div className="flex items-center gap-1.5">
               {[
                 { id: 'all', label: `Todos (${agendaItems.length})` },

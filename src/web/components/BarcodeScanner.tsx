@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Barcode, Search, AlertCircle, CheckCircle2, Loader2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2 } from 'lucide-react';
+import { SearchField } from './SearchField';
 import { normalizeCode } from '../../shared/barcode';
 
 interface BarcodeScannerProps {
@@ -86,41 +87,17 @@ export const BarcodeScanner: React.FC<BarcodeScannerProps> = ({
 
   return (
     <div className={`relative ${className}`}>
-      <div className="relative flex items-center">
-        <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
-          <Barcode className="h-5 w-5" />
-        </div>
-        <input
-          ref={inputRef}
-          id={inputId}
-          type="text"
-          value={inputVal}
-          onChange={(e) => setInputVal(e.target.value)}
-          onKeyDown={handleKeyDown}
-          disabled={isProcessing}
-          placeholder={placeholder}
-          className="w-full pl-11 pr-24 py-2.5 bg-white border border-slate-300 rounded-lg text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500 text-sm shadow-xs transition-colors"
-          autoComplete="off"
-          spellCheck="false"
-        />
-        <div className="absolute inset-y-0 right-0 flex items-center pr-1.5 space-x-1">
-          <button
-            type="button"
-            onClick={() => handleProcessCode(inputVal)}
-            disabled={isProcessing || !inputVal.trim()}
-            className="inline-flex items-center px-3 py-1.5 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-medium rounded-md shadow-xs transition-colors cursor-pointer disabled:cursor-not-allowed"
-          >
-            {isProcessing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <>
-                <Search className="h-3.5 w-3.5 mr-1" />
-                <span>Buscar</span>
-              </>
-            )}
-          </button>
-        </div>
-      </div>
+      <SearchField
+        ref={inputRef}
+        id={inputId}
+        scan
+        value={inputVal}
+        onValueChange={setInputVal}
+        onKeyDown={handleKeyDown}
+        loading={isProcessing}
+        disabled={isProcessing}
+        placeholder={placeholder}
+      />
 
       {/* Indicador de estado / feedback de lectura */}
       {feedback && (

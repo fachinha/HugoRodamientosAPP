@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { SearchField } from './SearchField';
 import { Link2, Plus, Loader2, X, Search } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { formatARS } from '../../shared/money';
@@ -136,16 +137,13 @@ export const RelatedProductsPanel: React.FC<{
 
       {linking && (
         <div className="mt-2 space-y-1">
-          <div className="relative">
-            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
-            <input
-              autoFocus
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Buscá el artículo que va con este (código o descripción)"
-              className="w-full pl-8 pr-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:border-orange-500"
-            />
-          </div>
+          <SearchField
+            size="sm"
+            autoFocus
+            value={q}
+            onValueChange={setQ}
+            placeholder="Buscá el artículo que va con este (código o descripción)"
+          />
           {results.map((r) => (
             <button
               key={r.id}

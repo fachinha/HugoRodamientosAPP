@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { SearchField, searchButtonClass } from '../components/SearchField';
 import { useSearchParams } from 'react-router';
 import {
   Truck,
@@ -929,40 +930,28 @@ export const ReplenishmentPage: React.FC = () => {
             </div>
 
             <form onSubmit={handlePosSubmit} className="flex flex-col sm:flex-row gap-2">
-              <div className="relative flex-1">
-                <Barcode className="h-4 w-4 text-orange-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  ref={posInputRef}
-                  type="text"
-                  value={posQuery}
-                  onChange={(e) => {
-                    setPosQuery(e.target.value);
-                    if (posFeedback) setPosFeedback(null);
-                  }}
-                  placeholder="Escanear código de barras o escribir código (ej: VKMA05012, F00099C110, KL420, 6204)..."
-                  className="w-full pl-10 pr-9 py-2.5 bg-slate-950 border border-slate-700 focus:border-orange-500 rounded-lg text-xs text-white placeholder:text-slate-400 font-mono focus:outline-none"
-                />
-                {posQuery && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPosQuery('');
-                      setPosResults([]);
-                      posInputRef.current?.focus();
-                    }}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                )}
-              </div>
+              <SearchField
+                ref={posInputRef}
+                containerClassName="flex-1"
+                scan
+                value={posQuery}
+                loading={posLoading}
+                onValueChange={(v) => {
+                  setPosQuery(v);
+                  if (posFeedback) setPosFeedback(null);
+                }}
+                onClear={() => {
+                  setPosResults([]);
+                  posInputRef.current?.focus();
+                }}
+                placeholder="Escaneá o escribí el código (ej: VKMA05012, F00099C110, KL420, 6204)"
+              />
               <button
                 type="submit"
                 disabled={posLoading}
-                className="px-5 py-2.5 bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold rounded-lg flex items-center justify-center gap-2 cursor-pointer active:scale-96 transition-all shrink-0"
+                className={searchButtonClass()}
               >
-                {posLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                <span>Buscar / Agregar</span>
+                <span>Buscar y agregar</span>
               </button>
             </form>
 
@@ -1212,16 +1201,13 @@ export const ReplenishmentPage: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-end">
-              <div className="relative flex-1 sm:w-56">
-                <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={filterSuggestedText}
-                  onChange={(e) => setFilterSuggestedText(e.target.value)}
-                  placeholder="Filtrar en lista inferior..."
-                  className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs"
-                />
-              </div>
+              <SearchField
+                size="sm"
+                containerClassName="flex-1 sm:w-56"
+                value={filterSuggestedText}
+                onValueChange={setFilterSuggestedText}
+                placeholder="Filtrar en la lista de abajo"
+              />
 
               <button
                 type="button"

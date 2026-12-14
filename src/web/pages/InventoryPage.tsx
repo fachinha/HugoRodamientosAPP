@@ -18,7 +18,8 @@ import {
   Eye,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
-import { BarcodeScanner } from '../components/BarcodeScanner';
+import { SearchField, searchButtonClass } from '../components/SearchField';
+import { normalizeCode } from '../../shared/barcode';
 import { InvoiceUploaderModal } from '../components/InvoiceUploaderModal';
 import { InvoiceReviewModal } from '../components/InvoiceReviewModal';
 import { useAuth } from '../context/AuthContext';
@@ -141,6 +142,8 @@ export const InventoryPage: React.FC = () => {
     return '';
   };
 
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
+
   const selectProductAndInferSupplier = (prod: any, rawTypedCode?: string) => {
     setSelectedProduct(prod);
     setSearchResults([]);
@@ -240,16 +243,21 @@ export const InventoryPage: React.FC = () => {
     }
   };
 
-  const handleSearchProduct = async () => {
-    if (!productSearch.trim()) return;
+  const handleSearchProduct = async (raw: string = productSearch) => {
+    const q = raw.trim();
+    if (!q) return;
+    setSearchNotice(null);
     setSearchingProducts(true);
     try {
-      const res = await apiFetch<any>(`/products?q=${encodeURIComponent(productSearch.trim())}&pageSize=12`);
+      // Código de barras o código interno exacto (lo que manda el lector): se elige directo.
+      if (!/\s/.test(q) && (await handleScanProduct(normalizeCode(q)))) return;
+      const res = await apiFetch<any>(`/products?q=${encodeURIComponent(q)}&pageSize=12`);
       const list = res.items || [];
       if (list.length === 1) {
-        selectProductAndInferSupplier(list[0], productSearch.trim());
+        selectProductAndInferSupplier(list[0], q);
       } else {
         setSearchResults(list);
+        if (list.length === 0) setSearchNotice(`No encontré "${q}" en el catálogo.`);
       }
     } catch {
       setSearchResults([]);
@@ -604,36 +612,28 @@ export const InventoryPage: React.FC = () => {
               {/* Selección del producto (con o sin código de barras) */}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Buscar por código original, SKU, código compuesto (ej. 16265 018) o lectora *
+                  Producto: código de barras, código original, SKU o código compuesto (ej. 16265 018) *
                 </label>
                 <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <input
-                      type="text"
-                      value={productSearch}
-                      onChange={(e) => {
-                        setProductSearch(e.target.value);
-                        if (selectedProduct) setSelectedProduct(null);
-                      }}
-                      placeholder="Sin código de barras: escribí ej. VKBA7535, DBH9179, 16265 018 o medida..."
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
-                    />
-                    {searchingProducts && (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-orange-500 absolute right-2.5 top-2.5" />
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleSearchProduct}
-                    className="px-3 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-lg text-xs font-semibold cursor-pointer active:scale-96"
-                  >
+                  <SearchField
+                    containerClassName="flex-1"
+                    scan
+                    autoFocus
+                    value={productSearch}
+                    loading={searchingProducts}
+                    onValueChange={(v) => {
+                      setProductSearch(v);
+                      setSearchNotice(null);
+                      if (selectedProduct) setSelectedProduct(null);
+                    }}
+                    onSubmitValue={(v) => void handleSearchProduct(v)}
+                    placeholder="Escaneá o escribí: VKBA7535, DBH9179, 16265 018 o medida"
+                  />
+                  <button type="button" onClick={() => void handleSearchProduct()} className={searchButtonClass()}>
                     Buscar
                   </button>
                 </div>
-
-                <div className="mt-2">
-                  <BarcodeScanner onScan={handleScanProduct} placeholder="Opcional: si tiene etiqueta/código de barras, escaneá acá..." />
-                </div>
+                {searchNotice && <p className="mt-1.5 text-xs text-rose-700">{searchNotice}</p>}
 
                 {searchResults.length > 0 && !selectedProduct && (
                   <div className="mt-2 max-h-44 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100 bg-white shadow-sm">
@@ -799,25 +799,26 @@ export const InventoryPage: React.FC = () => {
 
             <form onSubmit={handleAdjustmentSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Escanear o buscar producto *</label>
-                <BarcodeScanner onScan={handleScanProduct} placeholder="Escanear código..." />
-
-                <div className="mt-2 flex gap-2">
-                  <input
-                    type="text"
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Producto *</label>
+                <div className="flex gap-2">
+                  <SearchField
+                    containerClassName="flex-1"
+                    scan
+                    autoFocus
                     value={productSearch}
-                    onChange={(e) => setProductSearch(e.target.value)}
-                    placeholder="O buscar por SKU / nombre..."
-                    className="flex-1 px-3 py-1.5 border border-slate-300 rounded text-xs"
+                    loading={searchingProducts}
+                    onValueChange={(v) => {
+                      setProductSearch(v);
+                      setSearchNotice(null);
+                    }}
+                    onSubmitValue={(v) => void handleSearchProduct(v)}
+                    placeholder="Escaneá o buscá por SKU, código o nombre"
                   />
-                  <button
-                    type="button"
-                    onClick={handleSearchProduct}
-                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded text-xs font-semibold"
-                  >
+                  <button type="button" onClick={() => void handleSearchProduct()} className={searchButtonClass()}>
                     Buscar
                   </button>
                 </div>
+                {searchNotice && <p className="mt-1.5 text-xs text-rose-700">{searchNotice}</p>}
 
                 {searchResults.length > 0 && !selectedProduct && (
                   <div className="mt-2 max-h-36 overflow-y-auto border border-slate-200 rounded divide-y divide-slate-100 bg-white">
