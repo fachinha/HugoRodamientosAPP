@@ -26,6 +26,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/catalogs/')) return;
+  // Páginas sueltas (política de privacidad): no son la app, no se guardan como index.
+  if (url.pathname.endsWith('.html') && url.pathname !== '/index.html') return;
 
   if (req.mode === 'navigate') {
     event.respondWith(
