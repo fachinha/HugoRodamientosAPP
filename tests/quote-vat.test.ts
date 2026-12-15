@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { QuotesService } from '../src/worker/services/quotes.service';
-import { quoteCreateSchema, quoteVatBreakdown, quoteVatLines, quoteTaxNote, buildEmailQuoteBody, buildWhatsAppQuoteMessage, hasQuoteVehicle } from '../src/shared/quotes';
+import { quoteCreateSchema, quoteVatBreakdown, quoteVatLines, quoteTaxNote, buildEmailQuoteBody, buildWhatsAppQuoteMessage, hasQuoteVehicle, describeQuoteIssues } from '../src/shared/quotes';
 import { buildQuotePdf } from '../src/worker/lib/quote-pdf';
 
 const db = (env as any).DB as D1Database;
@@ -79,5 +79,20 @@ describe('IVA por renglón en presupuestos', () => {
     expect(buildWhatsAppQuoteMessage(q)).not.toMatch(/IVA/);
     const pdf = await buildQuotePdf(q, null);
     expect(pdf.length).toBeGreaterThan(1000);
+  });
+
+  it('el error de validación dice qué campo corregir', () => {
+    const r = quoteCreateSchema.safeParse({
+      customerName: 'Cliente',
+      customerPhone: '2944-123456 / 294-15-4555666 / 2944-777888',
+      vehicleYear: 98,
+      items: [{ description: 'x'.repeat(260), unitPriceCents: 100, quantity: 1 }],
+    });
+    expect(r.success).toBe(false);
+    const msg = describeQuoteIssues(r.success ? [] : r.error.issues.map((i) => ({ path: i.path as (string | number)[] })));
+    expect(msg).toContain('Teléfono');
+    expect(msg).toContain('Año del vehículo');
+    expect(msg).toContain('Repuesto #1: descripción');
+    expect(describeQuoteIssues([{ path: 'notes', message: 'x' }])).toContain('Observaciones');
   });
 });

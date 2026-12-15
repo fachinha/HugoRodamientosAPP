@@ -18,7 +18,7 @@ import {
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS, parseMoneyToCents, centsToInput } from '../../shared/money';
 import { useAuth } from '../context/AuthContext';
-import { MAX_VALID_DAYS, VAT_RATES, formatVatRate, quoteVatBreakdown } from '../../shared/quotes';
+import { MAX_VALID_DAYS, VAT_RATES, describeQuoteIssues, formatVatRate, quoteCreateSchema, quoteVatBreakdown } from '../../shared/quotes';
 import { SearchField } from './SearchField';
 import { normalizeCode } from '../../shared/barcode';
 import type {
@@ -47,6 +47,18 @@ interface EditableQuoteItem {
   vatRate: number;
   /** Alícuota que tenía antes de pasar el presupuesto a "Sin IVA" (para volver atrás). */
   restoreVatRate?: number;
+}
+
+/**
+ * El presupuesto guarda hasta 30 caracteres de teléfono. Si la ficha tiene varios números juntos
+ * ("2944-123456 / 15-555..."), se queda con el primero para no rechazar el presupuesto.
+ */
+function quotePhone(raw: string): string | null {
+  const t = raw.trim();
+  if (!t) return null;
+  if (t.length <= 30) return t;
+  const first = t.split(/\s*(?:\/|,|;|\||\s-\s|\sy\s|\so\s)\s*/i).find((x) => x.trim())?.trim() ?? t;
+  return first.slice(0, 30);
 }
 
 interface QuoteEditorModalProps {
@@ -592,9 +604,10 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
       validatedItems.push({
         id: it.id,
         productId: it.productId || null,
-        sku: it.sku.trim() || null,
-        description: it.description.trim(),
-        brand: it.brand.trim() || null,
+        // Los nombres largos del catálogo se recortan al tope del presupuesto en vez de rechazarlo.
+        sku: it.sku.trim().slice(0, 64) || null,
+        description: it.description.trim().slice(0, 250),
+        brand: it.brand.trim().slice(0, 80) || null,
         unitPriceCents: unitCents,
         quantity: Math.max(1, Number(it.quantity) || 1),
         discountPct: Math.max(0, Math.min(maxAllowedDiscountPct, Number(it.discountPct) || 0)),
@@ -607,7 +620,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
       customerId,
       customerName: customerName.trim(),
       customerType,
-      customerPhone: customerPhone.trim() || null,
+      customerPhone: quotePhone(customerPhone),
       customerCuit: customerCuit.trim() || null,
       customerEmail: customerEmail.trim() || null,
       vehicleBrand: vehicleBrand.trim() || null,
@@ -621,6 +634,13 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
       notes: notes.trim() || null,
       items: validatedItems,
     };
+
+    // Misma validación que el servidor, para decir qué campo corregir antes de mandarlo.
+    const check = quoteCreateSchema.safeParse(payload);
+    if (!check.success) {
+      setErrorMessage(describeQuoteIssues(check.error.issues.map((i) => ({ path: i.path as (string | number)[], message: i.message }))));
+      return;
+    }
 
     setIsSubmitting(true);
     try {
@@ -656,7 +676,11 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
       onSaved(savedQuote);
       onClose();
     } catch (err: any) {
-      setErrorMessage(err.message || 'Error al guardar el presupuesto.');
+      if (err instanceof ApiClientError && Array.isArray(err.details) && err.details.length > 0) {
+        setErrorMessage(describeQuoteIssues(err.details));
+      } else {
+        setErrorMessage(err.message || 'Error al guardar el presupuesto.');
+      }
     } finally {
       setIsSubmitting(false);
     }

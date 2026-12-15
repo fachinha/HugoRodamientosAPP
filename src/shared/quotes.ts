@@ -156,6 +156,43 @@ export const quoteCreateSchema = z.object({
 });
 export type QuoteCreateInput = z.infer<typeof quoteCreateSchema>;
 
+const QUOTE_FIELD_LABELS: Record<string, string> = {
+  customerName: 'Nombre del cliente',
+  customerPhone: 'Teléfono (máx. 30 caracteres)',
+  customerCuit: 'CUIT / DNI (máx. 20 caracteres)',
+  customerEmail: 'Mail del cliente',
+  vehicleBrand: 'Marca del vehículo (máx. 60)',
+  vehicleModel: 'Modelo del vehículo (máx. 60)',
+  vehicleYear: 'Año del vehículo (entre 1950 y 2050, con 4 cifras)',
+  vehicleEngine: 'Motor (máx. 40)',
+  vehiclePlate: 'Patente (máx. 20)',
+  validDays: `Días de validez (1 a ${MAX_VALID_DAYS})`,
+  paymentTerms: 'Condiciones de pago (máx. 200 caracteres)',
+  notes: 'Observaciones (máx. 1000 caracteres)',
+  items: 'Repuestos',
+};
+const QUOTE_ITEM_LABELS: Record<string, string> = {
+  description: 'descripción (máx. 250 caracteres)',
+  sku: 'código (máx. 64)',
+  brand: 'marca (máx. 80)',
+  unitPriceCents: 'precio',
+  quantity: 'cantidad',
+  discountPct: 'descuento',
+  vatRate: 'IVA',
+};
+
+/** Traduce los errores de validación del presupuesto a un texto que dice qué campo corregir. */
+export function describeQuoteIssues(issues: { path: string | (string | number)[]; message?: string }[]): string {
+  const parts = issues.map((i) => {
+    const path = Array.isArray(i.path) ? i.path : String(i.path).split('.');
+    if (path[0] === 'items' && path.length >= 3) {
+      return `Repuesto #${Number(path[1]) + 1}: ${QUOTE_ITEM_LABELS[String(path[2])] ?? String(path[2])}`;
+    }
+    return QUOTE_FIELD_LABELS[String(path[0])] ?? (i.message || String(path[0]));
+  });
+  return `Revisá: ${[...new Set(parts)].join(' · ')}.`;
+}
+
 export const quoteUpdateSchema = quoteCreateSchema.extend({
   status: z.enum(['draft', 'sent', 'accepted', 'rejected', 'expired', 'converted']).optional(),
 });
