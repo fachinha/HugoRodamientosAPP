@@ -18,8 +18,6 @@ import {
   FileText,
   MapPin,
   Ruler,
-  DollarSign,
-  Calculator,
   Edit2,
   ChevronDown,
   Calendar,
@@ -33,6 +31,8 @@ import { normalizeCode } from '../../shared/barcode';
 import { SearchField } from '../components/SearchField';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS, parseMoneyToCents } from '../../shared/money';
+import { renderInternalReceiptHtml } from '../../shared/receipt-print';
+import { printHtml } from '../print/printHtml';
 import { formatDateTime } from '../../shared/time';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
@@ -153,11 +153,6 @@ export const PosPage: React.FC = () => {
 
   // Tipo de cambio USD (Dólar Blue en vivo o manual) y calculadora de vuelto en divisas
   const [exchangeRateUsd, setExchangeRateUsd] = useState<number>(1575);
-  const [buyRateUsd, setBuyRateUsd] = useState<number>(1555);
-  const [rateMode, setRateMode] = useState<'auto' | 'manual'>('auto');
-  const [isEditingExchangeRate, setIsEditingExchangeRate] = useState<boolean>(false);
-  const [tempExchangeRate, setTempExchangeRate] = useState<string>('1575');
-  const [usdCashReceived, setUsdCashReceived] = useState<string>('');
 
   // Búsqueda predictiva en tiempo real (por descripción, medidas, SKU, marca)
   const [predictiveQuery, setPredictiveQuery] = useState('');
@@ -295,9 +290,6 @@ export const PosPage: React.FC = () => {
         if (res?.rate) {
           cacheJson('exchange_rate', res);
           setExchangeRateUsd(res.rate);
-          setBuyRateUsd(res.buyRate ?? res.rate);
-          setRateMode(res.mode ?? 'auto');
-          setTempExchangeRate(String(res.rate));
         }
       })
       .catch(() => {});
@@ -306,9 +298,6 @@ export const PosPage: React.FC = () => {
       const custom = e as CustomEvent<{ rate: number; buyRate?: number; mode?: 'auto' | 'manual' }>;
       if (custom.detail?.rate) {
         setExchangeRateUsd(custom.detail.rate);
-        if (custom.detail.buyRate) setBuyRateUsd(custom.detail.buyRate);
-        if (custom.detail.mode) setRateMode(custom.detail.mode);
-        setTempExchangeRate(String(custom.detail.rate));
       }
     };
     window.addEventListener('rh_exchange_rate_updated', handleRateSync);
@@ -536,7 +525,6 @@ export const PosPage: React.FC = () => {
     setSurchargePct(0);
     setNotes('');
     setErrorMessage(null);
-    setUsdCashReceived('');
   };
 
   const handleAddManualItem = (e: React.FormEvent) => {
@@ -665,13 +653,6 @@ export const PosPage: React.FC = () => {
   /** Lo que ya pagó de seña y lo que resta cobrar hoy. */
   const depositAppliedCents = activeDeposit ? Math.min(activeDeposit.amountCents, totalCents) : 0;
   const amountDueCents = totalCents - depositAppliedCents;
-
-  // Conversión a Dólares
-  const totalUsdFloat = exchangeRateUsd > 0 ? amountDueCents / 100 / exchangeRateUsd : 0;
-  const usdCashNum = parseFloat(usdCashReceived);
-  const isCashUsdValid = !isNaN(usdCashNum) && usdCashNum > 0;
-  const usdCashInArs = isCashUsdValid ? usdCashNum * exchangeRateUsd : 0;
-  const changeInArs = isCashUsdValid ? usdCashInArs - amountDueCents / 100 : null;
 
   // Validación de descuento (Vendedor hasta 5% o autorizado por Supervisor)
   const isDiscountAllowed =
@@ -897,50 +878,15 @@ export const PosPage: React.FC = () => {
     }
   };
 
-  const handleSaveExchangeRate = async () => {
-    const rateCents = parseMoneyToCents(tempExchangeRate);
-    const rateNum = rateCents === null ? NaN : rateCents / 100;
-    if (isNaN(rateNum) || rateNum <= 0) return;
-    try {
-      const res = await apiFetch<{ rate: number; buyRate: number; mode: 'auto' | 'manual' }>(
-        '/settings/exchange-rate',
-        {
-          method: 'POST',
-          body: JSON.stringify({ rate: rateNum, mode: 'manual' }),
-        }
-      );
-      setExchangeRateUsd(res.rate);
-      setBuyRateUsd(res.buyRate);
-      setRateMode(res.mode);
-      setIsEditingExchangeRate(false);
-      window.dispatchEvent(new CustomEvent('rh_exchange_rate_updated', { detail: res }));
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Error al actualizar tipo de cambio');
-    }
-  };
-
-  const handleRestoreAutoBlueRate = async () => {
-    try {
-      const res = await apiFetch<{ rate: number; buyRate: number; mode: 'auto' | 'manual' }>(
-        '/settings/exchange-rate',
-        {
-          method: 'POST',
-          body: JSON.stringify({ mode: 'auto' }),
-        }
-      );
-      setExchangeRateUsd(res.rate);
-      setBuyRateUsd(res.buyRate);
-      setRateMode(res.mode);
-      setTempExchangeRate(String(res.rate));
-      setIsEditingExchangeRate(false);
-      window.dispatchEvent(new CustomEvent('rh_exchange_rate_updated', { detail: res }));
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Error al restaurar Dólar Blue automático');
-    }
-  };
-
+  /** Ticket interno como documento aparte de 80 mm (en negro y como texto: sale nítido en la térmica). */
   const handlePrintReceipt = () => {
-    window.print();
+    if (!lastSale) return;
+    printHtml(
+      renderInternalReceiptHtml(lastSale, {
+        title: receiptMode === 'view' ? receiptTitle : null,
+        invoice: receiptArcaInvoice?.status === 'authorized' ? receiptArcaInvoice : null,
+      }),
+    );
   };
 
   const loadRegisterOrders = async () => {
@@ -1085,7 +1031,7 @@ export const PosPage: React.FC = () => {
     const fire = () => {
       if (pendingPrint.current?.saleId !== pending.saleId) return;
       pendingPrint.current = null;
-      window.print();
+      handlePrintReceipt();
     };
     if (pending.waitCae && !receiptArcaInvoice) {
       const t = setTimeout(fire, 8000); // si la factura no aparece, sale el ticket igual
@@ -1261,6 +1207,18 @@ export const PosPage: React.FC = () => {
               </div>
             </div>
           )}
+
+          {/* Cliente ante ARCA (primer paso del cobro), arriba del buscador */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs no-print">
+            <PosFiscalClient
+              wide
+              value={fiscal}
+              onChange={setFiscal}
+              emitInvoice={emitInvoice}
+              onEmitInvoiceChange={setEmitInvoice}
+              arcaAvailable={arcaAvailable}
+            />
+          </div>
 
           {/* Barra superior de lectura rápida, búsqueda predictiva y carga manual */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center gap-3 no-print">
@@ -1563,106 +1521,8 @@ export const PosPage: React.FC = () => {
             Resumen de cobro
           </h3>
 
-          {/* Subtotal */}
-          <div className="flex items-center justify-between text-xs text-slate-600">
-            <span>Subtotal ({cart.length} ítems)</span>
-            <span className="font-semibold text-slate-900">{formatARS(subtotalCents)}</span>
-          </div>
-
-          {/* Descuento (Tope 5% para vendedor; si necesita más pide autorización al Supervisor) */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs text-slate-600">
-              <span className="flex items-center gap-1">
-                <Percent className="h-3.5 w-3.5 text-slate-400" />
-                <span>Descuento</span>
-              </span>
-              {discountCents > 0 && (
-                <span className="text-emerald-700 font-semibold">− {formatARS(discountCents)}</span>
-              )}
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <input
-                type="number"
-                min="0"
-                max={100}
-                value={discountPct}
-                onChange={(e) => {
-                  const next = Math.max(0, Math.min(100, Number(e.target.value)));
-                  // La autorización vale para el porcentaje autorizado; si se sube, hay que pedirla de nuevo.
-                  if (supervisorAuthorized && next > approvalPct) {
-                    setSupervisorAuthorized(false);
-                    setApprovalToken(null);
-                  }
-                  setDiscountPct(next);
-                }}
-                placeholder="0"
-                className="w-20 px-2 py-1.5 border border-slate-300 rounded-md text-xs text-center font-bold text-slate-900"
-              />
-              <span className="text-xs text-slate-500 font-medium">%</span>
-              <span className="text-[10px] text-slate-500 leading-tight">
-                (Tope habilitado: {user?.role === 'admin' ? '100' : (user?.maxDiscountPct ?? maxSellerDiscount ?? 10)}%)
-              </span>
-            </div>
-
-            {user?.role !== 'admin' && discountPct > (maxSellerDiscount || 5) && (
-              <div
-                className={`p-2 rounded-lg border text-[11px] space-y-1.5 ${
-                  supervisorAuthorized
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    : 'bg-amber-50 border-amber-300 text-amber-950'
-                }`}
-              >
-                {supervisorAuthorized ? (
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold">
-                      ✓ Descuento {discountPct}% autorizado por {supervisorAuthorizedBy}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSupervisorAuthorized(false);
-                        setApprovalToken(null);
-                        setDiscountPct(maxSellerDiscount || 5);
-                      }}
-                      className="text-[10px] underline text-emerald-800 cursor-pointer"
-                    >
-                      Quitar
-                    </button>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-between gap-2">
-                    <span>
-                      Supera el {maxSellerDiscount || 5}% de vendedor. Requiere aval del Supervisor.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setApprovalError(null);
-                        setShowSupervisorModal(true);
-                      }}
-                      className="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded text-[10px] shrink-0 cursor-pointer active:scale-95 transition-all"
-                    >
-                      Autorizar Supervisor
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Cliente ante ARCA (primer paso del cobro) */}
-          <div className="pt-2 border-t border-slate-100">
-            <PosFiscalClient
-              value={fiscal}
-              onChange={setFiscal}
-              emitInvoice={emitInvoice}
-              onEmitInvoiceChange={setEmitInvoice}
-              arcaAvailable={arcaAvailable}
-            />
-          </div>
-
           {/* Medio de Pago */}
-          <div className="space-y-1.5 pt-2 border-t border-slate-100">
+          <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-slate-700">Medio de pago</label>
             <div className="grid grid-cols-2 gap-1.5">
               {paymentMethods.map((pm) => (
@@ -1862,110 +1722,91 @@ export const PosPage: React.FC = () => {
             </div>
           )}
 
-          {/* Widget de Dólares al Cambio (Dólar Blue USD) */}
-          <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-xl space-y-2">
-            <div className="flex items-center justify-between text-xs text-blue-950 font-bold">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <DollarSign className="h-3.5 w-3.5 text-blue-600" />
-                <span>
-                  Dólar Blue (1 USD = ${exchangeRateUsd.toLocaleString('es-AR')})
-                </span>
-                <span
-                  className={`px-1.5 py-0.2 rounded text-[9px] font-bold uppercase ${
-                    rateMode === 'auto'
-                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                      : 'bg-amber-100 text-amber-800 border border-amber-200'
-                  }`}
-                >
-                  {rateMode === 'auto' ? 'En vivo' : 'Manual'}
-                </span>
-              </div>
-              {user?.role === 'admin' && (
-                <button
-                  type="button"
-                  onClick={() => setIsEditingExchangeRate(!isEditingExchangeRate)}
-                  className="text-[10px] text-blue-600 hover:text-blue-800 underline font-medium cursor-pointer shrink-0"
-                >
-                  {isEditingExchangeRate ? 'Cancelar' : 'Modificar tasa'}
-                </button>
+          {/* Subtotal */}
+          <div className="flex items-center justify-between text-xs text-slate-600 pt-3 border-t border-slate-100">
+            <span>Subtotal ({cart.length} ítems)</span>
+            <span className="font-semibold text-slate-900">{formatARS(subtotalCents)}</span>
+          </div>
+
+          {/* Descuento (Tope 5% para vendedor; si necesita más pide autorización al Supervisor) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-slate-600">
+              <span className="flex items-center gap-1">
+                <Percent className="h-3.5 w-3.5 text-slate-400" />
+                <span>Descuento</span>
+              </span>
+              {discountCents > 0 && (
+                <span className="text-emerald-700 font-semibold">− {formatARS(discountCents)}</span>
               )}
             </div>
-
-            {rateMode === 'auto' && buyRateUsd > 0 && (
-              <div className="text-[10px] text-slate-600 flex items-center justify-between">
-                <span>Cotización Dólar Blue (se actualiza sola):</span>
-                <span className="font-mono font-semibold text-slate-700">
-                  Compra ${buyRateUsd.toLocaleString('es-AR')} / Venta ${exchangeRateUsd.toLocaleString('es-AR')}
-                </span>
-              </div>
-            )}
-
-            {isEditingExchangeRate && (
-              <div className="space-y-1.5 p-2 bg-white rounded-lg border border-blue-200">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs text-slate-600 font-mono">$</span>
-                  <input
-                    type="number"
-                    value={tempExchangeRate}
-                    onChange={(e) => setTempExchangeRate(e.target.value)}
-                    className="flex-1 px-2 py-1 text-xs border border-slate-300 rounded text-center font-bold font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleSaveExchangeRate}
-                    className="px-2.5 py-1 bg-blue-600 text-white text-xs font-semibold rounded hover:bg-blue-700 cursor-pointer active:scale-95 transition-all"
-                  >
-                    Fijar Manual
-                  </button>
-                </div>
-                {rateMode === 'manual' && (
-                  <button
-                    type="button"
-                    onClick={handleRestoreAutoBlueRate}
-                    className="w-full py-1 px-2 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold rounded cursor-pointer active:scale-95 transition-all"
-                  >
-                    Volver a Dólar Blue Automático (En vivo)
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-600">Total en divisas:</span>
-              <span className="font-mono font-bold text-blue-900 bg-white px-2 py-0.5 rounded border border-blue-200">
-                US$ {totalUsdFloat.toFixed(2)}
+            <div className="flex items-center gap-2 flex-wrap">
+              <input
+                type="number"
+                min="0"
+                max={100}
+                value={discountPct}
+                onChange={(e) => {
+                  const next = Math.max(0, Math.min(100, Number(e.target.value)));
+                  // La autorización vale para el porcentaje autorizado; si se sube, hay que pedirla de nuevo.
+                  if (supervisorAuthorized && next > approvalPct) {
+                    setSupervisorAuthorized(false);
+                    setApprovalToken(null);
+                  }
+                  setDiscountPct(next);
+                }}
+                placeholder="0"
+                className="w-20 px-2 py-1.5 border border-slate-300 rounded-md text-xs text-center font-bold text-slate-900"
+              />
+              <span className="text-xs text-slate-500 font-medium">%</span>
+              <span className="text-[10px] text-slate-500 leading-tight">
+                (Tope habilitado: {user?.role === 'admin' ? '100' : (user?.maxDiscountPct ?? maxSellerDiscount ?? 10)}%)
               </span>
             </div>
 
-            {/* Calculadora de vuelto en efectivo USD */}
-            <div className="pt-1.5 border-t border-blue-200/60">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] text-slate-600 flex items-center gap-1">
-                  <Calculator className="h-3 w-3 text-slate-400" />
-                  Dólares recibidos:
-                </span>
-                <div className="flex items-center gap-1">
-                  <span className="text-xs font-mono font-bold text-slate-500">US$</span>
-                  <input
-                    type="number"
-                    step="any"
-                    value={usdCashReceived}
-                    onChange={(e) => setUsdCashReceived(e.target.value)}
-                    placeholder="100"
-                    className="w-18 px-2 py-1 bg-white border border-slate-300 rounded text-xs text-center font-mono font-bold text-slate-900"
-                  />
-                </div>
+            {user?.role !== 'admin' && discountPct > (maxSellerDiscount || 5) && (
+              <div
+                className={`p-2 rounded-lg border text-[11px] space-y-1.5 ${
+                  supervisorAuthorized
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : 'bg-amber-50 border-amber-300 text-amber-950'
+                }`}
+              >
+                {supervisorAuthorized ? (
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold">
+                      ✓ Descuento {discountPct}% autorizado por {supervisorAuthorizedBy}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSupervisorAuthorized(false);
+                        setApprovalToken(null);
+                        setDiscountPct(maxSellerDiscount || 5);
+                      }}
+                      className="text-[10px] underline text-emerald-800 cursor-pointer"
+                    >
+                      Quitar
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <span>
+                      Supera el {maxSellerDiscount || 5}% de vendedor. Requiere aval del Supervisor.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setApprovalError(null);
+                        setShowSupervisorModal(true);
+                      }}
+                      className="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded text-[10px] shrink-0 cursor-pointer active:scale-95 transition-all"
+                    >
+                      Autorizar Supervisor
+                    </button>
+                  </div>
+                )}
               </div>
-
-              {changeInArs !== null && (
-                <div className="mt-1.5 p-1.5 bg-emerald-50 border border-emerald-200 rounded text-[11px] flex items-center justify-between text-emerald-800 font-medium">
-                  <span>Vuelto a entregar al cliente:</span>
-                  <span className="font-bold text-xs">
-                    {changeInArs >= 0 ? formatARS(Math.round(changeInArs * 100)) : 'Faltan ' + formatARS(Math.round(Math.abs(changeInArs) * 100))}
-                  </span>
-                </div>
-              )}
-            </div>
+            )}
           </div>
 
           {/* Total Destacado */}

@@ -1,0 +1,121 @@
+/**
+ * Ticket interno de venta (remito, comprobante sin validez fiscal) para impresora térmica de 80 mm.
+ * Se imprime como documento aparte, igual que el ticket de ARCA: texto negro puro, sin sombras,
+ * transparencias ni desenfoques. Así Chrome lo manda como texto y no como imagen (que sale borrosa).
+ */
+import { formatARS } from './money';
+import { formatDateTime } from './time';
+
+export interface InternalReceiptSale {
+  saleNumber: string;
+  createdAt: string;
+  userName: string;
+  customerName?: string | null;
+  paymentMethodName: string;
+  cardBrand?: string | null;
+  cardType?: 'debito' | 'credito' | null;
+  installments: number;
+  notes: string | null;
+  subtotalCents: number;
+  discountCents: number;
+  surchargeCents: number;
+  totalCents: number;
+  depositAppliedCents?: number;
+  exchangeRateUsd: number | null;
+  items: { sku: string; name: string; quantity: number; unitPriceCents: number; lineTotalCents: number }[];
+}
+
+export interface InternalReceiptOptions {
+  /** Título extra (por ejemplo "Venta anulada" o "Agregado al ticket"). */
+  title?: string | null;
+  /** Factura de ARCA ya autorizada para esta venta. */
+  invoice?: { cbteTipoLabel: string; numberFormatted: string | null; cae: string | null } | null;
+}
+
+const esc = (s: string | number | null | undefined) =>
+  String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+function paymentLabel(s: InternalReceiptSale): string {
+  let t = s.paymentMethodName;
+  if (s.cardBrand) t += ` · ${s.cardBrand}`;
+  if (s.cardType) t += ` (${s.cardType === 'debito' ? 'Débito' : 'Crédito'})`;
+  if (s.installments > 1) t += ` · ${s.installments} cuotas`;
+  return t;
+}
+
+export function renderInternalReceiptHtml(sale: InternalReceiptSale, opts: InternalReceiptOptions = {}): string {
+  const row = (label: string, value: string, cls = '') =>
+    `<tr class="${cls}"><td>${esc(label)}</td><td class="r">${esc(value)}</td></tr>`;
+
+  const items = sale.items
+    .map(
+      (it) => `<tr><td colspan="2"><b>${esc(it.name)}</b>${it.sku ? `<br><span class="small">${esc(it.sku)}</span>` : ''}</td></tr>
+<tr><td>${it.quantity} x ${esc(formatARS(it.unitPriceCents))}</td><td class="r"><b>${esc(formatARS(it.lineTotalCents))}</b></td></tr>`,
+    )
+    .join('');
+
+  const deposit = sale.depositAppliedCents ?? 0;
+  const totals = [
+    row('Subtotal', formatARS(sale.subtotalCents)),
+    sale.discountCents > 0 ? row('Descuento', `- ${formatARS(sale.discountCents)}`) : '',
+    sale.surchargeCents > 0 ? row(`Recargo (${sale.installments || 1} cuotas)`, `+ ${formatARS(sale.surchargeCents)}`) : '',
+    row('TOTAL', formatARS(sale.totalCents), 'total'),
+    deposit > 0 ? row('Pagado de seña', `- ${formatARS(deposit)}`) : '',
+    deposit > 0 ? row('Abonado hoy', formatARS(sale.totalCents - deposit), 'bold') : '',
+    sale.exchangeRateUsd
+      ? row('En dólares', `US$ ${(sale.totalCents / 100 / sale.exchangeRateUsd).toFixed(2)} (a $ ${sale.exchangeRateUsd})`, 'small')
+      : '',
+  ].join('');
+
+  const inv = opts.invoice;
+  const footer = inv
+    ? `${esc(inv.cbteTipoLabel)} ${esc(inv.numberFormatted ?? '')}<br>CAE ${esc(inv.cae ?? '')}<br>Guardá este ticket para reclamos o cambios.`
+    : 'Comprobante interno sin validez fiscal.<br>Guardá este ticket para reclamos o cambios.';
+
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Ticket ${esc(sale.saleNumber)}</title>
+<style>
+@page { size: 80mm auto; margin: 2mm; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #fff; }
+body { font-family: Arial, Helvetica, sans-serif; color: #000; font-size: 12px; line-height: 1.3;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.doc { width: 76mm; }
+.c { text-align: center; } .r { text-align: right; white-space: nowrap; }
+.small { font-size: 10.5px; }
+.brand { font-size: 20px; font-weight: 900; letter-spacing: 1px; }
+.num { font-size: 14px; font-weight: bold; border: 1.5px solid #000; display: inline-block; padding: 2px 8px; margin-top: 4px; }
+table { width: 100%; border-collapse: collapse; }
+td { padding: 1.5px 0; vertical-align: top; }
+.items td { padding: 2px 0; }
+.hr { border-top: 1px dashed #000; margin: 5px 0; }
+tr.total td { font-size: 16px; font-weight: bold; border-top: 1.5px solid #000; padding-top: 3px; }
+tr.bold td { font-weight: bold; }
+.meta td.r { white-space: normal; padding-left: 6px; }
+</style></head><body><div class="doc">
+<div class="c">
+  <div class="brand">HUGO REPUESTOS</div>
+  <div>Bariloche · Río Negro</div>
+  ${opts.title ? `<div><b>${esc(opts.title)}</b></div>` : ''}
+  <div class="small"><b>COMPROBANTE INTERNO DE VENTA</b></div>
+  <div class="num">N° ${esc(sale.saleNumber)}</div>
+</div>
+<div class="hr"></div>
+<table class="meta">
+  ${row('Fecha', formatDateTime(sale.createdAt))}
+  ${row('Atendió', sale.userName)}
+  ${sale.customerName ? row('Cliente', sale.customerName) : ''}
+  ${row('Pago', paymentLabel(sale))}
+</table>
+${sale.notes ? `<div class="small">Nota: ${esc(sale.notes)}</div>` : ''}
+<div class="hr"></div>
+<table class="items">${items}</table>
+<div class="hr"></div>
+<table>${totals}</table>
+<div class="hr"></div>
+<div class="c small">${footer}</div>
+</div></body></html>`;
+}

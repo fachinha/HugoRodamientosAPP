@@ -88,7 +88,9 @@ export const PosFiscalClient: React.FC<{
   emitInvoice: boolean;
   onEmitInvoiceChange: (v: boolean) => void;
   arcaAvailable: boolean;
-}> = ({ value, onChange, emitInvoice, onEmitInvoiceChange, arcaAvailable }) => {
+  /** En una fila ancha (arriba del buscador del POS) en vez de apilado en una columna. */
+  wide?: boolean;
+}> = ({ value, onChange, emitInvoice, onEmitInvoiceChange, arcaAvailable, wide = false }) => {
   const [identifyCf, setIdentifyCf] = useState(false);
   const letter = invoiceLetterForCondition(value.condicionIvaReceptorId);
   const isCf = value.condicionIvaReceptorId === 5;
@@ -174,15 +176,24 @@ export const PosFiscalClient: React.FC<{
   const inputCls = 'w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white focus:outline-none focus:border-orange-500';
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between">
+    <div className={wide ? 'flex flex-col xl:flex-row xl:items-start gap-3' : 'space-y-2'}>
+      <div className={wide ? 'flex xl:flex-col items-center xl:items-start justify-between gap-1 xl:w-40 shrink-0 xl:pt-1' : 'flex items-center justify-between'}>
         <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
           <UserCheck className="h-3.5 w-3.5 text-orange-600" />
           <span>Cliente ante AFIP / ARCA</span>
         </label>
-        <span className="text-[11px] font-bold text-slate-500">Factura {letter}</span>
+        <span
+          className={
+            wide
+              ? 'text-[11px] font-bold text-orange-800 bg-orange-50 border border-orange-200 rounded-md px-2 py-0.5'
+              : 'text-[11px] font-bold text-slate-500'
+          }
+        >
+          Factura {letter}
+        </span>
       </div>
-      <div className="grid grid-cols-2 gap-1.5">
+      <div className={wide ? 'flex flex-col gap-1.5 xl:w-[440px] shrink-0' : 'contents'}>
+      <div className={wide ? 'grid grid-cols-2 sm:grid-cols-4 gap-1.5' : 'grid grid-cols-2 gap-1.5'}>
         {QUICK.map((q) => (
           <button
             key={q.id}
@@ -211,8 +222,19 @@ export const PosFiscalClient: React.FC<{
         ))}
       </select>
 
+      </div>
+
+      <div className={wide ? 'flex-1 min-w-0 space-y-1.5' : 'contents'}>
       {isCf && !identifyCf && (
-        <button type="button" onClick={() => setIdentifyCf(true)} className="text-[11px] text-orange-700 font-semibold cursor-pointer">
+        <button
+          type="button"
+          onClick={() => setIdentifyCf(true)}
+          className={
+            wide
+              ? 'w-full py-2 px-3 border border-dashed border-slate-300 rounded-lg text-[11px] text-orange-700 font-semibold cursor-pointer hover:bg-orange-50 active:scale-96 transition-all text-left'
+              : 'text-[11px] text-orange-700 font-semibold cursor-pointer'
+          }
+        >
           Identificar al cliente (DNI / CUIT)
         </button>
       )}
@@ -291,6 +313,7 @@ export const PosFiscalClient: React.FC<{
           <span>Emitir factura electrónica al confirmar la venta</span>
         </label>
       )}
+      </div>
     </div>
   );
 };
