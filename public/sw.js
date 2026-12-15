@@ -4,8 +4,8 @@
  * - Archivos de la app (/assets, imágenes): de la copia guardada, y se actualizan solos.
  * - La API (/api) y los catálogos PDF nunca se guardan acá.
  */
-const CACHE = 'hugo-app-v1';
-const SHELL = ['/', '/index.html', '/favicon.svg'];
+const CACHE = 'hugo-app-v2';
+const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/favicon-64.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
