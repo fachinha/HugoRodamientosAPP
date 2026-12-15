@@ -4,7 +4,7 @@
  */
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib';
 import { formatARS } from '../../shared/money';
-import { itemVatNote, quoteTaxNote, quoteVatLines, type QuoteDetail } from '../../shared/quotes';
+import { hasQuoteVehicle, issuerTaxLine, itemVatNote, quoteTaxNote, quoteVatLines, type QuoteDetail } from '../../shared/quotes';
 
 const A4: [number, number] = [595.28, 841.89];
 const M = 36; // margen
@@ -109,7 +109,7 @@ export async function buildQuotePdf(quote: QuoteDetail, logoPng?: Uint8Array | n
   }
   text('HUGO REPUESTOS', textX, y - 14, 16, bold);
   text('Rodamientos · Rulemanes · Retenes · Repuestos Automotor e Industrial', textX, y - 26, 7.5, bold, ORANGE);
-  text('CUIT: 20-29045532-5 · IVA Responsable Inscripto', textX, y - 37, 7.5, font, MUTED);
+  text(issuerTaxLine(quote), textX, y - 37, 7.5, font, MUTED);
   text('Fagnano 1065, San Carlos de Bariloche, Río Negro', textX, y - 46, 7.5, font, MUTED);
   text('Tel. / WhatsApp: (294) 462-9707 · rodamientoshugo@gmail.com', textX, y - 55, 7.5, font, MUTED);
 
@@ -140,11 +140,13 @@ export async function buildQuotePdf(quote: QuoteDetail, logoPng?: Uint8Array | n
     text(extra, M, yl, 8, font, MUTED);
     yl -= 11;
   }
+  // Vehículo: solo si el presupuesto tiene algún dato; si no, no aparece el recuadro.
   const vx = M + colW + 12;
-  text('VEHÍCULO / APLICACIÓN', vx, blockTop, 7.5, bold, MUTED);
-  let yr = blockTop - 13;
+  let yr = blockTop;
   const vehicle = [quote.vehicleBrand, quote.vehicleModel].filter(Boolean).join(' ');
-  if (vehicle || quote.vehicleYear || quote.vehicleEngine || quote.vehiclePlate) {
+  if (hasQuoteVehicle(quote)) {
+    text('VEHÍCULO / APLICACIÓN', vx, blockTop, 7.5, bold, MUTED);
+    yr = blockTop - 13;
     if (vehicle) {
       text(vehicle, vx, yr, 10, bold);
       yr -= 12;
@@ -160,9 +162,6 @@ export async function buildQuotePdf(quote: QuoteDetail, logoPng?: Uint8Array | n
       text(`Patente: ${quote.vehiclePlate.toUpperCase()}`, vx, yr, 8, bold);
       yr -= 11;
     }
-  } else {
-    text('Sin vehículo especificado.', vx, yr, 8, font, MUTED);
-    yr -= 11;
   }
   y = Math.min(yl, yr) - 8;
 
@@ -247,8 +246,31 @@ export async function buildQuotePdf(quote: QuoteDetail, logoPng?: Uint8Array | n
   y -= 6;
   page.drawLine({ start: { x: labelX, y: y + 15 }, end: { x: M + W, y: y + 15 }, thickness: 1, color: INK });
   totalRow('TOTAL', formatARS(quote.totalCents), bold, 12);
-  text(quoteTaxNote(quote), labelX, y + 2, 7.5, font, MUTED);
+  const taxNote = quoteTaxNote(quote);
+  if (taxNote) text(taxNote, labelX, y + 2, 7.5, font, MUTED);
   y -= 14;
+
+  // ---- Observaciones: recuadro con renglones debajo del total (lo anotado va escrito sobre las líneas) ----
+  const LINE_GAP = 17;
+  const noteLines = (quote.notes || '')
+    .split(/\r?\n/)
+    .flatMap((part) => (part.trim() ? wrap(part.trim(), font, 9, W - 20) : []));
+  const ruled = Math.max(4, noteLines.length);
+  const boxH = 22 + ruled * LINE_GAP + 6;
+  if (y - boxH < M + 20) {
+    page = doc.addPage(A4);
+    y = A4[1] - M;
+  }
+  y -= 4;
+  page.drawRectangle({ x: M, y: y - boxH, width: W, height: boxH, borderColor: LINE, borderWidth: 0.8 });
+  text('OBSERVACIONES', M + 10, y - 14, 7.5, bold, MUTED);
+  let ly = y - 22;
+  for (let i = 0; i < ruled; i++) {
+    ly -= LINE_GAP;
+    page.drawLine({ start: { x: M + 10, y: ly }, end: { x: M + W - 10, y: ly }, thickness: 0.5, color: LINE });
+    if (noteLines[i]) text(noteLines[i], M + 12, ly + 4, 9);
+  }
+  y -= boxH + 14;
 
   const para = (label: string, value: string) => {
     const lines = wrap(`${label}: ${value}`, font, 8, W);
@@ -262,7 +284,6 @@ export async function buildQuotePdf(quote: QuoteDetail, logoPng?: Uint8Array | n
     }
   };
   if (quote.paymentTerms) para('Condición de pago', quote.paymentTerms);
-  if (quote.notes) para('Observaciones', quote.notes);
 
   // ---- Pie ----
   const pages = doc.getPages();

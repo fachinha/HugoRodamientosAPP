@@ -45,6 +45,8 @@ interface EditableQuoteItem {
   discountPct: number;
   /** Alícuota de IVA del renglón (21, 10,5 o 0). */
   vatRate: number;
+  /** Alícuota que tenía antes de pasar el presupuesto a "Sin IVA" (para volver atrás). */
+  restoreVatRate?: number;
 }
 
 interface QuoteEditorModalProps {
@@ -127,6 +129,8 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
   // Condiciones comerciales
   const [validDays, setValidDays] = useState<number>(5);
   const [includesTax, setIncludesTax] = useState<boolean>(true);
+  // Presupuesto sin IVA: todos los renglones al 0 % y ni una mención al IVA en lo que recibe el cliente.
+  const [noVat, setNoVat] = useState<boolean>(false);
   const [paymentTerms, setPaymentTerms] = useState<string>(
     'Efectivo/Transferencia (dto.) - Tarjetas débito/crédito',
   );
@@ -173,6 +177,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
 
       setValidDays(quoteToEdit.validDays || 5);
       setIncludesTax(quoteToEdit.includesTax ?? true);
+      setNoVat(quoteToEdit.items.length > 0 && quoteToEdit.items.every((it) => (it.vatRate ?? 21) === 0));
       setPaymentTerms(
         quoteToEdit.paymentTerms ||
           'Efectivo/Transferencia (dto.) - Tarjetas débito/crédito',
@@ -252,7 +257,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
             quantity: 1,
             unitPriceStr: '',
             discountPct: 0,
-            vatRate: 21,
+            vatRate: noVat ? 0 : 21,
           },
         ]);
       }
@@ -369,10 +374,13 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
       availability: prod.stock > 0 ? 'in_stock' : 'to_order',
       quantity: 1,
       // El precio de lista es final (con IVA); cotizado "+ IVA" se muestra neto.
-      unitPriceStr: centsToInput(includesTax ? rawPrice : Math.round(rawPrice / (1 + productVat / 100))),
+      unitPriceStr: centsToInput(
+        includesTax && !noVat ? rawPrice : Math.round(rawPrice / (1 + productVat / 100)),
+      ),
       unitCostCents: landedCost,
       discountPct: 0,
-      vatRate: productVat,
+      vatRate: noVat ? 0 : productVat,
+      restoreVatRate: productVat,
     };
 
     // Si la primera fila está vacía y sin datos, la reemplazamos
@@ -402,7 +410,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
         quantity: 1,
         unitPriceStr: '',
         discountPct: 0,
-        vatRate: 21,
+        vatRate: noVat ? 0 : 21,
       },
     ]);
   };
@@ -436,6 +444,42 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
     setIncludesTax(nextIncludesTax);
   };
 
+  /**
+   * Tratamiento de IVA del presupuesto. "Sin IVA" saca el IVA de cada precio (queda el neto), pone los
+   * renglones al 0 % y guarda la alícuota de antes para poder volver.
+   */
+  const handleTaxSelect = (mode: 'included' | 'breakdown' | 'none') => {
+    if (mode === 'none') {
+      if (noVat) return;
+      setItems((prev) =>
+        prev.map((it) => {
+          const rate = it.vatRate ?? 21;
+          const cents = parseMoneyToCents(it.unitPriceStr);
+          const net = cents === null || !includesTax ? cents : Math.round(cents / (1 + rate / 100));
+          return { ...it, vatRate: 0, restoreVatRate: rate, unitPriceStr: net === null ? it.unitPriceStr : centsToInput(net) };
+        }),
+      );
+      setIncludesTax(true);
+      setNoVat(true);
+      return;
+    }
+    if (noVat) {
+      const nextIncludes = mode === 'included';
+      setItems((prev) =>
+        prev.map((it) => {
+          const rate = it.restoreVatRate ?? 21;
+          const cents = parseMoneyToCents(it.unitPriceStr);
+          const next = cents === null || !nextIncludes ? cents : Math.round(cents * (1 + rate / 100));
+          return { ...it, vatRate: rate, unitPriceStr: next === null ? it.unitPriceStr : centsToInput(next) };
+        }),
+      );
+      setIncludesTax(nextIncludes);
+      setNoVat(false);
+      return;
+    }
+    handleTaxModeChange(mode === 'included');
+  };
+
   const handleRemoveItem = (index: number) => {
     if (items.length <= 1) {
       // Si es el único, lo dejamos en blanco
@@ -448,7 +492,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
           quantity: 1,
           unitPriceStr: '',
           discountPct: 0,
-          vatRate: 21,
+          vatRate: noVat ? 0 : 21,
         },
       ]);
       return;
@@ -1205,8 +1249,8 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                     Tratamiento de IVA
                   </label>
                   <select
-                    value={includesTax ? 'included' : 'breakdown'}
-                    onChange={(e) => handleTaxModeChange(e.target.value === 'included')}
+                    value={noVat ? 'none' : includesTax ? 'included' : 'breakdown'}
+                    onChange={(e) => handleTaxSelect(e.target.value as 'included' | 'breakdown' | 'none')}
                     className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-md focus:ring-2 focus:ring-orange-500 focus:outline-hidden"
                   >
                     <option value="included">
@@ -1215,6 +1259,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                     <option value="breakdown">
                       Precios netos + IVA desglosado (Empresa / Factura A)
                     </option>
+                    <option value="none">Sin IVA (no se menciona el IVA)</option>
                   </select>
                 </div>
               </div>
@@ -1272,7 +1317,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                   </div>
                 )}
 
-                {vatBreakdown.lines.map((l) => (
+                {vatBreakdown.lines.filter((l) => l.rate !== 0).map((l) => (
                   <div key={l.rate} className="flex justify-between text-slate-400">
                     <span>
                       {l.rate === 0
@@ -1321,9 +1366,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                   </span>
                 </div>
                 <p className="text-[10px] text-slate-400 font-sans mt-1">
-                  {includesTax
-                    ? 'Precios con IVA incluido'
-                    : 'Precios netos + IVA desglosado'}
+                  {noVat ? 'Presupuesto sin IVA' : includesTax ? 'Precios con IVA incluido' : 'Precios netos + IVA desglosado'}
                 </p>
               </div>
             </div>

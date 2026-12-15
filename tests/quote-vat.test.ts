@@ -1,16 +1,17 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { QuotesService } from '../src/worker/services/quotes.service';
-import { quoteCreateSchema, quoteVatBreakdown, quoteVatLines, buildEmailQuoteBody } from '../src/shared/quotes';
+import { quoteCreateSchema, quoteVatBreakdown, quoteVatLines, quoteTaxNote, buildEmailQuoteBody, buildWhatsAppQuoteMessage, hasQuoteVehicle } from '../src/shared/quotes';
+import { buildQuotePdf } from '../src/worker/lib/quote-pdf';
 
 const db = (env as any).DB as D1Database;
 
 describe('IVA por renglón en presupuestos', () => {
   let ctx: any;
   beforeAll(async () => {
-    await db.prepare(`INSERT OR IGNORE INTO users (username, display_name, password_hash, role) VALUES ('vat_admin', 'IVA', 'x', 'admin')`).run();
+    await db.prepare(`INSERT OR IGNORE INTO users (username, display_name, password_hash, role) VALUES ('vat_admin', 'Mostrador', 'x', 'admin')`).run();
     const u = await db.prepare(`SELECT id FROM users WHERE username = 'vat_admin'`).first<{ id: number }>();
-    ctx = { db, ip: null, user: { id: u!.id, username: 'vat_admin', displayName: 'IVA', role: 'admin' } };
+    ctx = { db, ip: null, user: { id: u!.id, username: 'vat_admin', displayName: 'Mostrador', role: 'admin' } };
   });
 
   const items = [
@@ -26,7 +27,7 @@ describe('IVA por renglón en presupuestos', () => {
     expect(q.taxCents).toBe(210000 + 210000);
     expect(q.totalCents).toBe(4000000 + 420000);
     expect(q.items.map((i) => i.vatRate)).toEqual([21, 10.5, 0]);
-    expect(quoteVatLines(q).map((l) => l.label)).toEqual(['IVA 21 %', 'IVA 10,5 %', 'Sin IVA (0 %)']);
+    expect(quoteVatLines(q).map((l) => l.label)).toEqual(['IVA 21 %', 'IVA 10,5 %']);
     const body = buildEmailQuoteBody(q);
     expect(body).toContain('IVA 10,5 %: + $');
     expect(body).toContain('· IVA 10,5 %');
@@ -52,5 +53,31 @@ describe('IVA por renglón en presupuestos', () => {
     expect(() =>
       quoteCreateSchema.parse({ customerName: 'Mal', items: [{ description: 'X', unitPriceCents: 1, quantity: 1, vatRate: 15 }] }),
     ).toThrow();
+  });
+
+  it('presupuesto sin IVA: ni el mail ni WhatsApp mencionan el IVA, y sin vehículo no aparece el vehículo', async () => {
+    const svc = new QuotesService(ctx);
+    const q = await svc.createQuote(
+      quoteCreateSchema.parse({
+        customerName: 'Taller El Ruca',
+        includesTax: true,
+        notes: 'Retira el jueves\nTraer el repuesto viejo',
+        items: [
+          { description: 'Rodamiento', unitPriceCents: 1000000, quantity: 1, vatRate: 0 },
+          { description: 'Retén', unitPriceCents: 250000, quantity: 2, vatRate: 0 },
+        ],
+      }),
+    );
+    expect(q.totalCents).toBe(1500000);
+    expect(quoteVatLines(q)).toEqual([]);
+    expect(quoteTaxNote(q)).toBe('');
+    expect(hasQuoteVehicle(q)).toBe(false);
+    const mail = buildEmailQuoteBody(q);
+    expect(mail.split('\n').filter((l) => /IVA/.test(l))).toEqual([]);
+    expect(mail).not.toMatch(/Veh[ií]culo/);
+    expect(mail).toContain('Retira el jueves');
+    expect(buildWhatsAppQuoteMessage(q)).not.toMatch(/IVA/);
+    const pdf = await buildQuotePdf(q, null);
+    expect(pdf.length).toBeGreaterThan(1000);
   });
 });

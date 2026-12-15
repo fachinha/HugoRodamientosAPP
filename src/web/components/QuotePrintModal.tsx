@@ -22,7 +22,7 @@ import {
   buildWhatsAppQuoteMessage,
   buildEmailQuoteBody,
   buildMailtoQuoteUrl,
-  buildGmailComposeQuoteUrl, itemVatNote, quoteTaxNote, quoteVatLines } from '../../shared/quotes';
+  buildGmailComposeQuoteUrl, hasQuoteVehicle, issuerTaxLine, itemVatNote, quoteTaxNote, quoteVatLines } from '../../shared/quotes';
 
 interface QuotePrintModalProps {
   quote: QuoteDetail | null;
@@ -296,7 +296,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
                 </p>
                 <div className="text-[11px] text-slate-600 space-y-0.5 mt-1">
                   <p>
-                    <span className="font-semibold">CUIT:</span> 20-29045532-5 · IVA Responsable Inscripto
+                    <span className="font-semibold">CUIT:</span> {issuerTaxLine(quote).replace('CUIT: ', '')}
                   </p>
                   <p>
                     <span className="font-semibold">Dirección:</span> Fagnano 1065, San Carlos de Bariloche, Río Negro
@@ -326,7 +326,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className={`grid grid-cols-1 ${hasQuoteVehicle(quote) ? 'sm:grid-cols-2' : ''} gap-4`}>
             <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50 print:bg-transparent print:border-slate-300">
               <div className="flex items-center gap-2 mb-2 text-slate-800">
                 <User className="h-4 w-4 text-orange-600" />
@@ -356,6 +356,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
               </div>
             </div>
 
+            {hasQuoteVehicle(quote) && (
             <div className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/50 print:bg-transparent print:border-slate-300">
               <div className="flex items-center gap-2 mb-2 text-slate-800">
                 <Car className="h-4 w-4 text-orange-600" />
@@ -363,10 +364,9 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
                   Datos del Vehículo / Aplicación
                 </h4>
               </div>
-              {vehicleDetails ? (
                 <div className="text-xs space-y-1 text-slate-700">
                   <p className="font-semibold text-slate-900 text-sm">
-                    {quote.vehicleBrand || ''} {quote.vehicleModel || 'Sin modelo especificado'}
+                    {[quote.vehicleBrand, quote.vehicleModel].filter(Boolean).join(' ') || 'Vehículo'}
                   </p>
                   <p className="text-slate-600">
                     {quote.vehicleYear ? `Año: ${quote.vehicleYear}` : ''}
@@ -382,12 +382,8 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
                     </p>
                   )}
                 </div>
-              ) : (
-                <p className="text-xs text-slate-400 italic">
-                  No se especificó vehículo (repuestos generales o mostrador).
-                </p>
-              )}
             </div>
+            )}
           </div>
 
           <div>
@@ -466,12 +462,6 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
                 </p>
               </div>
 
-              {quote.notes && (
-                <div className="border border-slate-200 rounded-lg p-3 text-[11px] text-slate-700 bg-slate-50/50 print:bg-transparent">
-                  <span className="font-bold text-slate-900">Observaciones: </span>
-                  {quote.notes}
-                </div>
-              )}
             </div>
 
             <div className="sm:col-span-5 bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2 font-mono text-xs print:bg-transparent print:border-slate-300">
@@ -501,10 +491,24 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
                 </span>
               </div>
 
-              <p className="text-[10px] text-slate-500 font-sans text-right">
-                {quoteTaxNote(quote)}
-              </p>
+              {quoteTaxNote(quote) && (
+                <p className="text-[10px] text-slate-500 font-sans text-right">{quoteTaxNote(quote)}</p>
+              )}
             </div>
+          </div>
+
+          {/* Observaciones: recuadro con renglones debajo del total; lo anotado va escrito sobre las líneas */}
+          <div className="mt-4 border border-slate-300 rounded-lg px-4 pt-2.5 pb-3">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Observaciones</p>
+            {(() => {
+              const lines = (quote.notes || '').split(/\r?\n/).filter((l) => l.trim());
+              const rows = Math.max(4, lines.length);
+              return Array.from({ length: rows }, (_, i) => (
+                <div key={i} className="border-b border-slate-300 h-7 flex items-end pb-0.5 text-xs text-slate-800 break-words">
+                  {lines[i] ?? ''}
+                </div>
+              ));
+            })()}
           </div>
 
           <div className="pt-8 mt-6 border-t border-slate-200 flex justify-between items-end text-[10px] text-slate-500 print:pt-4">

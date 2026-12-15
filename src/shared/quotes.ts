@@ -67,26 +67,45 @@ export function quoteVatBreakdown(
  * "+ IVA": una línea por alícuota. Con IVA incluido solo se detalla si hay alícuotas distintas del 21 %.
  */
 export function quoteVatLines(quote: Pick<QuoteDetail, 'items' | 'includesTax'>): { label: string; value: string }[] {
-  const { lines } = quoteVatBreakdown(quote.items, quote.includesTax);
+  // Los renglones al 0 % no se mencionan: el presupuesto "Sin IVA" no habla de IVA.
+  const lines = quoteVatBreakdown(quote.items, quote.includesTax).lines.filter((l) => l.rate !== 0);
   if (quote.includesTax && lines.every((l) => l.rate === 21)) return [];
   return lines.map((l) => {
-    if (l.rate === 0) return { label: 'Sin IVA (0 %)', value: formatARS(l.baseCents) };
     return quote.includesTax
       ? { label: `IVA ${formatVatRate(l.rate)} incluido`, value: formatARS(l.taxCents) }
       : { label: `IVA ${formatVatRate(l.rate)}`, value: `+ ${formatARS(l.taxCents)}` };
   });
 }
 
-/** Aclaración al pie del total. */
+/** Presupuesto "Sin IVA": todos los renglones al 0 %. Lo que recibe el cliente no menciona el IVA. */
+export function isNoVatQuote(quote: Pick<QuoteDetail, 'items'>): boolean {
+  return quote.items.length > 0 && quote.items.every((i) => (i.vatRate ?? 21) === 0);
+}
+
+/** Aclaración al pie del total. Vacía en un presupuesto sin IVA. */
 export function quoteTaxNote(quote: Pick<QuoteDetail, 'items' | 'includesTax'>): string {
-  if (quote.items.length > 0 && quote.items.every((i) => (i.vatRate ?? 21) === 0)) return 'Sin IVA';
+  if (isNoVatQuote(quote)) return '';
   return quote.includesTax ? 'IVA incluido' : 'Precios netos + IVA';
 }
 
-/** Alícuota del renglón para mostrar al lado del repuesto, solo si no es la general (21 %). */
+/** Datos fiscales del local en el encabezado: sin la condición de IVA en un presupuesto sin IVA. */
+export function issuerTaxLine(quote: Pick<QuoteDetail, 'items'>): string {
+  return isNoVatQuote(quote) ? 'CUIT: 20-29045532-5' : 'CUIT: 20-29045532-5 · IVA Responsable Inscripto';
+}
+
+/** Alícuota del renglón para mostrar al lado del repuesto, solo si es 10,5 % o 27 % (el 0 % no se menciona). */
 export function itemVatNote(item: { vatRate?: number | null }): string {
   const r = item.vatRate ?? 21;
-  return r === 21 ? '' : r === 0 ? 'Sin IVA' : `IVA ${formatVatRate(r)}`;
+  return r === 21 || r === 0 ? '' : `IVA ${formatVatRate(r)}`;
+}
+
+/** Hay datos del vehículo para mostrar. */
+export function hasQuoteVehicle(
+  quote: Pick<QuoteDetail, 'vehicleBrand' | 'vehicleModel' | 'vehicleYear' | 'vehicleEngine' | 'vehiclePlate'>,
+): boolean {
+  return Boolean(
+    quote.vehicleBrand?.trim() || quote.vehicleModel?.trim() || quote.vehicleYear || quote.vehicleEngine?.trim() || quote.vehiclePlate?.trim(),
+  );
 }
 
 export const quoteItemSchema = z.object({
@@ -293,7 +312,7 @@ export function buildWhatsAppQuoteMessage(quote: QuoteDetail): string {
     })
     .join('\n');
 
-  const taxNote = ` (${quoteTaxNote(quote)})`;
+  const taxNote = quoteTaxNote(quote) ? ` (${quoteTaxNote(quote)})` : '';
   const segNum = quote.trackingNumber || quote.quoteNumber.replace('COT-', 'SEG-');
 
   return `Hola *${quote.customerName}*, te enviamos el comprobante interno de tu presupuesto en *Rodamientos Hugo*:
@@ -354,7 +373,7 @@ export function buildEmailQuoteBody(quote: QuoteDetail): string {
   return [
     `HUGO REPUESTOS`,
     `Rodamientos · Rulemanes · Retenes · Repuestos Automotor e Industrial`,
-    `CUIT: 20-29045532-5 · IVA Responsable Inscripto`,
+    issuerTaxLine(quote),
     `Dirección: Fagnano 1065, San Carlos de Bariloche, Río Negro`,
     `Teléfono / WhatsApp: (294) 462-9707 · Email: rodamientoshugo@gmail.com`,
     `==========================================================`,
@@ -371,7 +390,7 @@ export function buildEmailQuoteBody(quote: QuoteDetail): string {
     quote.discountCents > 0 ? `Subtotal bruto: ${formatARS(quote.subtotalCents)}` : null,
     quote.discountCents > 0 ? `Descuentos aplicados: - ${formatARS(quote.discountCents)}` : null,
     ...quoteVatLines(quote).map((l) => `${l.label}: ${l.value}`),
-    `TOTAL FINAL: ${formatARS(quote.totalCents)} (${taxNote})`,
+    `TOTAL FINAL: ${formatARS(quote.totalCents)}${taxNote ? ` (${taxNote})` : ''}`,
     `Condición de pago: ${quote.paymentTerms}`,
     quote.notes ? `Observaciones: ${quote.notes}` : null,
     `----------------------------------------------------------`,
