@@ -14,6 +14,7 @@ import {
   Trash2,
   Power,
   Loader2,
+  KeyRound,
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -87,6 +88,12 @@ export const SettingsPage: React.FC = () => {
   const [newMaxDiscountPct, setNewMaxDiscountPct] = useState<number>(5);
   const [newPassword, setNewPassword] = useState('');
   const [userError, setUserError] = useState<string | null>(null);
+  // Restablecer la contraseña de otro usuario (clave temporal que cambia al entrar)
+  const [resetUser, setResetUser] = useState<{ id: number; username: string; displayName: string } | null>(null);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetSaving, setResetSaving] = useState(false);
+  const [resetDone, setResetDone] = useState<string | null>(null);
 
   // Control de Cuentas Oficiales y Mails para Hugo
   const [officialAccounts, setOfficialAccounts] = useState<any[]>([]);
@@ -267,6 +274,32 @@ export const SettingsPage: React.FC = () => {
       loadPaymentMethods();
     } catch (err: any) {
       alert(err.message);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetUser) return;
+    const pass = resetPassword.trim();
+    if (pass.length < 6) return setResetError('La clave temporal tiene que tener al menos 6 caracteres.');
+    if (pass.toLowerCase() === resetUser.username.toLowerCase()) {
+      return setResetError('La clave temporal no puede ser igual al nombre de usuario.');
+    }
+    setResetSaving(true);
+    setResetError(null);
+    try {
+      await apiFetch(`/users/${resetUser.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({ password: pass, mustChangePassword: true }),
+      });
+      setResetDone(`Listo: ${resetUser.displayName} entra con la clave temporal y el sistema le pide elegir una nueva.`);
+      setResetUser(null);
+      setResetPassword('');
+      loadUsers();
+    } catch (err: any) {
+      setResetError(err.message);
+    } finally {
+      setResetSaving(false);
     }
   };
 
@@ -793,6 +826,7 @@ export const SettingsPage: React.FC = () => {
                   <th className="px-4 py-2.5 text-center">Tope Descuento</th>
                   <th className="px-4 py-2.5 text-center">Estado</th>
                   <th className="px-4 py-2.5">Fecha de alta</th>
+                  <th className="px-4 py-2.5 text-right">Contraseña</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -841,11 +875,80 @@ export const SettingsPage: React.FC = () => {
                       </span>
                     </td>
                     <td className="px-4 py-2.5 text-slate-500">{new Date(u.createdAt).toLocaleDateString('es-AR')}</td>
+                    <td className="px-4 py-2.5 text-right">
+                      {u.id === user?.id ? (
+                        <span className="text-[10px] text-slate-400">Tu usuario</span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetDone(null);
+                            setResetError(null);
+                            setResetPassword('');
+                            setResetUser({ id: u.id, username: u.username, displayName: u.displayName });
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 border border-slate-300 rounded-lg text-[11px] font-semibold text-slate-700 bg-white hover:bg-slate-50 cursor-pointer active:scale-96 transition-all whitespace-nowrap"
+                        >
+                          <KeyRound className="h-3.5 w-3.5" />
+                          Restablecer
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+
+          {resetDone && (
+            <div className="m-4 p-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-lg text-xs flex items-center gap-1.5">
+              <Check className="h-4 w-4 shrink-0" />
+              <span>{resetDone}</span>
+            </div>
+          )}
+
+          {/* Modal Restablecer contraseña */}
+          {resetUser && (
+            <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50">
+              <form onSubmit={handleResetPassword} className="bg-white rounded-xl shadow-xl border border-slate-200 max-w-sm w-full p-5 space-y-3">
+                <h4 className="text-sm font-bold text-slate-900">Restablecer la contraseña de {resetUser.displayName}</h4>
+                <p className="text-xs text-slate-600">
+                  Poné una clave temporal y pasásela a la persona. Al entrar con el usuario{' '}
+                  <span className="font-mono font-bold">{resetUser.username}</span> el sistema le pide elegir una nueva. Se cierran las
+                  sesiones que tenga abiertas.
+                </p>
+                {resetError && <div className="p-2.5 bg-rose-50 text-rose-700 rounded text-xs">{resetError}</div>}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">Clave temporal (mínimo 6 caracteres)</label>
+                  <input
+                    type="text"
+                    autoFocus
+                    autoComplete="off"
+                    value={resetPassword}
+                    onChange={(e) => setResetPassword(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm font-mono"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setResetUser(null)}
+                    className="px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-semibold cursor-pointer active:scale-96"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={resetSaving}
+                    className="px-3 py-1.5 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-96"
+                  >
+                    {resetSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+                    Restablecer contraseña
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
 
           {/* Modal Crear Usuario */}
           {userModalOpen && (
