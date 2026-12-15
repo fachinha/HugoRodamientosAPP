@@ -167,6 +167,11 @@ const productBase = {
   supplierName: optionalText(120, 'El proveedor'),
   supplierCode: optionalText(80, 'El código de proveedor'),
   freightPct: z.number().min(0, 'El flete no puede ser negativo').max(200).default(0),
+  // Alícuota de IVA del artículo (el precio de venta la incluye). Sin dato, se mantiene la guardada (21 % al crear).
+  vatRate: z
+    .number()
+    .refine((v) => [0, 10.5, 21, 27].includes(v), 'Alícuota de IVA inválida (21, 10,5, 27 o 0).')
+    .optional(),
   lastPurchaseAt: optionalText(40, 'La fecha de última compra'),
   lastSaleAt: optionalText(40, 'La fecha de última venta'),
 };

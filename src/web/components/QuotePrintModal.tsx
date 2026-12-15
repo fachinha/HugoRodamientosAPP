@@ -22,8 +22,7 @@ import {
   buildWhatsAppQuoteMessage,
   buildEmailQuoteBody,
   buildMailtoQuoteUrl,
-  buildGmailComposeQuoteUrl,
-} from '../../shared/quotes';
+  buildGmailComposeQuoteUrl, itemVatNote, quoteTaxNote, quoteVatLines } from '../../shared/quotes';
 
 interface QuotePrintModalProps {
   quote: QuoteDetail | null;
@@ -427,6 +426,9 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
                         </td>
                         <td className="px-3 py-2.5 font-medium text-slate-900">
                           {item.description}
+                          {itemVatNote(item) && (
+                            <span className="ml-1.5 text-[10px] font-semibold text-slate-500">({itemVatNote(item)})</span>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 text-slate-600">{item.brand || '-'}</td>
                         <td className="px-3 py-2.5 text-center text-[10px]">{availBadge}</td>
@@ -485,12 +487,12 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
                 </div>
               )}
 
-              {!quote.includesTax && quote.taxCents > 0 && (
-                <div className="flex justify-between text-slate-600">
-                  <span>IVA (21%):</span>
-                  <span>+ {formatARS(quote.taxCents)}</span>
+              {quoteVatLines(quote).map((l) => (
+                <div key={l.label} className="flex justify-between text-slate-600">
+                  <span>{l.label}:</span>
+                  <span>{l.value}</span>
                 </div>
-              )}
+              ))}
 
               <div className="border-t-2 border-slate-800 pt-2 flex justify-between items-baseline text-slate-900">
                 <span className="text-sm font-black uppercase font-sans">Total Final:</span>
@@ -500,9 +502,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
               </div>
 
               <p className="text-[10px] text-slate-500 font-sans text-right">
-                {quote.includesTax
-                  ? 'Precios finales con IVA incluido'
-                  : 'Precios netos sin IVA (desglosado)'}
+                {quoteTaxNote(quote)}
               </p>
             </div>
           </div>

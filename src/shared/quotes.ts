@@ -20,6 +20,75 @@ export const QUOTE_LOSS_REASONS = [
 /** Validez máxima de un presupuesto (días corridos), para obras o compras mayoristas largas. */
 export const MAX_VALID_DAYS = 365;
 
+/** Alícuotas de IVA que se pueden elegir en un renglón (0 = sin IVA / exento). */
+export const VAT_RATES = [21, 10.5, 0] as const;
+export const vatRateSchema = z
+  .number()
+  .refine((v) => [0, 10.5, 21, 27].includes(v), 'Alícuota de IVA inválida (21, 10,5, 27 o 0).');
+
+export function formatVatRate(rate: number): string {
+  return `${String(rate).replace('.', ',')} %`;
+}
+
+export interface VatBreakdownLine {
+  rate: number;
+  /** Neto gravado (sin IVA) de los renglones con esta alícuota. */
+  baseCents: number;
+  taxCents: number;
+}
+
+/**
+ * IVA de un presupuesto por alícuota. Con `includesTax` el total de cada renglón ya trae su IVA
+ * (se calcula hacia adentro); si no, el renglón es neto y el IVA se suma.
+ */
+export function quoteVatBreakdown(
+  items: { lineTotalCents: number; vatRate?: number | null }[],
+  includesTax: boolean,
+): { lines: VatBreakdownLine[]; taxCents: number } {
+  const byRate = new Map<number, number>();
+  for (const it of items) {
+    const rate = it.vatRate ?? 21;
+    byRate.set(rate, (byRate.get(rate) ?? 0) + it.lineTotalCents);
+  }
+  const lines: VatBreakdownLine[] = [...byRate.entries()]
+    .sort((a, b) => b[0] - a[0])
+    .map(([rate, amount]) => {
+      if (includesTax) {
+        const base = Math.round(amount / (1 + rate / 100));
+        return { rate, baseCents: base, taxCents: amount - base };
+      }
+      return { rate, baseCents: amount, taxCents: Math.round((amount * rate) / 100) };
+    });
+  return { lines, taxCents: lines.reduce((a, l) => a + l.taxCents, 0) };
+}
+
+/**
+ * Renglones de IVA para mostrarle al cliente (PDF, mail, impresión).
+ * "+ IVA": una línea por alícuota. Con IVA incluido solo se detalla si hay alícuotas distintas del 21 %.
+ */
+export function quoteVatLines(quote: Pick<QuoteDetail, 'items' | 'includesTax'>): { label: string; value: string }[] {
+  const { lines } = quoteVatBreakdown(quote.items, quote.includesTax);
+  if (quote.includesTax && lines.every((l) => l.rate === 21)) return [];
+  return lines.map((l) => {
+    if (l.rate === 0) return { label: 'Sin IVA (0 %)', value: formatARS(l.baseCents) };
+    return quote.includesTax
+      ? { label: `IVA ${formatVatRate(l.rate)} incluido`, value: formatARS(l.taxCents) }
+      : { label: `IVA ${formatVatRate(l.rate)}`, value: `+ ${formatARS(l.taxCents)}` };
+  });
+}
+
+/** Aclaración al pie del total. */
+export function quoteTaxNote(quote: Pick<QuoteDetail, 'items' | 'includesTax'>): string {
+  if (quote.items.length > 0 && quote.items.every((i) => (i.vatRate ?? 21) === 0)) return 'Sin IVA';
+  return quote.includesTax ? 'IVA incluido' : 'Precios netos + IVA';
+}
+
+/** Alícuota del renglón para mostrar al lado del repuesto, solo si no es la general (21 %). */
+export function itemVatNote(item: { vatRate?: number | null }): string {
+  const r = item.vatRate ?? 21;
+  return r === 21 ? '' : r === 0 ? 'Sin IVA' : `IVA ${formatVatRate(r)}`;
+}
+
 export const quoteItemSchema = z.object({
   id: z.number().int().positive().optional(),
   productId: z.number().int().positive().nullish(),
@@ -30,6 +99,7 @@ export const quoteItemSchema = z.object({
   quantity: z.number().int().min(1, 'La cantidad debe ser al menos 1'),
   discountPct: z.number().min(0).max(100).default(0),
   availability: z.enum(['in_stock', 'to_order', 'confirm_lead_time']).default('in_stock'),
+  vatRate: vatRateSchema.optional(),
 });
 export type QuoteItemInput = z.infer<typeof quoteItemSchema>;
 
@@ -105,6 +175,7 @@ export interface QuoteItemDetail {
   discountPct: number;
   lineTotalCents: number;
   availability: ItemAvailability;
+  vatRate: number;
   sortOrder: number;
 }
 
@@ -217,11 +288,12 @@ export function buildWhatsAppQuoteMessage(quote: QuoteDetail): string {
     .map((it) => {
       const brandStr = it.brand ? ` [${it.brand}]` : '';
       const availStr = it.availability === 'in_stock' ? '✅ En stock' : it.availability === 'to_order' ? '⏱️ A pedido 24/48hs' : '📞 A confirmar';
-      return `• *${it.quantity}x* ${it.description}${brandStr} - ${formatARS(it.lineTotalCents)} _(${availStr})_`;
+      const vat = itemVatNote(it);
+      return `• *${it.quantity}x* ${it.description}${brandStr} - ${formatARS(it.lineTotalCents)}${vat ? ` [${vat}]` : ''} _(${availStr})_`;
     })
     .join('\n');
 
-  const taxNote = quote.includesTax ? ' (IVA incluido)' : ' (+ IVA 21%)';
+  const taxNote = ` (${quoteTaxNote(quote)})`;
   const segNum = quote.trackingNumber || quote.quoteNumber.replace('COT-', 'SEG-');
 
   return `Hola *${quote.customerName}*, te enviamos el comprobante interno de tu presupuesto en *Rodamientos Hugo*:
@@ -273,10 +345,11 @@ export function buildEmailQuoteBody(quote: QuoteDetail): string {
         ? 'A pedido 24/48hs'
         : 'A confirmar';
     const dtoStr = it.discountPct > 0 ? ` (-${it.discountPct}% dto.)` : '';
-    return `${idx + 1}. ${it.quantity} x ${skuStr}${it.description}${brandStr} — Unit: ${formatARS(it.unitPriceCents)}${dtoStr} — Subtotal: ${formatARS(it.lineTotalCents)} (${availStr})`;
+    const vat = itemVatNote(it);
+    return `${idx + 1}. ${it.quantity} x ${skuStr}${it.description}${brandStr} — Unit: ${formatARS(it.unitPriceCents)}${dtoStr} — Subtotal: ${formatARS(it.lineTotalCents)}${vat ? ` · ${vat}` : ''} (${availStr})`;
   });
 
-  const taxNote = quote.includesTax ? 'IVA incluido' : '+ IVA 21%';
+  const taxNote = quoteTaxNote(quote);
 
   return [
     `HUGO REPUESTOS`,
@@ -297,7 +370,7 @@ export function buildEmailQuoteBody(quote: QuoteDetail): string {
     `----------------------------------------------------------`,
     quote.discountCents > 0 ? `Subtotal bruto: ${formatARS(quote.subtotalCents)}` : null,
     quote.discountCents > 0 ? `Descuentos aplicados: - ${formatARS(quote.discountCents)}` : null,
-    !quote.includesTax && quote.taxCents > 0 ? `IVA (21%): + ${formatARS(quote.taxCents)}` : null,
+    ...quoteVatLines(quote).map((l) => `${l.label}: ${l.value}`),
     `TOTAL FINAL: ${formatARS(quote.totalCents)} (${taxNote})`,
     `Condición de pago: ${quote.paymentTerms}`,
     quote.notes ? `Observaciones: ${quote.notes}` : null,

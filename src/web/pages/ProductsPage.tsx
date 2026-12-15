@@ -22,6 +22,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
+import { VAT_RATES, formatVatRate } from '../../shared/quotes';
 import { formatARS, centsToInput, parseMoneyToCents } from '../../shared/money';
 import { stockStatus, STOCK_STATUS_LABEL } from '../../shared/stock';
 import { useAuth } from '../context/AuthContext';
@@ -603,6 +604,7 @@ const ProductFormModal: React.FC<{
   const [supplierName, setSupplierName] = useState(product?.supplierName || '');
   const [supplierCode, setSupplierCode] = useState(product?.supplierCode || '');
   const [freightPct, setFreightPct] = useState<number>(product?.freightPct ?? 0);
+  const [vatRate, setVatRate] = useState<number>(product?.vatRate ?? 21);
   const [lastPurchaseAt, setLastPurchaseAt] = useState(
     product?.lastPurchaseAt ? product.lastPurchaseAt.slice(0, 10) : '',
   );
@@ -685,6 +687,7 @@ const ProductFormModal: React.FC<{
       supplierName: supplierName.trim() || null,
       supplierCode: supplierCode.trim() || null,
       freightPct: Number(freightPct) || 0,
+      vatRate,
       lastPurchaseAt: lastPurchaseAt ? `${lastPurchaseAt}T12:00:00.000Z` : null,
       lastSaleAt: lastSaleAt ? `${lastSaleAt}T12:00:00.000Z` : null,
     };
@@ -833,7 +836,7 @@ const ProductFormModal: React.FC<{
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Precio de venta (ARS) *</label>
               <input
@@ -867,6 +870,21 @@ const ProductFormModal: React.FC<{
                 placeholder="6.5"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold text-amber-900 bg-amber-50/40"
               />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">IVA del artículo</label>
+              <select
+                value={String(vatRate)}
+                onChange={(e) => setVatRate(Number(e.target.value))}
+                title="El precio de venta incluye este IVA. En los presupuestos el renglón toma esta alícuota."
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-semibold bg-white"
+              >
+                {VAT_RATES.map((r) => (
+                  <option key={r} value={r}>
+                    {formatVatRate(r)}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 

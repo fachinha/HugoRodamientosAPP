@@ -40,6 +40,7 @@ export interface ProductListItem {
   supplierCode: string | null;
   supplierLegacyCode: string | null;
   freightPct: number;
+  vatRate: number;
   lastPurchaseAt: string | null;
   lastSaleAt: string | null;
   createdAt: string;
@@ -323,7 +324,7 @@ export class ProductsService {
              p.stock, p.min_stock, p.target_stock, p.active, p.last_movement_at,
              p.shelf_number, p.shelf_level, p.compartment, p.location,
              p.inner_diameter_mm, p.outer_diameter_mm, p.width_mm, p.dimensions,
-             p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct, p.last_purchase_at, p.last_sale_at,
+             p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct, p.vat_rate, p.last_purchase_at, p.last_sale_at,
              p.created_at, p.updated_at
       FROM products p
       LEFT JOIN categories c ON c.id = p.category_id
@@ -397,6 +398,7 @@ export class ProductsService {
         supplierCode: r.supplier_code ?? null,
         supplierLegacyCode: r.supplier_legacy_code ?? null,
         freightPct: r.freight_pct ?? 0,
+        vatRate: r.vat_rate ?? 21,
         lastPurchaseAt: r.last_purchase_at ?? null,
         lastSaleAt: r.last_sale_at ?? null,
         createdAt: r.created_at,
@@ -421,7 +423,7 @@ export class ProductsService {
                 p.stock, p.min_stock, p.target_stock, p.active, p.last_movement_at,
                 p.shelf_number, p.shelf_level, p.compartment, p.location,
                 p.inner_diameter_mm, p.outer_diameter_mm, p.width_mm, p.dimensions,
-                p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct, p.last_purchase_at, p.last_sale_at,
+                p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct, p.vat_rate, p.last_purchase_at, p.last_sale_at,
                 p.created_at, p.updated_at
          FROM products p
          LEFT JOIN categories c ON c.id = p.category_id
@@ -475,6 +477,7 @@ export class ProductsService {
       supplierCode: r.supplier_code ?? null,
       supplierLegacyCode: r.supplier_legacy_code ?? null,
       freightPct: r.freight_pct ?? 0,
+      vatRate: r.vat_rate ?? 21,
       lastPurchaseAt: r.last_purchase_at ?? null,
       lastSaleAt: r.last_sale_at ?? null,
       createdAt: r.created_at,
@@ -635,8 +638,8 @@ export class ProductsService {
             shelf_number, shelf_level, compartment, location,
             inner_diameter_mm, outer_diameter_mm, width_mm, dimensions,
             supplier_name, supplier_code, supplier_legacy_code, freight_pct, last_purchase_at, last_sale_at,
-            created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            created_at, updated_at, vat_rate
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           data.sku,
@@ -668,6 +671,7 @@ export class ProductsService {
           data.lastSaleAt?.trim() || null,
           now,
           now,
+          data.vatRate ?? 21,
         ),
     );
 
@@ -807,6 +811,7 @@ export class ProductsService {
             shelf_number = ?, shelf_level = ?, compartment = ?, location = ?,
             inner_diameter_mm = ?, outer_diameter_mm = ?, width_mm = ?, dimensions = ?,
             supplier_name = ?, supplier_code = ?, supplier_legacy_code = ?, freight_pct = ?,
+            vat_rate = COALESCE(?, vat_rate),
             last_purchase_at = COALESCE(?, last_purchase_at),
             last_sale_at = COALESCE(?, last_sale_at),
             updated_at = ?
@@ -836,6 +841,7 @@ export class ProductsService {
           data.supplierCode?.trim() || null,
           supLegacyCode,
           data.freightPct ?? 0,
+          data.vatRate ?? null,
           data.lastPurchaseAt?.trim() || null,
           data.lastSaleAt?.trim() || null,
           now,

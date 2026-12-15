@@ -15,6 +15,7 @@ import {
   buildEmailQuoteSubject,
   buildEmailQuoteBody,
   buildEmailQuoteHtml,
+  quoteVatBreakdown,
 } from '../../shared/quotes';
 import { sendGmail, type GmailConfig } from '../lib/gmail';
 import { SalesService } from './sales.service';
@@ -53,28 +54,26 @@ export class QuotesService {
   /**
    * Calcula importes financieros (subtotal bruto, descuentos, impuestos y total).
    */
-  private calculateTotals(items: { unitPriceCents: number; quantity: number; discountPct?: number }[], includesTax: boolean) {
+  private calculateTotals(
+    items: { unitPriceCents: number; quantity: number; discountPct?: number; vatRate?: number }[],
+    includesTax: boolean,
+  ) {
     let grossSubtotalCents = 0;
     let netItemsCents = 0;
+    const lines: { lineTotalCents: number; vatRate: number }[] = [];
     for (const it of items) {
       const disc = Math.min(100, Math.max(0, it.discountPct || 0));
       const grossLine = it.unitPriceCents * it.quantity;
       const lineTotal = Math.round(grossLine * (1 - disc / 100));
       grossSubtotalCents += grossLine;
       netItemsCents += lineTotal;
+      lines.push({ lineTotalCents: lineTotal, vatRate: it.vatRate ?? 21 });
     }
 
     const discountCents = Math.max(0, grossSubtotalCents - netItemsCents);
-    let taxCents = 0;
-    let totalCents = netItemsCents;
-
-    if (includesTax) {
-      taxCents = Math.round(netItemsCents - netItemsCents / 1.21);
-      totalCents = netItemsCents;
-    } else {
-      taxCents = Math.round(netItemsCents * 0.21);
-      totalCents = netItemsCents + taxCents;
-    }
+    // IVA por alícuota de cada renglón: incluido en el precio o sumado aparte.
+    const { taxCents } = quoteVatBreakdown(lines, includesTax);
+    const totalCents = includesTax ? netItemsCents : netItemsCents + taxCents;
 
     return { subtotalCents: grossSubtotalCents, discountCents, taxCents, totalCents };
   }
@@ -264,8 +263,8 @@ export class QuotesService {
           .prepare(
             `INSERT INTO quote_items (
               quote_id, product_id, sku, description, brand,
-              unit_price_cents, quantity, discount_pct, line_total_cents, availability, sort_order
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              unit_price_cents, quantity, discount_pct, line_total_cents, availability, sort_order, vat_rate
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .bind(
             quoteId,
@@ -279,6 +278,7 @@ export class QuotesService {
             lineTotal,
             it.availability || 'in_stock',
             i,
+            it.vatRate ?? 21,
           ),
       );
     }
@@ -384,8 +384,8 @@ export class QuotesService {
           .prepare(
             `INSERT INTO quote_items (
               quote_id, product_id, sku, description, brand,
-              unit_price_cents, quantity, discount_pct, line_total_cents, availability, sort_order
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              unit_price_cents, quantity, discount_pct, line_total_cents, availability, sort_order, vat_rate
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .bind(
             id,
@@ -399,6 +399,7 @@ export class QuotesService {
             lineTotal,
             it.availability || 'in_stock',
             i,
+            it.vatRate ?? 21,
           ),
       );
     }
@@ -510,6 +511,7 @@ export class QuotesService {
       discountPct: r.discount_pct,
       lineTotalCents: r.line_total_cents,
       availability: r.availability,
+      vatRate: r.vat_rate ?? 21,
       sortOrder: r.sort_order,
     }));
 
@@ -785,6 +787,7 @@ export class QuotesService {
           discountPct: r.discount_pct,
           lineTotalCents: r.line_total_cents,
           availability: r.availability,
+          vatRate: r.vat_rate ?? 21,
           sortOrder: r.sort_order,
         });
         itemsByQuote.set(r.quote_id, list);

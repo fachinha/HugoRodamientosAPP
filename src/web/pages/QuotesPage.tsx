@@ -728,7 +728,7 @@ export const QuotesPage: React.FC = () => {
                           {formatARS(q.totalCents)}
                         </p>
                         <p className="text-[9px] text-slate-400">
-                          {q.includesTax ? 'IVA incl.' : '+ IVA 21%'}
+                          {q.includesTax ? 'IVA incl.' : '+ IVA'}
                         </p>
                       </td>
 

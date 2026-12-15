@@ -4,7 +4,7 @@
  */
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib';
 import { formatARS } from '../../shared/money';
-import type { QuoteDetail } from '../../shared/quotes';
+import { itemVatNote, quoteTaxNote, quoteVatLines, type QuoteDetail } from '../../shared/quotes';
 
 const A4: [number, number] = [595.28, 841.89];
 const M = 36; // margen
@@ -209,7 +209,7 @@ export async function buildQuotePdf(quote: QuoteDetail, logoPng?: Uint8Array | n
     const cells: Record<string, string[]> = {
       qty: [String(it.quantity)],
       sku: wrap(it.sku ?? '', font, SIZE, cols[1].w - 2 * PAD),
-      desc: wrap(it.description, font, SIZE, cols[2].w - 2 * PAD),
+      desc: wrap(itemVatNote(it) ? `${it.description} (${itemVatNote(it)})` : it.description, font, SIZE, cols[2].w - 2 * PAD),
       brand: wrap(it.brand ?? '', font, SIZE, cols[3].w - 2 * PAD),
       avail: wrap(AVAILABILITY[it.availability] ?? 'A confirmar', font, SIZE, cols[4].w - 2 * PAD),
       unit: [formatARS(it.unitPriceCents)],
@@ -243,11 +243,11 @@ export async function buildQuotePdf(quote: QuoteDetail, logoPng?: Uint8Array | n
     totalRow('Subtotal', formatARS(quote.subtotalCents));
     totalRow('Descuentos', `- ${formatARS(quote.discountCents)}`);
   }
-  if (!quote.includesTax && quote.taxCents > 0) totalRow('IVA 21%', `+ ${formatARS(quote.taxCents)}`);
+  for (const l of quoteVatLines(quote)) totalRow(l.label, l.value);
   y -= 6;
   page.drawLine({ start: { x: labelX, y: y + 15 }, end: { x: M + W, y: y + 15 }, thickness: 1, color: INK });
   totalRow('TOTAL', formatARS(quote.totalCents), bold, 12);
-  text(quote.includesTax ? 'IVA incluido' : 'Precios + IVA 21 %', labelX, y + 2, 7.5, font, MUTED);
+  text(quoteTaxNote(quote), labelX, y + 2, 7.5, font, MUTED);
   y -= 14;
 
   const para = (label: string, value: string) => {
