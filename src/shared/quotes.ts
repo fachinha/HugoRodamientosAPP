@@ -280,12 +280,59 @@ export interface QuoteDetail {
 }
 
 /** Versión HTML simple del presupuesto para el cuerpo del mail (mismo contenido que el texto). */
-export function buildEmailQuoteHtml(quote: QuoteDetail): string {
-  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return `<!DOCTYPE html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#0f172a">
-<p>Hola ${esc(quote.customerName)}, te enviamos el presupuesto solicitado.</p>
-<pre style="font-family:Consolas,'Courier New',monospace;font-size:13px;line-height:1.45;white-space:pre-wrap">${esc(buildEmailQuoteBody(quote))}</pre>
-<p>Ante cualquier consulta respondé este mail o escribinos por WhatsApp.<br>Hugo Repuestos · Fagnano 1065, San Carlos de Bariloche</p>
+/** Datos de contacto de la firma de los mails. */
+export const HUGO_CONTACT = {
+  whatsappUrl: 'https://wa.me/5492944629707',
+  whatsappLabel: '+54 9 2944 62-9707',
+  instagramUrl: 'https://www.instagram.com/hugo_repuestos/',
+  facebookUrl: 'https://www.facebook.com/HugoRepuestos1',
+  address: 'Fagnano 1065, San Carlos de Bariloche',
+};
+
+/**
+ * Texto del mail que lleva el PDF adjunto: solo el saludo y el cierre (el detalle va en el PDF).
+ */
+export function buildEmailQuoteText(quote: QuoteDetail): string {
+  return [
+    `Hola ${quote.customerName}, te enviamos el presupuesto solicitado.`,
+    '',
+    'Ante cualquier consulta respondé este mail o escribinos por WhatsApp.',
+    `Hugo Repuestos · ${HUGO_CONTACT.address}`,
+    '',
+    `WhatsApp: ${HUGO_CONTACT.whatsappLabel} · Instagram: ${HUGO_CONTACT.instagramUrl} · Facebook: ${HUGO_CONTACT.facebookUrl}`,
+  ].join('\n');
+}
+
+/**
+ * Mail del presupuesto con el PDF adjunto: saludo, cierre y firma con el logo y los íconos (imágenes servidas
+ * desde el sistema, en `assetsBase`/email/).
+ */
+export function buildEmailQuoteHtml(quote: QuoteDetail, assetsBase = 'https://hugorodamientosapp.lucas00709lh.workers.dev'): string {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const img = (name: string) => `${assetsBase.replace(/\/$/, '')}/email/${name}.png`;
+  const icon = (href: string, name: string, alt: string) =>
+    `<a href="${esc(href)}" target="_blank" style="text-decoration:none;display:inline-block;margin:0 5px"><img src="${img(name)}" width="36" height="36" alt="${alt}" style="display:block;border:0"></a>`;
+  return `<!DOCTYPE html><html><body style="margin:0;padding:16px;font-family:Arial,Helvetica,sans-serif;color:#0f172a;font-size:14px;line-height:1.5">
+<p style="margin:0 0 14px">Hola ${esc(quote.customerName)}, te enviamos el presupuesto solicitado.</p>
+<p style="margin:0 0 24px">Ante cualquier consulta respondé este mail o escribinos por WhatsApp.</p>
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse">
+  <tr>
+    <td style="padding:0 18px 0 0;vertical-align:middle">
+      <img src="${img('logo')}" width="170" alt="Hugo Repuestos" style="display:block;border:0;width:170px;height:auto">
+    </td>
+    <td style="padding:0;vertical-align:middle;border-left:2px solid #F2350B;padding-left:16px">
+      <div style="font-size:16px;font-weight:bold;color:#0f172a">Hugo Repuestos</div>
+      <div style="font-size:12px;color:#475569">Rodamientos · Rulemanes · Retenes · Repuestos Automotor e Industrial</div>
+      <div style="font-size:12px;color:#475569">${esc(HUGO_CONTACT.address)}</div>
+      <div style="font-size:12px;color:#475569"><a href="${HUGO_CONTACT.whatsappUrl}" style="color:#F2350B;text-decoration:none;font-weight:bold">${HUGO_CONTACT.whatsappLabel}</a></div>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" style="padding:16px 0 0;text-align:center">
+      ${icon(HUGO_CONTACT.whatsappUrl, 'whatsapp', 'WhatsApp')}${icon(HUGO_CONTACT.instagramUrl, 'instagram', 'Instagram')}${icon(HUGO_CONTACT.facebookUrl, 'facebook', 'Facebook')}
+    </td>
+  </tr>
+</table>
 </body></html>`;
 }
 

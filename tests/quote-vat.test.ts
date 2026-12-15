@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { QuotesService } from '../src/worker/services/quotes.service';
-import { quoteCreateSchema, quoteVatBreakdown, quoteVatLines, quoteTaxNote, buildEmailQuoteBody, buildWhatsAppQuoteMessage, hasQuoteVehicle, describeQuoteIssues } from '../src/shared/quotes';
+import { quoteCreateSchema, quoteVatBreakdown, quoteVatLines, quoteTaxNote, buildEmailQuoteBody, buildWhatsAppQuoteMessage, hasQuoteVehicle, describeQuoteIssues, buildEmailQuoteHtml, buildEmailQuoteText } from '../src/shared/quotes';
 import { buildQuotePdf } from '../src/worker/lib/quote-pdf';
 
 const db = (env as any).DB as D1Database;
@@ -94,5 +94,20 @@ describe('IVA por renglón en presupuestos', () => {
     expect(msg).toContain('Año del vehículo');
     expect(msg).toContain('Repuesto #1: descripción');
     expect(describeQuoteIssues([{ path: 'notes', message: 'x' }])).toContain('Observaciones');
+  });
+
+  it('el mail con el PDF adjunto lleva solo el saludo y la firma con logo e íconos', () => {
+    const q: any = { customerName: 'Cooperativa <Bariloche>', items: [], notes: 'no va', quoteNumber: 'COT-00009' };
+    const html = buildEmailQuoteHtml(q, 'https://ejemplo.test');
+    expect(html).toContain('Hola Cooperativa &lt;Bariloche&gt;, te enviamos el presupuesto solicitado.');
+    expect(html).toContain('Ante cualquier consulta respondé este mail o escribinos por WhatsApp.');
+    expect(html).not.toContain('DETALLE DE REPUESTOS');
+    expect(html).not.toContain('COT-00009');
+    for (const u of ['https://ejemplo.test/email/logo.png', 'https://ejemplo.test/email/instagram.png', 'https://www.instagram.com/hugo_repuestos/', 'https://www.facebook.com/HugoRepuestos1', 'https://wa.me/5492944629707']) {
+      expect(html).toContain(u);
+    }
+    const text = buildEmailQuoteText(q);
+    expect(text.split('\n')[0]).toBe('Hola Cooperativa <Bariloche>, te enviamos el presupuesto solicitado.');
+    expect(text).not.toContain('no va');
   });
 });

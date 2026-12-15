@@ -13,7 +13,7 @@ import {
   formatQuoteNumber,
   isQuoteExpired,
   buildEmailQuoteSubject,
-  buildEmailQuoteBody,
+  buildEmailQuoteText,
   buildEmailQuoteHtml,
   quoteVatBreakdown,
 } from '../../shared/quotes';
@@ -431,6 +431,7 @@ export class QuotesService {
     overrideTo?: string,
     fetchImpl: typeof fetch = fetch,
     logoPng?: Uint8Array | null,
+    assetsBase?: string,
   ): Promise<{ sent: boolean; to: string; quote: QuoteDetail }> {
     const quote = await this.getQuoteById(id);
     if (!quote) throw Errors.notFound(`La cotización #${id}`);
@@ -444,8 +445,9 @@ export class QuotesService {
         {
           to,
           subject: buildEmailQuoteSubject(quote),
-          text: buildEmailQuoteBody(quote),
-          html: buildEmailQuoteHtml(quote),
+          // El detalle va en el PDF adjunto: el mail lleva solo el saludo y la firma.
+          text: buildEmailQuoteText(quote),
+          html: buildEmailQuoteHtml(quote, assetsBase),
           attachments: [
             {
               filename: `Presupuesto ${quote.quoteNumber} - Hugo Repuestos.pdf`,

@@ -992,7 +992,12 @@ apiRoutes.post('/quotes/:id/send-email', async (c) => {
   const id = Number(c.req.param('id'));
   const body = (await c.req.json().catch(() => ({}))) as { to?: string };
   const service = new QuotesService(createCtx(c));
-  return c.json(await service.sendQuoteEmail(id, await loadGmailConfig(c.env, c.get('db') || c.env.DB), body.to, fetch, await loadQuoteLogo(c)));
+  // Las imágenes de la firma se sirven desde el propio sistema (en local no se ven en el mail).
+  const origin = new URL(c.req.url).origin;
+  const assetsBase = /localhost|127\.0\.0\.1/.test(origin) ? undefined : origin;
+  return c.json(
+    await service.sendQuoteEmail(id, await loadGmailConfig(c.env, c.get('db') || c.env.DB), body.to, fetch, await loadQuoteLogo(c), assetsBase),
+  );
 });
 
 apiRoutes.put('/quotes/:id', async (c) => {
