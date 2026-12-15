@@ -21,8 +21,10 @@ import {
   ChevronDown,
   Loader2,
   Edit2,
+  History,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
+import { CustomerLegacyHistory } from './CustomerLegacyHistory';
 import { formatARS } from '../../shared/money';
 import { formatDate } from '../../shared/time';
 import {
@@ -47,7 +49,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   onCustomerUpdated,
   onOpenEdit,
 }) => {
-  const [activeTab, setActiveTab] = useState<'vehicles' | 'sales' | 'quotes'>('vehicles');
+  const [activeTab, setActiveTab] = useState<'vehicles' | 'sales' | 'quotes' | 'legacy'>('vehicles');
 
   // Formulario para agregar vehículo
   const [showAddVehicle, setShowAddVehicle] = useState(false);
@@ -316,6 +318,19 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
             <FileText className="h-4 w-4" />
             <span>Presupuestos ({customer.recentQuotes.length})</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('legacy')}
+            className={`py-3 px-3 border-b-2 flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeTab === 'legacy'
+                ? 'border-orange-600 text-orange-600 font-bold'
+                : 'border-transparent hover:text-slate-900'
+            }`}
+          >
+            <History className="h-4 w-4" />
+            <span>Historial GestionFE</span>
+          </button>
         </div>
 
         {/* Contenido de la Pestaña Activa */}
@@ -571,6 +586,8 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
               )}
             </div>
           )}
+
+          {activeTab === 'legacy' && <CustomerLegacyHistory customerId={customer.id} />}
 
           {/* Notas Comerciales */}
           {customer.notes && (

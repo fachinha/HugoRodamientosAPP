@@ -28,6 +28,7 @@ import { tableToImportRows } from '../../shared/productImport';
 import { readTableFromFile } from '../lib/readTable';
 import { ProductRecodeCard } from '../components/ProductRecodeCard';
 import { CostSheetImportCard } from '../components/CostSheetImportCard';
+import { LegacyHistoryImportCard } from '../components/LegacyHistoryImportCard';
 import { fetchAllProducts, productsToCsv } from '../lib/productPages';
 import { CustomerImportCard } from '../components/CustomerImportCard';
 
@@ -1276,6 +1277,7 @@ export const SettingsPage: React.FC = () => {
 
           <ProductRecodeCard />
           <CostSheetImportCard />
+          <LegacyHistoryImportCard />
 
           {/* Importación */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 space-y-4">

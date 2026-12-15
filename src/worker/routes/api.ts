@@ -11,6 +11,8 @@ import { SettingsService } from '../services/settings.service';
 import { ImportExportService } from '../services/import-export.service';
 import { CostSheetService } from '../services/cost-sheet.service';
 import { costSheetImportSchema } from '../../shared/costSheetImport';
+import { LegacyHistoryService } from '../services/legacy-history.service';
+import { legacyHistoryImportSchema } from '../../shared/legacyHistoryImport';
 import { InvoicesService } from '../services/invoices.service';
 import { AppError, Errors, parseOrThrow } from '../lib/errors';
 import { invalidateReadCache, invalidatePersistentCache } from '../lib/cache';
@@ -785,6 +787,16 @@ apiRoutes.post('/imports/cost-sheet/preview', requireAdmin, async (c) => {
   return c.json(await new CostSheetService(createCtx(c)).preview(body.rows, body.applyFreight, body.applyVat));
 });
 
+apiRoutes.post('/imports/legacy-history/preview', requireAdmin, async (c) => {
+  const body = parseOrThrow(legacyHistoryImportSchema, await c.req.json());
+  return c.json(await new LegacyHistoryService(createCtx(c)).preview(body.rows));
+});
+
+apiRoutes.post('/imports/legacy-history/commit', requireAdmin, async (c) => {
+  const body = parseOrThrow(legacyHistoryImportSchema, await c.req.json());
+  return c.json(await new LegacyHistoryService(createCtx(c)).commit(body.rows));
+});
+
 apiRoutes.post('/imports/cost-sheet/commit', requireAdmin, async (c) => {
   const body = parseOrThrow(costSheetImportSchema, await c.req.json());
   const result = await new CostSheetService(createCtx(c)).commit(body.rows, body.applyFreight, body.applyVat);
@@ -1101,6 +1113,21 @@ apiRoutes.get('/crm/customers/:id', async (c) => {
   const customer = await service.getCustomerById(id);
   if (!customer) throw Errors.notFound(`El cliente #${id}`);
   return c.json(customer);
+});
+
+// Historial de GestionFE en la ficha del cliente. La rentabilidad solo la ve el administrador.
+apiRoutes.get('/crm/customers/:id/legacy-history', async (c) => {
+  const id = Number(c.req.param('id'));
+  const user = c.get('user');
+  return c.json(await new LegacyHistoryService(createCtx(c)).customerHistory(id, user?.role === 'admin'));
+});
+
+apiRoutes.get('/crm/legacy-documents/:id', async (c) => {
+  const id = Number(c.req.param('id'));
+  const user = c.get('user');
+  const doc = await new LegacyHistoryService(createCtx(c)).document(id, user?.role === 'admin');
+  if (!doc) throw Errors.notFound(`El comprobante #${id}`);
+  return c.json(doc);
 });
 
 apiRoutes.post('/crm/customers', async (c) => {
