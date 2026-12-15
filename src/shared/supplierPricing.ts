@@ -101,6 +101,23 @@ export function supplierDiscountFor(cfg: SupplierDiscountConfig | null | undefin
   return { pct, brandMatched, label: parts.join(' + ') };
 }
 
+/**
+ * Descuento del proveedor separado en factura y pago (cada uno ya combinado en cascada), para la
+ * ficha de costos del artículo, que los muestra por separado como GestionFE.
+ */
+export function supplierDiscountParts(
+  cfg: SupplierDiscountConfig | null | undefined,
+  brand?: string | null,
+): { invoicePct: number; paymentPct: number; label: string } {
+  if (!cfg) return { invoicePct: 0, paymentPct: 0, label: '' };
+  const total = supplierDiscountFor(cfg, brand);
+  const payment = parseDiscountChain(cfg.paymentDiscountChain) ?? [];
+  const paymentFactor = chainFactor(payment);
+  const invoiceFactor = paymentFactor > 0 ? (1 - total.pct / 100) / paymentFactor : 1;
+  const round = (f: number) => Math.round((1 - f) * 10000) / 100;
+  return { invoicePct: round(invoiceFactor), paymentPct: round(paymentFactor), label: total.label };
+}
+
 /** Costo neto con el descuento del proveedor aplicado. */
 export function applySupplierDiscount(netCents: number, pct: number): number {
   const p = Math.max(0, Math.min(95, Number(pct) || 0));

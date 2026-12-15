@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { VAT_RATES, formatVatRate } from '../../shared/quotes';
+import { CostSheetPanel, costSheetDraftFrom, costSheetPayload, type CostSheetDraft } from '../components/CostSheetPanel';
 import { formatARS, centsToInput, parseMoneyToCents } from '../../shared/money';
 import { stockStatus, STOCK_STATUS_LABEL } from '../../shared/stock';
 import { useAuth } from '../context/AuthContext';
@@ -226,6 +227,7 @@ export const ProductsPage: React.FC = () => {
             <option value="brand">Falta Marca</option>
             <option value="dimensions">Falta Medidas</option>
             <option value="min_stock">Falta Mínimo Stock</option>
+            {isAdmin && <option value="outdated_price">Precio desactualizado</option>}
           </select>
 
           {/* Filtro por estado de stock */}
@@ -366,6 +368,14 @@ export const ProductsPage: React.FC = () => {
                               {(p.freightPct || 0) > 0 && (
                                 <span className="text-[10px] text-amber-700 font-semibold block">
                                   +{p.freightPct}% flete = {formatARS(Math.round(p.costCents * (1 + p.freightPct / 100)))}
+                                </span>
+                              )}
+                              {p.theoreticalPriceCents !== null && p.theoreticalPriceCents > 0 && p.priceCents < p.theoreticalPriceCents * 0.97 && (
+                                <span
+                                  className="text-[10px] text-rose-700 font-semibold block"
+                                  title="Costo neto + flete + margen + IVA. Abrí el artículo para aplicar el precio redondeado."
+                                >
+                                  Teórico {formatARS(p.theoreticalPriceCents)}
                                 </span>
                               )}
                             </div>
@@ -585,6 +595,7 @@ const ProductFormModal: React.FC<{
   const [unit, setUnit] = useState(product?.unit || 'unidad');
   const [priceInput, setPriceInput] = useState(product ? centsToInput(product.priceCents) : '');
   const [costInput, setCostInput] = useState(product && product.costCents !== null ? centsToInput(product.costCents) : '');
+  const [costSheet, setCostSheet] = useState<CostSheetDraft>(() => costSheetDraftFrom(product));
   const [initialStock, setInitialStock] = useState(0);
   const [minStock, setMinStock] = useState<number | ''>(product?.minStock ?? '');
   const [targetStock, setTargetStock] = useState<number | ''>(product?.targetStock ?? '');
@@ -675,6 +686,7 @@ const ProductFormModal: React.FC<{
       unit: unit.trim() || 'unidad',
       priceCents,
       costCents,
+      costSheet: costSheetPayload(costSheet),
       minStock: minStock === '' ? null : Number(minStock),
       targetStock: targetStock === '' ? null : Number(targetStock),
       barcodes,
@@ -836,7 +848,7 @@ const ProductFormModal: React.FC<{
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Precio de venta (ARS) *</label>
               <input
@@ -846,16 +858,6 @@ const ProductFormModal: React.FC<{
                 onChange={(e) => setPriceInput(e.target.value)}
                 placeholder="1500,00"
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-bold text-slate-900"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Costo de compra</label>
-              <input
-                type="text"
-                value={costInput}
-                onChange={(e) => setCostInput(e.target.value)}
-                placeholder="800,00"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs text-slate-600"
               />
             </div>
             <div>
@@ -888,14 +890,20 @@ const ProductFormModal: React.FC<{
             </div>
           </div>
 
-          {costInput.trim() && (parseMoneyToCents(costInput) || 0) > 0 && (
-            <div className="px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg flex items-center justify-between text-xs text-amber-900">
-              <span>Costo puesto en Bariloche (Costo + {freightPct}% flete):</span>
-              <strong className="font-mono font-bold">
-                {formatARS(Math.round((parseMoneyToCents(costInput) || 0) * (1 + (Number(freightPct) || 0) / 100)))}
-              </strong>
-            </div>
-          )}
+          <CostSheetPanel
+            draft={costSheet}
+            onDraftChange={setCostSheet}
+            netCostInput={costInput}
+            onNetCostInputChange={setCostInput}
+            priceInput={priceInput}
+            onApplyPrice={(cents) => setPriceInput(centsToInput(cents))}
+            freightPct={Number(freightPct) || 0}
+            vatRate={vatRate}
+            supplierName={supplierName}
+            brand={brand}
+            listCostAt={product?.listCostAt}
+            priceUpdatedAt={product?.priceUpdatedAt}
+          />
 
           {/* Gestión de existencias y umbrales */}
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg space-y-3">

@@ -27,6 +27,7 @@ import { arTodayIso } from '../../shared/time';
 import { tableToImportRows } from '../../shared/productImport';
 import { readTableFromFile } from '../lib/readTable';
 import { ProductRecodeCard } from '../components/ProductRecodeCard';
+import { CostSheetImportCard } from '../components/CostSheetImportCard';
 import { fetchAllProducts, productsToCsv } from '../lib/productPages';
 import { CustomerImportCard } from '../components/CustomerImportCard';
 
@@ -1274,6 +1275,7 @@ export const SettingsPage: React.FC = () => {
           </div>
 
           <ProductRecodeCard />
+          <CostSheetImportCard />
 
           {/* Importación */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 space-y-4">

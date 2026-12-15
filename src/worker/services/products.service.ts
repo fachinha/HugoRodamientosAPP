@@ -1,5 +1,28 @@
 import type { ServiceContext } from '../env';
-import type { ProductCreateInput, ProductUpdateInput } from '../../shared/schemas';
+import type { ProductCreateInput, ProductUpdateInput, CostSheetInput } from '../../shared/schemas';
+import { computeCostSheet, type CostSheetDefaults } from '../../shared/costSheet';
+import { supplierDiscountParts, DEFAULT_MARGIN_PCT } from '../../shared/supplierPricing';
+
+/** Precio final teórico de una fila de products: costo neto + flete + margen (propio o general) + IVA. */
+function theoreticalPrice(
+  r: { cost_cents: number | null; freight_pct: number | null; margin_pct: number | null; vat_rate: number | null },
+  defaultMargin: number,
+): number | null {
+  return computeCostSheet(
+    {
+      listCostCents: null,
+      bonusItemPct: null,
+      bonusInvoicePct: null,
+      bonusPaymentPct: null,
+      surchargePct: null,
+      freightPct: r.freight_pct,
+      marginPct: r.margin_pct,
+      vatRate: r.vat_rate,
+    },
+    { supplierInvoicePct: 0, supplierPaymentPct: 0, marginPct: defaultMargin },
+    r.cost_cents,
+  ).theoreticalFinalCents;
+}
 import { Errors, isConstraintError } from '../lib/errors';
 import { auditStmt, nowIso, bool } from '../lib/db';
 import { normalizeCode } from '../../shared/barcode';
@@ -41,6 +64,16 @@ export interface ProductListItem {
   supplierLegacyCode: string | null;
   freightPct: number;
   vatRate: number;
+  listCostCents: number | null;
+  listCostAt: string | null;
+  bonusItemPct: number | null;
+  bonusInvoicePct: number | null;
+  bonusPaymentPct: number | null;
+  surchargePct: number | null;
+  marginPct: number | null;
+  priceUpdatedAt: string | null;
+  /** Precio final teórico (costo neto + flete + margen + IVA). Solo para administradores. */
+  theoreticalPriceCents: number | null;
   lastPurchaseAt: string | null;
   lastSaleAt: string | null;
   createdAt: string;
@@ -54,7 +87,7 @@ export interface ProductListFilter {
   shelfNumber?: string;
   supplierName?: string;
   status?: 'all' | 'out' | 'low' | 'ok' | 'no_min' | 'alert';
-  missing?: 'all' | 'price' | 'cost' | 'location' | 'supplier' | 'brand' | 'dimensions' | 'min_stock';
+  missing?: 'all' | 'price' | 'cost' | 'location' | 'supplier' | 'brand' | 'dimensions' | 'min_stock' | 'outdated_price';
   active?: '1' | '0' | 'all';
   sort?: 'name' | 'sku' | 'stock' | 'price' | 'updated' | 'brand';
   dir?: 'asc' | 'desc';
@@ -165,6 +198,14 @@ export class ProductsService {
       conditions.push("(p.dimensions IS NULL OR trim(p.dimensions) = '')");
     } else if (filter.missing === 'min_stock') {
       conditions.push('p.min_stock IS NULL');
+    } else if (filter.missing === 'outdated_price' && this.ctx.user.role === 'admin') {
+      // Precio más de 3 % abajo del teórico (costo neto + flete + margen + IVA), o costo más nuevo que el precio.
+      conditions.push(`p.cost_cents > 0 AND (
+        p.price_cents < p.cost_cents * (1 + COALESCE(p.freight_pct, 0) / 100.0) * (1 + COALESCE(p.margin_pct, ?) / 100.0)
+          * (1 + COALESCE(p.vat_rate, 21) / 100.0) * 0.97
+        OR (p.list_cost_at IS NOT NULL AND p.price_updated_at IS NOT NULL AND substr(p.list_cost_at, 1, 10) > substr(p.price_updated_at, 1, 10))
+      )`);
+      params.push(await this.defaultMargin());
     }
 
     // Búsqueda libre multi-término usando índice FTS5 + lookup por clave primaria (+p.active evita que SQLite escanee 128k filas de active=1)
@@ -324,7 +365,7 @@ export class ProductsService {
              p.stock, p.min_stock, p.target_stock, p.active, p.last_movement_at,
              p.shelf_number, p.shelf_level, p.compartment, p.location,
              p.inner_diameter_mm, p.outer_diameter_mm, p.width_mm, p.dimensions,
-             p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct, p.vat_rate, p.last_purchase_at, p.last_sale_at,
+             p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct, p.vat_rate, p.list_cost_cents, p.list_cost_at, p.bonus_item_pct, p.bonus_invoice_pct, p.bonus_payment_pct, p.surcharge_pct, p.margin_pct, p.price_updated_at, p.last_purchase_at, p.last_sale_at,
              p.created_at, p.updated_at
       FROM products p
       LEFT JOIN categories c ON c.id = p.category_id
@@ -365,6 +406,8 @@ export class ProductsService {
       }
     }
 
+    const admin = this.ctx.user.role === 'admin';
+    const defaultMargin = admin ? await this.defaultMargin() : DEFAULT_MARGIN_PCT;
     const items: ProductListItem[] = results.map((r) => {
       const bInfo = barcodesMap.get(r.id);
       return {
@@ -399,6 +442,15 @@ export class ProductsService {
         supplierLegacyCode: r.supplier_legacy_code ?? null,
         freightPct: r.freight_pct ?? 0,
         vatRate: r.vat_rate ?? 21,
+        listCostCents: admin ? (r.list_cost_cents ?? null) : null,
+        listCostAt: r.list_cost_at ?? null,
+        bonusItemPct: admin ? (r.bonus_item_pct ?? null) : null,
+        bonusInvoicePct: admin ? (r.bonus_invoice_pct ?? null) : null,
+        bonusPaymentPct: admin ? (r.bonus_payment_pct ?? null) : null,
+        surchargePct: admin ? (r.surcharge_pct ?? null) : null,
+        marginPct: admin ? (r.margin_pct ?? null) : null,
+        priceUpdatedAt: r.price_updated_at ?? null,
+        theoreticalPriceCents: admin ? theoreticalPrice(r, defaultMargin) : null,
         lastPurchaseAt: r.last_purchase_at ?? null,
         lastSaleAt: r.last_sale_at ?? null,
         createdAt: r.created_at,
@@ -423,7 +475,7 @@ export class ProductsService {
                 p.stock, p.min_stock, p.target_stock, p.active, p.last_movement_at,
                 p.shelf_number, p.shelf_level, p.compartment, p.location,
                 p.inner_diameter_mm, p.outer_diameter_mm, p.width_mm, p.dimensions,
-                p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct, p.vat_rate, p.last_purchase_at, p.last_sale_at,
+                p.supplier_name, p.supplier_code, p.supplier_legacy_code, p.freight_pct, p.vat_rate, p.list_cost_cents, p.list_cost_at, p.bonus_item_pct, p.bonus_invoice_pct, p.bonus_payment_pct, p.surcharge_pct, p.margin_pct, p.price_updated_at, p.last_purchase_at, p.last_sale_at,
                 p.created_at, p.updated_at
          FROM products p
          LEFT JOIN categories c ON c.id = p.category_id
@@ -445,6 +497,8 @@ export class ProductsService {
 
     const all = barcodes.results.map((b) => b.code);
     const primary = barcodes.results.find((b) => b.is_primary === 1)?.code || all[0] || null;
+    const admin = this.ctx.user.role === 'admin';
+    const defaultMargin = admin ? await this.defaultMargin() : DEFAULT_MARGIN_PCT;
 
     return {
       id: r.id,
@@ -478,6 +532,15 @@ export class ProductsService {
       supplierLegacyCode: r.supplier_legacy_code ?? null,
       freightPct: r.freight_pct ?? 0,
       vatRate: r.vat_rate ?? 21,
+      listCostCents: admin ? (r.list_cost_cents ?? null) : null,
+      listCostAt: r.list_cost_at ?? null,
+      bonusItemPct: admin ? (r.bonus_item_pct ?? null) : null,
+      bonusInvoicePct: admin ? (r.bonus_invoice_pct ?? null) : null,
+      bonusPaymentPct: admin ? (r.bonus_payment_pct ?? null) : null,
+      surchargePct: admin ? (r.surcharge_pct ?? null) : null,
+      marginPct: admin ? (r.margin_pct ?? null) : null,
+      priceUpdatedAt: r.price_updated_at ?? null,
+      theoreticalPriceCents: admin ? theoreticalPrice(r, defaultMargin) : null,
       lastPurchaseAt: r.last_purchase_at ?? null,
       lastSaleAt: r.last_sale_at ?? null,
       createdAt: r.created_at,
@@ -718,6 +781,19 @@ export class ProductsService {
           location: computedLocation,
         }),
       );
+      subStmts.push(this.ctx.db.prepare('UPDATE products SET price_updated_at = ? WHERE id = ?').bind(now, productId));
+      if (data.costSheet) {
+        subStmts.push(
+          await this.costSheetStmt(productId, data.costSheet, {
+            supplierName: data.supplierName ?? null,
+            brand: data.brand ?? null,
+            freightPct: data.freightPct ?? 0,
+            vatRate: data.vatRate ?? 21,
+            previousListCostCents: null,
+            now,
+          }),
+        );
+      }
 
       if (subStmts.length > 0) {
         await this.ctx.db.batch(subStmts);
@@ -730,6 +806,69 @@ export class ProductsService {
       }
       throw e;
     }
+  }
+
+  private async defaultMargin(): Promise<number> {
+    const row = await this.ctx.db.prepare("SELECT value FROM settings WHERE key = 'pricing_margin_pct'").first<{ value: string }>();
+    return Number(row?.value ?? DEFAULT_MARGIN_PCT) || DEFAULT_MARGIN_PCT;
+  }
+
+  /** Bonificaciones del proveedor (por marca) y margen general: lo que hereda la ficha cuando está vacía. */
+  async costDefaults(supplierName: string | null, brand: string | null): Promise<CostSheetDefaults & { supplierLabel: string }> {
+    const [sup, margin] = await Promise.all([
+      supplierName?.trim()
+        ? this.ctx.db
+            .prepare(
+              'SELECT discount_chain, brand_discounts, payment_discount_chain FROM suppliers WHERE lower(trim(name)) = lower(trim(?)) LIMIT 1',
+            )
+            .bind(supplierName.trim())
+            .first<{ discount_chain: string | null; brand_discounts: string | null; payment_discount_chain: string | null }>()
+        : Promise.resolve(null),
+      this.ctx.db.prepare("SELECT value FROM settings WHERE key = 'pricing_margin_pct'").first<{ value: string }>(),
+    ]);
+    const parts = supplierDiscountParts(
+      sup
+        ? { discountChain: sup.discount_chain, brandDiscounts: sup.brand_discounts, paymentDiscountChain: sup.payment_discount_chain }
+        : null,
+      brand,
+    );
+    return {
+      supplierInvoicePct: parts.invoicePct,
+      supplierPaymentPct: parts.paymentPct,
+      supplierLabel: parts.label,
+      marginPct: Number(margin?.value ?? DEFAULT_MARGIN_PCT) || DEFAULT_MARGIN_PCT,
+    };
+  }
+
+  /** Guarda la ficha de costos y, si hay costo de lista, deja el costo neto calculado en cost_cents. */
+  private async costSheetStmt(
+    id: number,
+    sheet: CostSheetInput,
+    ctx: { supplierName: string | null; brand: string | null; freightPct: number; vatRate: number; previousListCostCents: number | null; now: string },
+  ): Promise<D1PreparedStatement> {
+    const defaults = await this.costDefaults(ctx.supplierName, ctx.brand);
+    const result = computeCostSheet({ ...sheet, freightPct: ctx.freightPct, vatRate: ctx.vatRate }, defaults);
+    const listChanged = (sheet.listCostCents ?? null) !== (ctx.previousListCostCents ?? null);
+    return this.ctx.db
+      .prepare(
+        `UPDATE products SET list_cost_cents = ?, bonus_item_pct = ?, bonus_invoice_pct = ?, bonus_payment_pct = ?,
+           surcharge_pct = ?, margin_pct = ?,
+           list_cost_at = CASE WHEN ? = 1 THEN ? ELSE list_cost_at END,
+           cost_cents = COALESCE(?, cost_cents)
+         WHERE id = ?`,
+      )
+      .bind(
+        sheet.listCostCents,
+        sheet.bonusItemPct,
+        sheet.bonusInvoicePct,
+        sheet.bonusPaymentPct,
+        sheet.surchargePct,
+        sheet.marginPct,
+        listChanged && sheet.listCostCents !== null ? 1 : 0,
+        ctx.now,
+        result.netCostCents,
+        id,
+      );
   }
 
   async update(id: number, data: ProductUpdateInput): Promise<ProductListItem> {
@@ -866,6 +1005,22 @@ export class ProductsService {
           .bind(id, code, idx === 0 ? 1 : 0, now),
       );
     });
+
+    if (data.priceCents !== existing.priceCents) {
+      batch.push(this.ctx.db.prepare('UPDATE products SET price_updated_at = ? WHERE id = ?').bind(now, id));
+    }
+    if (data.costSheet) {
+      batch.push(
+        await this.costSheetStmt(id, data.costSheet, {
+          supplierName: data.supplierName ?? null,
+          brand: data.brand ?? null,
+          freightPct: data.freightPct ?? 0,
+          vatRate: data.vatRate ?? existing.vatRate,
+          previousListCostCents: existing.listCostCents,
+          now,
+        }),
+      );
+    }
 
     batch.push(
       auditStmt(this.ctx, 'product.update', 'products', id, {

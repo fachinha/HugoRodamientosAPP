@@ -137,6 +137,19 @@ export type OfficialAccountInput = z.infer<typeof officialAccountSchema>;
 // ---------------------------------------------------------------------------
 // Productos
 // ---------------------------------------------------------------------------
+/** Ficha de costos del artículo (ver src/shared/costSheet.ts). null = vacío (hereda del proveedor o de Configuración). */
+const pctField = (label: string, max = 99.99) =>
+  z.number().min(0, `${label} no puede ser negativa`).max(max, `${label} es demasiado alta`).nullable();
+export const costSheetInputSchema = z.object({
+  listCostCents: z.number().int().min(0, 'El costo de lista no puede ser negativo').nullable(),
+  bonusItemPct: pctField('La bonificación del artículo'),
+  bonusInvoicePct: pctField('La bonificación de factura'),
+  bonusPaymentPct: pctField('La bonificación de pago'),
+  surchargePct: pctField('El recargo', 500),
+  marginPct: pctField('El margen', 1000),
+});
+export type CostSheetInput = z.infer<typeof costSheetInputSchema>;
+
 const productBase = {
   sku: trimmed(1, 64, 'El SKU / código interno').regex(CODE_PATTERN, 'SKU con caracteres inválidos'),
   description2: optionalText(80, 'La Descripción 2 / código original'),
@@ -167,6 +180,8 @@ const productBase = {
   supplierName: optionalText(120, 'El proveedor'),
   supplierCode: optionalText(80, 'El código de proveedor'),
   freightPct: z.number().min(0, 'El flete no puede ser negativo').max(200).default(0),
+  // Ficha de costos: si viene, el servidor recalcula el costo neto a partir del costo de lista.
+  costSheet: costSheetInputSchema.optional(),
   // Alícuota de IVA del artículo (el precio de venta la incluye). Sin dato, se mantiene la guardada (21 % al crear).
   vatRate: z
     .number()
@@ -211,7 +226,7 @@ export const productListQuerySchema = z.object({
   shelfNumber: z.string().trim().max(20).optional(),
   supplierName: z.string().trim().max(120).optional(),
   status: z.enum(['all', 'out', 'low', 'ok', 'no_min', 'alert']).default('all'),
-  missing: z.enum(['all', 'price', 'cost', 'location', 'supplier', 'brand', 'dimensions', 'min_stock']).default('all'),
+  missing: z.enum(['all', 'price', 'cost', 'location', 'supplier', 'brand', 'dimensions', 'min_stock', 'outdated_price']).default('all'),
   active: z.enum(['1', '0', 'all']).default('1'),
   sort: z.enum(['name', 'sku', 'stock', 'price', 'updated', 'brand']).default('name'),
   dir: z.enum(['asc', 'desc']).default('asc'),

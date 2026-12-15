@@ -9,6 +9,8 @@ import { AlertsService } from '../services/alerts.service';
 import { DashboardService } from '../services/dashboard.service';
 import { SettingsService } from '../services/settings.service';
 import { ImportExportService } from '../services/import-export.service';
+import { CostSheetService } from '../services/cost-sheet.service';
+import { costSheetImportSchema } from '../../shared/costSheetImport';
 import { InvoicesService } from '../services/invoices.service';
 import { AppError, Errors, parseOrThrow } from '../lib/errors';
 import { invalidateReadCache, invalidatePersistentCache } from '../lib/cache';
@@ -238,6 +240,12 @@ apiRoutes.post('/products/:id/related', async (c) => {
 apiRoutes.delete('/products/:id/related/:otherId', async (c) => {
   await new RelatedProductsService(createCtx(c)).unlink(Number(c.req.param('id')), Number(c.req.param('otherId')));
   return c.json({ ok: true });
+});
+
+// Lo que hereda la ficha de costos: bonificaciones del proveedor (por marca) y margen general.
+apiRoutes.get('/products/cost-defaults', requireAdmin, async (c) => {
+  const service = new ProductsService(createCtx(c));
+  return c.json(await service.costDefaults(c.req.query('supplier') ?? null, c.req.query('brand') ?? null));
 });
 
 apiRoutes.get('/products/:id', async (c) => {
@@ -769,6 +777,19 @@ apiRoutes.post('/imports/customers/preview', requireAdmin, async (c) => {
 apiRoutes.post('/imports/customers/commit', requireAdmin, async (c) => {
   const body = parseOrThrow(customerImportSchema, await c.req.json());
   return c.json(await new ImportExportService(createCtx(c)).commitCustomerImport(body.rows, body.rowOffset));
+});
+
+// Ficha de costos de GestionFE (costo de lista, bonificaciones, flete, IVA y margen por artículo).
+apiRoutes.post('/imports/cost-sheet/preview', requireAdmin, async (c) => {
+  const body = parseOrThrow(costSheetImportSchema, await c.req.json());
+  return c.json(await new CostSheetService(createCtx(c)).preview(body.rows, body.applyFreight, body.applyVat));
+});
+
+apiRoutes.post('/imports/cost-sheet/commit', requireAdmin, async (c) => {
+  const body = parseOrThrow(costSheetImportSchema, await c.req.json());
+  const result = await new CostSheetService(createCtx(c)).commit(body.rows, body.applyFreight, body.applyVat);
+  invalidateReadCache();
+  return c.json(result);
 });
 
 apiRoutes.post('/products/recode', requireAdmin, async (c) => {
