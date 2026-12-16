@@ -555,6 +555,7 @@ export class QuotesService {
       createdAt: q.created_at,
       emailSentAt: q.email_sent_at ?? null,
       sentToRegisterAt: q.sent_to_register_at ?? null,
+      archivedAt: q.archived_at ?? null,
       emailSentTo: q.email_sent_to ?? null,
       emailError: q.email_error ?? null,
       updatedAt: q.updated_at,
@@ -588,6 +589,11 @@ export class QuotesService {
            loss_reason = ?,
            follow_up_notes = ?,
            status = ?,
+           -- "Vendido" archiva solo; si se saca el "Vendido" (y no se cobró), vuelve a la lista.
+           archived_at = CASE
+             WHEN ? = 'accredited' THEN COALESCE(archived_at, ?)
+             WHEN follow_up_status = 'accredited' AND status <> 'converted' THEN NULL
+             ELSE archived_at END,
            updated_at = ?
          WHERE id = ?`,
       )
@@ -598,6 +604,8 @@ export class QuotesService {
         input.lossReason?.trim() || null,
         input.followUpNotes?.trim() || null,
         nextStatus,
+        input.followUpStatus,
+        now,
         now,
         id,
       )
@@ -680,10 +688,15 @@ export class QuotesService {
       }
     }
 
-    if (query.followUpStatus && query.followUpStatus !== 'all') {
+    if (query.followUpStatus === 'in_register') {
+      whereClauses.push(`q.sent_to_register_at IS NOT NULL AND q.status <> 'converted'`);
+    } else if (query.followUpStatus && query.followUpStatus !== 'all') {
       whereClauses.push(`q.follow_up_status = ?`);
       params.push(query.followUpStatus);
     }
+
+    if (query.archived === 'archived') whereClauses.push(`q.archived_at IS NOT NULL`);
+    else if (query.archived !== 'all') whereClauses.push(`q.archived_at IS NULL`);
 
     if (query.from) {
       whereClauses.push(`q.created_at >= ?`);
@@ -832,6 +845,7 @@ export class QuotesService {
       createdAt: q.created_at,
       emailSentAt: q.email_sent_at ?? null,
       sentToRegisterAt: q.sent_to_register_at ?? null,
+      archivedAt: q.archived_at ?? null,
       emailSentTo: q.email_sent_to ?? null,
       emailError: q.email_error ?? null,
       updatedAt: q.updated_at,
@@ -877,6 +891,18 @@ export class QuotesService {
   }
 
   /** Saca el presupuesto de la lista de la caja (el cliente se fue o se cargó mal). */
+  /** Archiva o vuelve a la lista un presupuesto a mano. */
+  async setArchived(id: number, archived: boolean): Promise<QuoteDetail> {
+    const existing = await this.getQuoteById(id);
+    if (!existing) throw Errors.notFound(`La cotización id ${id}`);
+    const now = nowIso();
+    await this.ctx.db.batch([
+      this.ctx.db.prepare('UPDATE quotes SET archived_at = ?, updated_at = ? WHERE id = ?').bind(archived ? now : null, now, id),
+      auditStmt(this.ctx, archived ? 'quote.archived' : 'quote.unarchived', 'quotes', id, { quoteNumber: existing.quoteNumber }),
+    ]);
+    return (await this.getQuoteById(id))!;
+  }
+
   async removeFromRegister(id: number) {
     await this.ctx.db.batch([
       this.ctx.db.prepare('UPDATE quotes SET sent_to_register_at = NULL, sent_to_register_by = NULL WHERE id = ?').bind(id),
@@ -973,10 +999,10 @@ export class QuotesService {
       this.ctx.db
         .prepare(
           `UPDATE quotes SET status = 'converted', follow_up_status = 'accredited', converted_sale_id = ?,
-                  sent_to_register_at = NULL, updated_at = ?
+                  sent_to_register_at = NULL, archived_at = COALESCE(archived_at, ?), updated_at = ?
             WHERE id = ? AND status <> 'converted'`,
         )
-        .bind(saleId, now, id),
+        .bind(saleId, now, now, id),
       auditStmt(this.ctx, 'quote.charged_at_register', 'quotes', id, { saleId }),
     ]);
   }
@@ -1043,8 +1069,10 @@ export class QuotesService {
     // 3. Marcar la cotización como convertida y acreditada, y vincular el cliente a la venta
     const updateBatch = [
       this.ctx.db
-        .prepare('UPDATE quotes SET status = ?, follow_up_status = ?, converted_sale_id = ?, sent_to_register_at = NULL, updated_at = ? WHERE id = ?')
-        .bind('converted', 'accredited', sale.id, now, id),
+        .prepare(
+          'UPDATE quotes SET status = ?, follow_up_status = ?, converted_sale_id = ?, sent_to_register_at = NULL, archived_at = COALESCE(archived_at, ?), updated_at = ? WHERE id = ?',
+        )
+        .bind('converted', 'accredited', sale.id, now, now, id),
     ];
     await this.ctx.db.batch(updateBatch);
 

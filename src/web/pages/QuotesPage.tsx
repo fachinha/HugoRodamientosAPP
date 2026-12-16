@@ -27,6 +27,8 @@ import {
   RefreshCw,
   Calculator,
   Send,
+  Archive,
+  ArchiveRestore,
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS } from '../../shared/money';
@@ -146,6 +148,21 @@ export const QuotesPage: React.FC = () => {
     }
   };
 
+  const [archivingId, setArchivingId] = useState<number | null>(null);
+  /** Archivar a mano (o devolver a la lista). Los vendidos se archivan solos. */
+  const handleToggleArchive = async (q: QuoteDetail) => {
+    setArchivingId(q.id);
+    try {
+      await apiFetch(`/quotes/${q.id}/archive`, { method: 'PATCH', body: JSON.stringify({ archived: !q.archivedAt }) });
+      setRegisterMsg(q.archivedAt ? `${q.quoteNumber} volvió a la lista.` : `${q.quoteNumber} archivado.`);
+      fetchQuotes();
+    } catch (err: any) {
+      alert(err.message || 'No se pudo archivar.');
+    } finally {
+      setArchivingId(null);
+    }
+  };
+
   // Cargar medios de pago al montar
   useEffect(() => {
     apiFetch<any[]>('/payment-methods')
@@ -162,11 +179,15 @@ export const QuotesPage: React.FC = () => {
     setLoading(true);
     setErrorMsg(null);
     try {
+      // Los vendidos se archivan solos: la lista muestra los activos, salvo al buscar o al ver convertidos/archivados.
+      const archived =
+        statusFilter === 'archived' ? 'archived' : search.trim() || statusFilter === 'converted' ? 'all' : 'active';
       const qParams = new URLSearchParams({
         page: String(targetPage),
         pageSize: '20',
-        status: statusFilter,
-        followUpStatus: followUpFilter,
+        status: statusFilter === 'archived' || statusFilter === 'in_register' ? 'all' : statusFilter,
+        followUpStatus: statusFilter === 'in_register' ? 'in_register' : followUpFilter,
+        archived,
       });
       if (search.trim()) qParams.set('q', search.trim());
 
@@ -532,6 +553,8 @@ export const QuotesPage: React.FC = () => {
             { id: 'draft', label: 'Borradores' },
             { id: 'converted', label: 'Convertidos a Venta' },
             { id: 'expired', label: 'Vencidos' },
+            { id: 'in_register', label: 'En caja' },
+            { id: 'archived', label: 'Archivados' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -737,9 +760,13 @@ export const QuotesPage: React.FC = () => {
                         <div className="space-y-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             {statusBadge}
-                            {q.followUpStatus === 'accredited' || q.status === 'converted' ? (
+                            {q.sentToRegisterAt && q.status !== 'converted' ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-900">
+                                En caja
+                              </span>
+                            ) : q.followUpStatus === 'accredited' || q.status === 'converted' ? (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-900">
-                                Acreditado / Viable
+                                Vendido
                               </span>
                             ) : q.followUpStatus === 'not_viable' ? (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-900">
@@ -752,6 +779,11 @@ export const QuotesPage: React.FC = () => {
                             ) : (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-100 text-amber-900">
                                 Pendiente seguir
+                              </span>
+                            )}
+                            {q.archivedAt && (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-600">
+                                Archivado
                               </span>
                             )}
                           </div>
@@ -839,6 +871,17 @@ export const QuotesPage: React.FC = () => {
                               {q.sentToRegisterAt ? 'En caja' : 'Mandar a caja'}
                             </button>
                           )}
+
+                          {/* Archivar / devolver a la lista */}
+                          <button
+                            type="button"
+                            onClick={() => handleToggleArchive(q)}
+                            disabled={archivingId === q.id}
+                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer active:scale-96 disabled:opacity-50"
+                            title={q.archivedAt ? 'Devolver a la lista' : 'Archivar'}
+                          >
+                            {q.archivedAt ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
+                          </button>
 
                           {/* Botón Convertir a Venta */}
                           {q.status !== 'converted' && (

@@ -210,7 +210,10 @@ export type QuoteFollowUpUpdateInput = z.infer<typeof quoteFollowUpUpdateSchema>
 export const quoteListQuerySchema = z.object({
   q: z.string().trim().optional(),
   status: z.enum(['all', 'draft', 'sent', 'accepted', 'rejected', 'expired', 'converted']).default('all'),
-  followUpStatus: z.enum(['all', 'pending', 'following', 'accredited', 'not_viable']).default('all'),
+  /** 'in_register' = mandados a caja y todavía sin cobrar. */
+  followUpStatus: z.enum(['all', 'pending', 'following', 'accredited', 'not_viable', 'in_register']).default('all'),
+  /** Por defecto solo los activos: los vendidos se archivan solos. */
+  archived: z.enum(['active', 'archived', 'all']).default('active'),
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   page: z.coerce.number().int().min(1).default(1),
@@ -274,6 +277,8 @@ export interface QuoteDetail {
   emailSentAt?: string | null;
   /** Mandado a caja y todavía sin cobrar. */
   sentToRegisterAt?: string | null;
+  /** Archivado (los vendidos se archivan solos). */
+  archivedAt?: string | null;
   emailSentTo?: string | null;
   emailError?: string | null;
   items: QuoteItemDetail[];

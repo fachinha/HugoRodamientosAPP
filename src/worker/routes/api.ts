@@ -943,9 +943,11 @@ apiRoutes.get('/quotes', async (c) => {
   const to = c.req.query('to');
   const page = c.req.query('page') ? Number(c.req.query('page')) : 1;
   const pageSize = c.req.query('pageSize') ? Number(c.req.query('pageSize')) : 20;
+  const archivedParam = c.req.query('archived');
+  const archived = archivedParam === 'archived' || archivedParam === 'all' ? archivedParam : 'active';
 
   const service = new QuotesService(createCtx(c));
-  const data = await service.listQuotes({ q, status, followUpStatus, from, to, page, pageSize });
+  const data = await service.listQuotes({ q, status, followUpStatus, archived, from, to, page, pageSize });
   return c.json(data);
 });
 
@@ -1030,6 +1032,12 @@ apiRoutes.post('/quotes/:id/send-to-register', async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { from?: unknown };
   const from = typeof body.from === 'string' ? body.from.trim().slice(0, 40) || null : null;
   return c.json(await new QuotesService(createCtx(c)).sendToRegister(id, from));
+});
+
+apiRoutes.patch('/quotes/:id/archive', async (c) => {
+  const id = Number(c.req.param('id'));
+  const body = parseOrThrow(z.object({ archived: z.boolean() }), await c.req.json());
+  return c.json(await new QuotesService(createCtx(c)).setArchived(id, body.archived));
 });
 
 apiRoutes.delete('/quotes/:id/send-to-register', async (c) => {
