@@ -1,6 +1,6 @@
 import type { ServiceContext } from '../env';
 import { auditStmt } from '../lib/db';
-import { legacyCodeFromNotes, type LegacyDocKind, type LegacyHistoryRow } from '../../shared/legacyHistoryImport';
+import { FINAL_CONSUMER_CODE, legacyCodeFromNotes, type LegacyDocKind, type LegacyHistoryRow } from '../../shared/legacyHistoryImport';
 
 const BATCH = 200;
 const LOOKUP = 400;
@@ -15,6 +15,8 @@ export interface LegacyHistoryImportSummary {
   quotes: number;
   /** Comprobantes cuyo cliente existe en el sistema. */
   linkedDocuments: number;
+  /** Ventas a Consumidor Final: cuentan para las métricas, sin ficha. */
+  finalConsumerDocuments: number;
   unlinkedDocuments: number;
   unlinkedCodes: number[];
   linesWithProduct: number;
@@ -89,7 +91,7 @@ export class LegacyHistoryService {
     const fromTps = new Set<number>();
     for (const r of res.results) {
       const code = legacyCodeFromNotes(r.notes);
-      if (code === null) continue;
+      if (code === null || code === FINAL_CONSUMER_CODE) continue;
       const isTps = /importado de GestionFE/i.test(r.notes);
       if (!map.has(code) || (isTps && !fromTps.has(code))) {
         map.set(code, r.id);
@@ -132,6 +134,7 @@ export class LegacyHistoryService {
       debitNotes: 0,
       quotes: 0,
       linkedDocuments: 0,
+      finalConsumerDocuments: 0,
       unlinkedDocuments: 0,
       unlinkedCodes: [],
       linesWithProduct: 0,
@@ -147,7 +150,8 @@ export class LegacyHistoryService {
       else if (head.kind === 'debit_note') summary.debitNotes++;
       else summary.quotes++;
       if (head.kind !== 'quote') summary.salesTotalCents += signed(head.kind, head.totalCents);
-      if (customers.has(head.customerCode)) summary.linkedDocuments++;
+      if (head.customerCode === FINAL_CONSUMER_CODE) summary.finalConsumerDocuments++;
+      else if (customers.has(head.customerCode)) summary.linkedDocuments++;
       else {
         summary.unlinkedDocuments++;
         unlinked.add(head.customerCode);

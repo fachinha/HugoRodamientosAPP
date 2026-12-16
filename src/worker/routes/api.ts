@@ -56,6 +56,8 @@ import { OfflineService } from '../services/offline.service';
 import { RelatedProductsService } from '../services/related-products.service';
 import { loadGmailConfig, startGmailOAuth, disconnectGmail } from '../lib/gmail-oauth';
 import { AnalyticsService } from '../services/analytics.service';
+import { MetricsService } from '../services/metrics.service';
+import { metricsRangeSchema } from '../../shared/metrics';
 import { CrmService } from '../services/crm.service';
 import { CopilotService } from '../services/copilot.service';
 import { CatalogsService } from '../services/catalogs.service';
@@ -1078,6 +1080,22 @@ apiRoutes.get('/quotes/:id/whatsapp', async (c) => {
 // ---------------------------------------------------------------------------
 // Analítica de Rentabilidad y Rendimiento (Solo Admin)
 // ---------------------------------------------------------------------------
+// Métricas nuevas: ventas del sistema + historial de GestionFE.
+apiRoutes.get('/analytics/overview', requireModule('crm'), async (c) => {
+  const months = Math.min(60, Math.max(6, Number(c.req.query('months') || 24) || 24));
+  return c.json(await new MetricsService(createCtx(c)).salesOverview(months));
+});
+
+apiRoutes.get('/analytics/product-metrics', requireModule('crm'), async (c) => {
+  const { range } = parseOrThrow(metricsRangeSchema, c.req.query());
+  return c.json(await new MetricsService(createCtx(c)).productMetrics(range));
+});
+
+apiRoutes.get('/analytics/customer-metrics', requireModule('crm'), async (c) => {
+  const { range } = parseOrThrow(metricsRangeSchema, c.req.query());
+  return c.json(await new MetricsService(createCtx(c)).customerMetrics(range));
+});
+
 apiRoutes.get('/analytics/store', requireModule('crm'), async (c) => {
   const query = parseOrThrow(analyticsPeriodQuerySchema, c.req.query());
   const service = new AnalyticsService(createCtx(c));

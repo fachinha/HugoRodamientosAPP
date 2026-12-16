@@ -25,7 +25,9 @@ const TABLE = [
   ['B000500018001', 'B', 'NCR', '2025-10-10', '9101', 'TALLER UNO', '6050.00', '0', '', '', '0', '1', '1', 'ORING', '10', '5000.00', '6050.00', ''],
   // Presupuesto con letra X: no suma como venta.
   ['X000100013879', 'X', 'FAC', '2025-11-01', '9101', 'TALLER UNO', '11500.00', '0', '', '', '0', '1', 'LH-9708', 'VKMA01000 INA', '1', '9504.13', '11500.00', ''],
-  // Consumidor Final: se saltea.
+  // Presupuesto a Consumidor Final: se saltea.
+  ['X000100099999', 'X', 'FAC', '2026-12-15', '1', 'CONSUMIDOR FINAL', '9000.00', '0', '', '', '0', '1', '1', 'VARIOS', '1', '7438.02', '9000.00', ''],
+  // Venta a Consumidor Final: entra para las métricas, sin ficha.
   ['B000500018562', 'B', 'FAC', '2026-12-15', '1', 'CONSUMIDOR FINAL', '50000.00', '0', '', '', '0', '1', '1', 'REFRI', '1', '41322.31', '50000.00', ''],
   // Cliente que no está en el sistema: se guarda sin vincular.
   ['B000500017000', 'B', 'FAC', '2025-07-01', '99999', 'DESCONOCIDO', '1000.00', '0', '', '', '0', '', '', '', '', '', '', ''],
@@ -46,16 +48,17 @@ describe('Historial de GestionFE', () => {
     await new ProductsService(ctx).create(productCreateSchema.parse({ sku: 'LH-9708', name: 'Kit distribución VKMA01000', priceCents: 1500000 }));
   });
 
-  it('lee el archivo: tipos, letra X como presupuesto y saltea Consumidor Final', () => {
+  it('lee el archivo: tipos, letra X como presupuesto; de Consumidor Final entran las ventas y no los presupuestos', () => {
     const parsed = tableToLegacyHistoryRows(TABLE);
     expect(parsed.skippedFinalConsumer).toBe(1);
     expect(parsed.invalid).toBe(0);
-    expect(parsed.rows).toHaveLength(7);
+    expect(parsed.rows).toHaveLength(8);
     expect(parsed.rows[2]).toMatchObject({ netCents: -100000, lineTotalCents: -121000 });
     expect(legacyKind('X', 'FAC')).toBe('quote');
     expect(legacyKind('B', 'NCR')).toBe('credit_note');
     expect(parsed.rows[0]).toMatchObject({ docKey: 'A000200008433', kind: 'invoice', totalCents: 1815000, netCents: 1000000, unitCostCents: 600000, currentAccount: true });
-    expect(parsed.rows[6]).toMatchObject({ lineNo: null, customerCode: 99999 });
+    expect(parsed.rows[6]).toMatchObject({ docKey: 'B000500018562', customerCode: 1, kind: 'invoice' });
+    expect(parsed.rows[7]).toMatchObject({ lineNo: null, customerCode: 99999 });
     expect(legacyCodeFromNotes('Cliente #604 importado de GestionFE.')).toBe(604);
   });
 
@@ -63,15 +66,15 @@ describe('Historial de GestionFE', () => {
     const svc = new LegacyHistoryService(ctx);
     const { rows } = tableToLegacyHistoryRows(TABLE);
     const preview = await svc.preview(rows);
-    expect(preview).toMatchObject({ documents: 5, lines: 6, invoices: 3, creditNotes: 1, quotes: 1, linkedDocuments: 4, unlinkedDocuments: 1, linesWithProduct: 3 });
-    expect(preview.salesTotalCents).toBe(1815000 + 1210000 + 100000 - 605000);
+    expect(preview).toMatchObject({ documents: 6, lines: 7, invoices: 4, creditNotes: 1, quotes: 1, linkedDocuments: 4, finalConsumerDocuments: 1, unlinkedDocuments: 1, linesWithProduct: 3 });
+    expect(preview.salesTotalCents).toBe(1815000 + 1210000 + 100000 + 5000000 - 605000);
 
     await svc.commit(rows);
     await svc.commit(rows);
     const count = await db.prepare(`SELECT COUNT(*) AS n FROM legacy_documents`).first<{ n: number }>();
     const lines = await db.prepare(`SELECT COUNT(*) AS n FROM legacy_document_items`).first<{ n: number }>();
-    expect(count!.n).toBe(5);
-    expect(lines!.n).toBe(6);
+    expect(count!.n).toBe(6);
+    expect(lines!.n).toBe(7);
 
     const h = await svc.customerHistory(customerId, true);
     expect(h.hasHistory).toBe(true);

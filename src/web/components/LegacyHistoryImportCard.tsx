@@ -16,6 +16,7 @@ interface Summary {
   debitNotes: number;
   quotes: number;
   linkedDocuments: number;
+  finalConsumerDocuments: number;
   unlinkedDocuments: number;
   unlinkedCodes: number[];
   linesWithProduct: number;
@@ -25,7 +26,7 @@ interface Summary {
 }
 
 const empty = (): Summary => ({
-  rows: 0, documents: 0, lines: 0, invoices: 0, creditNotes: 0, debitNotes: 0, quotes: 0, linkedDocuments: 0,
+  rows: 0, documents: 0, lines: 0, invoices: 0, creditNotes: 0, debitNotes: 0, quotes: 0, linkedDocuments: 0, finalConsumerDocuments: 0,
   unlinkedDocuments: 0, unlinkedCodes: [], linesWithProduct: 0, minDate: null, maxDate: null, salesTotalCents: 0,
 });
 
@@ -41,6 +42,7 @@ function merge(a: Summary, b: Summary): Summary {
     debitNotes: a.debitNotes + b.debitNotes,
     quotes: a.quotes + b.quotes,
     linkedDocuments: a.linkedDocuments + b.linkedDocuments,
+    finalConsumerDocuments: a.finalConsumerDocuments + b.finalConsumerDocuments,
     unlinkedDocuments: a.unlinkedDocuments + b.unlinkedDocuments,
     unlinkedCodes: [...new Set([...a.unlinkedCodes, ...b.unlinkedCodes])].slice(0, 30),
     linesWithProduct: a.linesWithProduct + b.linesWithProduct,
@@ -133,8 +135,9 @@ export const LegacyHistoryImportCard: React.FC = () => {
       <div>
         <h3 className="text-sm font-bold text-slate-900">Historial de clientes desde GestionFE</h3>
         <p className="text-xs text-slate-500">
-          Carga las facturas, notas de crédito y presupuestos (letra X) de cada cliente para verlos en su ficha. Va aparte:
-          no toca la caja, el stock, las cuentas corrientes ni las métricas. Se puede volver a cargar sin duplicar.
+          Carga las facturas, notas de crédito y presupuestos (letra X) para la ficha de cada cliente y las métricas (las ventas
+          a Consumidor Final cuentan solo para las métricas). No toca la caja, el stock ni las cuentas corrientes. Se puede
+          volver a cargar sin duplicar.
         </p>
       </div>
 
@@ -175,14 +178,14 @@ export const LegacyHistoryImportCard: React.FC = () => {
             </li>
             <li>Vendido (facturas menos notas de crédito): {formatARS(s.salesTotalCents)}</li>
             <li>
-              Con cliente del sistema: {n(s.linkedDocuments)}
+              Con cliente del sistema: {n(s.linkedDocuments)} · Consumidor Final: {n(s.finalConsumerDocuments)}
               {s.unlinkedDocuments > 0 &&
                 ` · sin cliente: ${n(s.unlinkedDocuments)} (números de GestionFE ${s.unlinkedCodes.slice(0, 12).join(', ')}${s.unlinkedCodes.length > 12 ? '…' : ''}; se guardan igual)`}
             </li>
             <li>Renglones unidos a un artículo: {n(s.linesWithProduct)} de {n(s.lines)}</li>
             {!result && (skipped.finalConsumer > 0 || skipped.invalid > 0) && (
               <li className="text-slate-500">
-                Se saltean {n(skipped.finalConsumer)} filas de Consumidor Final
+                Se saltean {n(skipped.finalConsumer)} filas de presupuestos a Consumidor Final
                 {skipped.invalid > 0 && ` y ${n(skipped.invalid)} filas con datos que no se pudieron leer`}.
               </li>
             )}

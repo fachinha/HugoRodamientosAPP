@@ -28,6 +28,9 @@ export const LEGACY_HISTORY_COLUMNS = [
 
 const REQUIRED = ['comprobante', 'fecha', 'cliente', 'total'] as const;
 
+/** Cliente genérico de GestionFE para las ventas de mostrador sin ficha. */
+export const FINAL_CONSUMER_CODE = 1;
+
 export type LegacyDocKind = 'invoice' | 'credit_note' | 'debit_note' | 'quote';
 
 export const legacyHistoryRowSchema = z.object({
@@ -90,7 +93,10 @@ const key = (v: unknown) =>
     .trim()
     .replace(/\s+/g, '_');
 
-/** Convierte la tabla leída del CSV en filas para importar. Saltea al cliente 1 (Consumidor Final). */
+/**
+ * Convierte la tabla leída del CSV en filas para importar. Las ventas a Consumidor Final (cliente 1) entran para las
+ * métricas, sin ficha; sus presupuestos (letra X) se saltean.
+ */
 export function tableToLegacyHistoryRows(table: unknown[][]): {
   rows: LegacyHistoryRow[];
   skippedFinalConsumer: number;
@@ -117,11 +123,11 @@ export function tableToLegacyHistoryRows(table: unknown[][]): {
       invalid++;
       continue;
     }
-    if (customerCode === 1) {
+    const letter = cell(r, 'letra').toUpperCase() || docKey.slice(0, 1);
+    if (customerCode === FINAL_CONSUMER_CODE && legacyKind(letter, cell(r, 'tipo')) === 'quote') {
       skippedFinalConsumer++;
       continue;
     }
-    const letter = cell(r, 'letra').toUpperCase() || docKey.slice(0, 1);
     const lineRaw = cell(r, 'renglon');
     const cost = parseLegacyAmount(cell(r, 'costo_unitario'));
     const row = {
