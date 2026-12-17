@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { SearchField, searchButtonClass } from '../components/SearchField';
+import { HorizontalScroll } from '../components/HorizontalScroll';
 import { useSearchParams } from 'react-router';
 import {
   Package,
@@ -269,9 +270,9 @@ export const ProductsPage: React.FC = () => {
             No se encontraron productos con los filtros seleccionados.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <HorizontalScroll>
             <table className="w-full text-left text-xs text-slate-700">
-              <thead className="bg-slate-50 text-slate-500 uppercase font-semibold border-b border-slate-200">
+              <thead className="bg-slate-50 text-slate-500 uppercase font-semibold border-b border-slate-200 sticky top-0 z-10">
                 <tr>
                   <th className="px-4 py-3">SKU / Código</th>
                   <th className="px-4 py-3">Nombre comercial</th>
@@ -454,7 +455,7 @@ export const ProductsPage: React.FC = () => {
                 })}
               </tbody>
             </table>
-          </div>
+          </HorizontalScroll>
         )}
 
         {/* Paginación */}
