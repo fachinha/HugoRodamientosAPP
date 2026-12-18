@@ -1,4 +1,26 @@
 import { z } from 'zod';
+import type { AgingTotals, OpenDocument } from './accountAging';
+
+export interface CustomerAgingItem {
+  customerName: string;
+  customerId: number | null;
+  customerPhone: string | null;
+  balanceCents: number;
+  openCents: number;
+  openDocumentsCount: number;
+  oldestOpenDate: string | null;
+  /** Días del comprobante con saldo más viejo, desde su vencimiento. */
+  oldestDaysPastDue: number | null;
+  aging: AgingTotals;
+}
+
+export interface AccountsAgingReport {
+  today: string;
+  totals: AgingTotals;
+  totalOpenCents: number;
+  customersWithDebt: number;
+  customers: CustomerAgingItem[];
+}
 
 export type AccountMovementType = 'commitment' | 'receipt';
 export type AccountPaymentFormat = 'efectivo' | 'transferencia' | 'cheque' | 'mercado_libre' | 'tarjeta' | 'mixto';
@@ -71,6 +93,16 @@ export const accountReceiptCreateSchema = z.object({
   chequeDueDate: z.string().trim().max(20).nullish(),
   amountCents: z.number().int().min(1, 'El importe del recibo debe ser mayor a 0'),
   notes: z.string().trim().max(1000).nullish(),
+  /** Comprobantes que paga este recibo. Si falta, se aplica solo a los más viejos. */
+  allocations: z
+    .array(
+      z.object({
+        commitmentId: z.number().int().positive(),
+        amountCents: z.number().int().min(1, 'El importe imputado debe ser mayor a 0'),
+      }),
+    )
+    .max(100)
+    .optional(),
 });
 export type AccountReceiptCreateInput = z.infer<typeof accountReceiptCreateSchema>;
 
@@ -250,6 +282,11 @@ export interface Client360Profile {
     plate: string | null;
   }[];
   accountMovements: AccountMovementDetail[];
+  /** Comprobantes con saldo, del más viejo al más nuevo. */
+  openDocuments: OpenDocument[];
+  aging: AgingTotals;
+  /** Plata entregada que no quedó aplicada a ningún comprobante. */
+  unappliedCents: number;
   quotes: ClientQuoteSummaryItem[];
   deposits: CustomerDepositDetail[];
   recentSales: {

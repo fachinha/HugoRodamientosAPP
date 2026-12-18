@@ -17,8 +17,34 @@ import type {
   CutoffBalancesRequest,
   CutoffBalancesResult,
   CutoffBalanceResultRow,
+  AccountsAgingReport,
+  CustomerAgingItem,
 } from '../../shared/current-accounts';
 import { arTodayIso } from '../../shared/time';
+import {
+  allocateLedger,
+  emptyAging,
+  AGING_BUCKETS,
+  type LedgerMovement,
+  type LedgerResult,
+  type ManualAllocation,
+} from '../../shared/accountAging';
+import { formatARS } from '../../shared/money';
+
+function toLedgerMovement(r: any): LedgerMovement {
+  return {
+    id: Number(r.id),
+    type: r.movement_type,
+    amountCents: Number(r.amount_cents),
+    createdAt: r.created_at,
+    promisedPaymentDate: r.promised_payment_date ?? null,
+    saleId: r.sale_id ?? null,
+    movementNumber: r.movement_number,
+    invoiceNumber: r.invoice_number ?? null,
+    remitoNumber: r.remito_number ?? null,
+    itemsSummary: r.items_summary ?? null,
+  };
+}
 
 export class CurrentAccountsService {
   constructor(private ctx: ServiceContext) {}
@@ -152,7 +178,28 @@ export class CurrentAccountsService {
 
     const firstCheque = breakdown.find((b) => b.format === 'cheque');
 
-    const res = await this.ctx.db
+    // Imputación a comprobantes elegidos: se valida contra el saldo actual de cada uno.
+    const wanted = new Map<number, number>();
+    for (const a of input.allocations ?? []) wanted.set(a.commitmentId, (wanted.get(a.commitmentId) ?? 0) + a.amountCents);
+    if (wanted.size > 0) {
+      const allocatedTotal = [...wanted.values()].reduce((acc, v) => acc + v, 0);
+      if (allocatedTotal > totalAmountCents) {
+        throw Errors.badRequest('Lo imputado a los comprobantes supera el importe del recibo.');
+      }
+      const ledger = await this.ledgerForCustomer(resolvedCustomerId, input.customerName);
+      const docs = new Map(ledger.documents.map((d) => [d.commitmentId, d]));
+      for (const [commitmentId, amount] of wanted) {
+        const doc = docs.get(commitmentId);
+        if (!doc) throw Errors.badRequest(`El comprobante #${commitmentId} no es de este cliente.`);
+        if (amount > doc.balanceCents) {
+          throw Errors.badRequest(
+            `Al comprobante ${doc.movementNumber} le quedan ${formatARS(doc.balanceCents)}; no se le puede imputar ${formatARS(amount)}.`,
+          );
+        }
+      }
+    }
+
+    const insertReceipt = this.ctx.db
       .prepare(
         `INSERT INTO customer_account_movements (
           movement_number, customer_id, customer_name, customer_phone, customer_cuit,
@@ -177,18 +224,127 @@ export class CurrentAccountsService {
         input.notes?.trim() || null,
         this.ctx.user.id,
         now,
-      )
-      .run();
+      );
 
-    const id = res.meta.last_row_id;
+    // Recibo e imputaciones en el mismo batch (atómico).
+    const allocationStmts = [...wanted].map(([commitmentId, amount]) =>
+      this.ctx.db
+        .prepare(
+          `INSERT INTO customer_account_allocations (receipt_id, commitment_id, amount_cents, user_id, created_at)
+           SELECT id, ?, ?, ?, ? FROM customer_account_movements WHERE movement_number = ?`,
+        )
+        .bind(commitmentId, amount, this.ctx.user.id, now, movementNumber),
+    );
+    await this.ctx.db.batch([insertReceipt, ...allocationStmts]);
+
+    const created = await this.ctx.db
+      .prepare('SELECT id FROM customer_account_movements WHERE movement_number = ?')
+      .bind(movementNumber)
+      .first<{ id: number }>();
+    const id = Number(created!.id);
     await auditStmt(this.ctx, 'current_account.receipt_create', 'customer_account_movements', id, {
       movementNumber,
       customerName: input.customerName,
       paymentFormat: input.paymentFormat,
       amountCents: totalAmountCents,
+      allocations: [...wanted].map(([commitmentId, amountCents]) => ({ commitmentId, amountCents })),
     }).run();
 
     return (await this.getMovementById(id))!;
+  }
+
+  /** Movimientos e imputaciones de un cliente (por id o por nombre, como la ficha). */
+  async ledgerForCustomer(customerId: number | null | undefined, customerName: string): Promise<LedgerResult> {
+    const rows = await this.ctx.db
+      .prepare(
+        `SELECT id, movement_type, amount_cents, created_at, promised_payment_date, sale_id,
+                movement_number, invoice_number, remito_number, items_summary
+         FROM customer_account_movements
+         WHERE (? IS NOT NULL AND customer_id = ?) OR lower(trim(customer_name)) = lower(trim(?))`,
+      )
+      .bind(customerId ?? null, customerId ?? null, customerName)
+      .all<any>();
+    const movements = (rows.results || []).map(toLedgerMovement);
+    const manual = await this.manualAllocationsFor(movements.filter((m) => m.type === 'receipt').map((m) => m.id));
+    return allocateLedger(movements, manual, arTodayIso());
+  }
+
+  private async manualAllocationsFor(receiptIds: number[]): Promise<ManualAllocation[]> {
+    if (receiptIds.length === 0) return [];
+    const out: ManualAllocation[] = [];
+    for (let i = 0; i < receiptIds.length; i += 90) {
+      const chunk = receiptIds.slice(i, i + 90);
+      const res = await this.ctx.db
+        .prepare(
+          `SELECT receipt_id, commitment_id, amount_cents FROM customer_account_allocations
+           WHERE receipt_id IN (${chunk.map(() => '?').join(',')}) ORDER BY id`,
+        )
+        .bind(...chunk)
+        .all<any>();
+      for (const r of res.results || []) {
+        out.push({ receiptId: Number(r.receipt_id), commitmentId: Number(r.commitment_id), amountCents: Number(r.amount_cents) });
+      }
+    }
+    return out;
+  }
+
+  /** Antigüedad de la deuda por cliente y total (saldo por comprobante, días desde el vencimiento). */
+  async getAgingReport(): Promise<AccountsAgingReport> {
+    const today = arTodayIso();
+    const [movRes, allocRes] = await Promise.all([
+      this.ctx.db
+        .prepare(
+          `SELECT id, lower(trim(customer_name)) AS k, customer_name, customer_id, customer_phone,
+                  movement_type, amount_cents, created_at, promised_payment_date, sale_id,
+                  movement_number, invoice_number, remito_number, items_summary
+           FROM customer_account_movements`,
+        )
+        .all<any>(),
+      this.ctx.db.prepare('SELECT receipt_id, commitment_id, amount_cents FROM customer_account_allocations ORDER BY id').all<any>(),
+    ]);
+
+    const manualByReceipt = new Map<number, ManualAllocation[]>();
+    for (const r of allocRes.results || []) {
+      const a = { receiptId: Number(r.receipt_id), commitmentId: Number(r.commitment_id), amountCents: Number(r.amount_cents) };
+      const list = manualByReceipt.get(a.receiptId) ?? [];
+      list.push(a);
+      manualByReceipt.set(a.receiptId, list);
+    }
+
+    type Group = { name: string; id: number | null; phone: string | null; rows: any[] };
+    const groups = new Map<string, Group>();
+    for (const r of movRes.results || []) {
+      const g: Group = groups.get(r.k) ?? { name: r.customer_name, id: null, phone: null, rows: [] };
+      if (r.customer_id) g.id = Math.max(g.id ?? 0, Number(r.customer_id));
+      if (r.customer_phone) g.phone = r.customer_phone;
+      g.rows.push(r);
+      groups.set(r.k, g);
+    }
+
+    const totals = emptyAging();
+    const customers: CustomerAgingItem[] = [];
+    for (const g of groups.values()) {
+      const movements = g.rows.map(toLedgerMovement);
+      const manual = movements.flatMap((m) => (m.type === 'receipt' ? manualByReceipt.get(m.id) ?? [] : []));
+      const ledger = allocateLedger(movements, manual, today);
+      if (ledger.openDocuments.length === 0) continue;
+      for (const b of AGING_BUCKETS) totals[b] += ledger.aging[b];
+      const oldest = ledger.openDocuments.reduce((max, d) => Math.max(max, d.daysPastDue), Number.NEGATIVE_INFINITY);
+      customers.push({
+        customerName: g.name,
+        customerId: g.id,
+        customerPhone: g.phone,
+        balanceCents: ledger.balanceCents,
+        openCents: ledger.openDocuments.reduce((acc, d) => acc + d.balanceCents, 0),
+        openDocumentsCount: ledger.openDocuments.length,
+        oldestOpenDate: ledger.oldestOpenDate,
+        oldestDaysPastDue: Number.isFinite(oldest) ? oldest : null,
+        aging: ledger.aging,
+      });
+    }
+    customers.sort((a, b) => b.openCents - a.openCents);
+    const totalOpenCents = AGING_BUCKETS.reduce((acc, b) => acc + totals[b], 0);
+    return { today, totals, totalOpenCents, customersWithDebt: customers.length, customers };
   }
 
   async getMovementById(id: number): Promise<AccountMovementDetail | null> {
@@ -1111,6 +1267,13 @@ export class CurrentAccountsService {
     }
     const accountBalanceCents = totalCommitmentsCents - totalReceiptsCents;
 
+    const ledgerMovements = (movRes.results || []).map(toLedgerMovement);
+    const ledger = allocateLedger(
+      ledgerMovements,
+      await this.manualAllocationsFor(ledgerMovements.filter((m) => m.type === 'receipt').map((m) => m.id)),
+      todayIso,
+    );
+
     const overdueReasons: string[] = [];
 
     const quotes: ClientQuoteSummaryItem[] = (quoteRes.results || []).map((q) => {
@@ -1178,6 +1341,9 @@ export class CurrentAccountsService {
         plate: v.plate ?? null,
       })),
       accountMovements,
+      openDocuments: ledger.openDocuments,
+      aging: ledger.aging,
+      unappliedCents: ledger.unappliedCents,
       quotes,
       deposits,
       recentSales: (salesRes.results || []).map((s) => ({

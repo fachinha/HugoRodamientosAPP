@@ -27,6 +27,7 @@ import {
   Car,
   ShoppingCart,
   Scale,
+  Hourglass,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { CustomerNameAutocomplete } from '../components/CustomerNameAutocomplete';
@@ -52,6 +53,8 @@ import { QuotePrintModal } from '../components/QuotePrintModal';
 import { Logo } from '../components/Logo';
 import { CutoffBalancesModal } from '../components/CutoffBalancesModal';
 import { useAuth } from '../context/AuthContext';
+import { AccountsAgingPanel } from '../components/AccountsAgingPanel';
+import { AGING_BUCKETS, AGING_BUCKET_LABELS, formatYmd, type OpenDocument } from '../../shared/accountAging';
 
 interface CurrentAccountsPageProps {
   /** Dentro del POS (pestaña "Clientes y Señas"): sin el título de la página. */
@@ -76,7 +79,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
   const { user } = useAuth();
   const [cutoffOpen, setCutoffOpen] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'clients' | 'overdue' | 'movements' | 'deposits'>('clients');
+  const [activeTab, setActiveTab] = useState<'clients' | 'overdue' | 'aging' | 'movements' | 'deposits'>('clients');
 
   // Directorio unificado de Clientes y Seguimientos Atrasados
   const [loadingDirectory, setLoadingDirectory] = useState(true);
@@ -168,6 +171,31 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
   ]);
   const [recNotes, setRecNotes] = useState('');
   const [savingReceipt, setSavingReceipt] = useState(false);
+  /** Comprobantes con saldo del cliente del recibo, para elegir cuáles paga. */
+  const [recOpenDocs, setRecOpenDocs] = useState<OpenDocument[]>([]);
+  const [recAllocMode, setRecAllocMode] = useState<'auto' | 'manual'>('auto');
+  const [recAllocs, setRecAllocs] = useState<Record<number, string>>({});
+
+  useEffect(() => {
+    if (!receiptModalOpen) return;
+    const name = recCustomerName.trim();
+    if (!recCustomerId && name.length < 3) {
+      setRecOpenDocs([]);
+      return;
+    }
+    const t = setTimeout(async () => {
+      try {
+        const params = new URLSearchParams();
+        if (recCustomerId) params.set('customerId', String(recCustomerId));
+        if (name) params.set('customerName', name);
+        const res = await apiFetch<{ openDocuments: OpenDocument[] }>(`/current-accounts/open-documents?${params.toString()}`);
+        setRecOpenDocs(res.openDocuments || []);
+      } catch {
+        setRecOpenDocs([]);
+      }
+    }, recCustomerId ? 0 : 400);
+    return () => clearTimeout(t);
+  }, [receiptModalOpen, recCustomerId, recCustomerName]);
 
   // Modal: Nueva Seña de Producto a Pedir
   const [depositModalOpen, setDepositModalOpen] = useState(false);
@@ -330,6 +358,9 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
       },
     ]);
     setRecNotes('');
+    setRecOpenDocs([]);
+    setRecAllocMode('auto');
+    setRecAllocs({});
     setReceiptModalOpen(true);
   };
 
@@ -415,6 +446,18 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
     }
 
     const totalCents = parsedBreakdown.reduce((acc, b) => acc + b.amountCents, 0);
+    const allocations: { commitmentId: number; amountCents: number }[] = [];
+    if (recAllocMode === 'manual') {
+      for (const [id, str] of Object.entries(recAllocs)) {
+        const cents = parseMoneyToCents(str);
+        if (cents && cents > 0) allocations.push({ commitmentId: Number(id), amountCents: cents });
+      }
+      const allocated = allocations.reduce((acc, a) => acc + a.amountCents, 0);
+      if (allocated > totalCents) {
+        alert(`Lo imputado (${formatARS(allocated)}) supera el importe del recibo (${formatARS(totalCents)}).`);
+        return;
+      }
+    }
     const primaryFormat: AccountPaymentFormat =
       parsedBreakdown.length > 1 ? 'mixto' : parsedBreakdown[0].format;
     const firstCheque = parsedBreakdown.find((b) => b.format === 'cheque');
@@ -437,6 +480,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
           chequeDueDate: firstCheque?.chequeDueDate || null,
           amountCents: totalCents,
           notes: recNotes.trim() || null,
+          allocations: allocations.length > 0 ? allocations : undefined,
         }),
       });
       setReceiptModalOpen(false);
@@ -696,6 +740,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
             label: `Seguimientos Atrasados (${overdueFollowUps.length})`,
             icon: Clock,
           },
+          { id: 'aging', label: 'Antigüedad de deuda', icon: Hourglass },
           { id: 'movements', label: 'Movimientos Cta. Cte. (CMP / REC)', icon: Wallet },
           { id: 'deposits', label: 'Señas y Encargos (SEN)', icon: PackageCheck },
         ].map((t) => {
@@ -1163,6 +1208,8 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
       )}
 
       {/* PESTAÑA 4: SEÑAS DE PRODUCTOS A PEDIR (SEN) */}
+      {activeTab === 'aging' && <AccountsAgingPanel onOpenCustomer={(id) => openClientProfile(id, 'account')} />}
+
       {activeTab === 'deposits' && (
         <div className="space-y-3">
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-2xs flex flex-col sm:flex-row gap-3 items-center justify-between">
@@ -1494,6 +1541,70 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                   <div className="flex-1 overflow-y-auto p-5 text-xs space-y-4">
                     {profileTab === 'account' && (
                       <div className="space-y-3">
+                        {selectedProfile.openDocuments.length > 0 && (
+                          <div className="border border-amber-200 rounded-xl overflow-hidden">
+                            <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                              <p className="font-bold text-amber-950">Comprobantes con saldo</p>
+                              <div className="flex flex-wrap gap-1.5">
+                                {AGING_BUCKETS.filter((b) => selectedProfile.aging[b] > 0).map((b) => (
+                                  <span key={b} className="px-2 py-0.5 rounded-full bg-white border border-amber-200 text-[10px] font-semibold text-amber-900">
+                                    {AGING_BUCKET_LABELS[b]}: {formatARS(selectedProfile.aging[b])}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-xs text-left">
+                                <thead className="text-slate-500 font-semibold border-b border-slate-100">
+                                  <tr>
+                                    <th className="px-3 py-2">Comprobante</th>
+                                    <th className="px-3 py-2">Fecha</th>
+                                    <th className="px-3 py-2 text-right">Total</th>
+                                    <th className="px-3 py-2 text-right">Pagado</th>
+                                    <th className="px-3 py-2 text-right">Saldo</th>
+                                    <th className="px-3 py-2 text-right">Días</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {selectedProfile.openDocuments.map((d) => (
+                                    <tr key={d.commitmentId}>
+                                      <td className="px-3 py-2">
+                                        <span className="font-mono font-bold text-slate-900">{d.movementNumber}</span>
+                                        {(d.invoiceNumber || d.remitoNumber) && (
+                                          <span className="text-[11px] text-slate-500 block">
+                                            {d.invoiceNumber ? `Fact. ${d.invoiceNumber}` : `Remito ${d.remitoNumber}`}
+                                          </span>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2 whitespace-nowrap text-slate-600">
+                                        {formatYmd(d.date)}
+                                        {d.dueDate !== d.date && (
+                                          <span className="text-[10px] text-amber-800 block">vence {formatYmd(d.dueDate)}</span>
+                                        )}
+                                      </td>
+                                      <td className="px-3 py-2 text-right font-mono whitespace-nowrap">{formatARS(d.totalCents)}</td>
+                                      <td className="px-3 py-2 text-right font-mono whitespace-nowrap text-emerald-700">
+                                        {d.paidCents > 0 ? formatARS(d.paidCents) : '—'}
+                                      </td>
+                                      <td className="px-3 py-2 text-right font-mono font-bold whitespace-nowrap text-rose-700">
+                                        {formatARS(d.balanceCents)}
+                                      </td>
+                                      <td className="px-3 py-2 text-right whitespace-nowrap text-slate-600">
+                                        {d.daysPastDue < 0 ? 'a vencer' : d.daysPastDue}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </div>
+                        )}
+                        {selectedProfile.unappliedCents > 0 && (
+                          <p className="px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-[11px] text-emerald-800">
+                            Tiene {formatARS(selectedProfile.unappliedCents)} a favor: plata entregada que no quedó aplicada a ningún comprobante.
+                            Se descuenta sola del próximo retiro.
+                          </p>
+                        )}
                         {selectedProfile.accountMovements.length === 0 ? (
                           <div className="p-8 text-center text-slate-400 border border-dashed border-slate-200 rounded-xl">
                             Este cliente no registra retiros ni recibos en cuenta corriente.
@@ -2026,6 +2137,71 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
               >
                 + Sumar otro medio de pago en el mismo recibo
               </button>
+              {recOpenDocs.length > 0 && (
+                <div className="p-2.5 border border-amber-200 bg-amber-50/50 rounded-lg space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-semibold text-slate-800">¿Qué comprobantes paga?</p>
+                    <div className="flex gap-1">
+                      {(['auto', 'manual'] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setRecAllocMode(mode)}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border cursor-pointer active:scale-96 transition-all ${
+                            recAllocMode === mode ? 'bg-amber-600 text-white border-amber-600' : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          {mode === 'auto' ? 'Los más viejos' : 'Elegir'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {recAllocMode === 'auto' ? (
+                    <p className="text-[11px] text-slate-600">
+                      Se aplica solo, empezando por el más viejo ({recOpenDocs[0].movementNumber} del {formatYmd(recOpenDocs[0].date)}).
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {recOpenDocs.map((d) => {
+                        const selected = recAllocs[d.commitmentId] !== undefined;
+                        return (
+                          <div key={d.commitmentId} className="flex items-center gap-2">
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              onChange={(e) =>
+                                setRecAllocs((prev) => {
+                                  const next = { ...prev };
+                                  if (e.target.checked) next[d.commitmentId] = String(d.balanceCents / 100);
+                                  else delete next[d.commitmentId];
+                                  return next;
+                                })
+                              }
+                              className="accent-amber-600"
+                            />
+                            <span className="flex-1 min-w-0">
+                              <span className="font-mono font-bold text-slate-900">{d.movementNumber}</span>{' '}
+                              <span className="text-slate-500">
+                                {formatYmd(d.date)}
+                                {d.invoiceNumber ? ` · Fact. ${d.invoiceNumber}` : ''} · saldo {formatARS(d.balanceCents)}
+                              </span>
+                            </span>
+                            {selected && (
+                              <input
+                                type="text"
+                                value={recAllocs[d.commitmentId]}
+                                onChange={(e) => setRecAllocs((prev) => ({ ...prev, [d.commitmentId]: e.target.value }))}
+                                className="w-28 px-2 py-1 border border-slate-300 rounded bg-white font-mono text-right"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                      <p className="text-[11px] text-slate-500">Lo que no imputes se aplica a los más viejos.</p>
+                    </div>
+                  )}
+                </div>
+              )}
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Observaciones</label>
                 <input

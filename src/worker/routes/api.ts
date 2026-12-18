@@ -1368,6 +1368,22 @@ apiRoutes.get('/current-accounts', async (c) => {
   return c.json(data);
 });
 
+apiRoutes.get('/current-accounts/aging', async (c) => {
+  const service = new CurrentAccountsService(createCtx(c));
+  return c.json(await service.getAgingReport());
+});
+
+/** Comprobantes con saldo de un cliente (para imputar un recibo). */
+apiRoutes.get('/current-accounts/open-documents', async (c) => {
+  const idRaw = Number(c.req.query('customerId'));
+  const customerId = Number.isInteger(idRaw) && idRaw > 0 ? idRaw : null;
+  const customerName = (c.req.query('customerName') || '').trim();
+  if (!customerId && !customerName) return c.json({ openDocuments: [], unappliedCents: 0, balanceCents: 0 });
+  const service = new CurrentAccountsService(createCtx(c));
+  const ledger = await service.ledgerForCustomer(customerId, customerName);
+  return c.json({ openDocuments: ledger.openDocuments, unappliedCents: ledger.unappliedCents, balanceCents: ledger.balanceCents });
+});
+
 apiRoutes.post('/current-accounts/commitments', async (c) => {
   const body = parseOrThrow(accountCommitmentCreateSchema, await c.req.json());
   const service = new CurrentAccountsService(createCtx(c));
