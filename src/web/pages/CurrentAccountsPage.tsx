@@ -28,6 +28,7 @@ import {
   ShoppingCart,
   Scale,
   Hourglass,
+  FileStack,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { CustomerNameAutocomplete } from '../components/CustomerNameAutocomplete';
@@ -52,6 +53,7 @@ import { CustomerEditorModal } from '../components/CustomerEditorModal';
 import { QuotePrintModal } from '../components/QuotePrintModal';
 import { Logo } from '../components/Logo';
 import { CutoffBalancesModal } from '../components/CutoffBalancesModal';
+import { CutoffDocumentsModal } from '../components/CutoffDocumentsModal';
 import { useAuth } from '../context/AuthContext';
 import { AccountsAgingPanel } from '../components/AccountsAgingPanel';
 import { AGING_BUCKETS, AGING_BUCKET_LABELS, formatYmd, type OpenDocument } from '../../shared/accountAging';
@@ -78,6 +80,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
   };
   const { user } = useAuth();
   const [cutoffOpen, setCutoffOpen] = useState(false);
+  const [cutoffDocsOpen, setCutoffDocsOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<'clients' | 'overdue' | 'aging' | 'movements' | 'deposits'>('clients');
 
@@ -588,6 +591,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
   return (
     <div className="max-w-7xl mx-auto space-y-5">
       {cutoffOpen && <CutoffBalancesModal onClose={() => setCutoffOpen(false)} onApplied={() => refreshAll()} />}
+      {cutoffDocsOpen && <CutoffDocumentsModal onClose={() => setCutoffDocsOpen(false)} onApplied={() => refreshAll()} />}
       {/* Encabezado directo sin eyebrow tags */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         {!embedded && (
@@ -644,6 +648,17 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
             >
               <Scale className="h-3.5 w-3.5 text-slate-600" />
               <span>Saldos de corte</span>
+            </button>
+          )}
+
+          {user?.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => setCutoffDocsOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-semibold rounded-lg shadow-2xs active:scale-96 transition-all cursor-pointer"
+            >
+              <FileStack className="h-3.5 w-3.5 text-slate-600" />
+              <span>Corte por comprobante</span>
             </button>
           )}
         </div>

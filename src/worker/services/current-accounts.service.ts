@@ -30,6 +30,14 @@ import {
   type ManualAllocation,
 } from '../../shared/accountAging';
 import { formatARS } from '../../shared/money';
+import {
+  cutoffDocumentLabel,
+  type CutoffDocumentRow,
+  type CutoffDocumentsRequest,
+  type CutoffDocumentsResult,
+  type CutoffDocumentsCustomerRow,
+} from '../../shared/cutoffDocuments';
+import { legacyCodeFromNotes, FINAL_CONSUMER_CODE } from '../../shared/legacyHistoryImport';
 
 function toLedgerMovement(r: any): LedgerMovement {
   return {
@@ -636,6 +644,285 @@ export class CurrentAccountsService {
     }
 
     return { committed: input.commit, rows: results, totals: { targetReceivableCents, adjustmentsCount, newCustomers } };
+  }
+
+  /**
+   * Corte por comprobante: carga los comprobantes con saldo de GestionFE10 con su fecha original y reemplaza
+   * los saldos migrados antes (un saldo único por cliente). Los saldos migrados no se borran: cada uno se
+   * cancela con un asiento "ANU-..." imputado a él, así queda la historia y la antigüedad no se mezcla.
+   * Repetirlo no duplica: los comprobantes ya cargados (GFE-...) y los saldos ya anulados se saltean.
+   */
+  async importCutoffDocuments(input: CutoffDocumentsRequest): Promise<CutoffDocumentsResult> {
+    const [y, m, d] = input.cutoffDate.split('-');
+    const label = `${d}/${m}/${y}`;
+    const now = nowIso();
+    const userId = this.ctx.user.id;
+    const nameKey = (s: string) => s.trim().toLowerCase();
+
+    // Clientes del sistema: número de GestionFE (notas "Cliente #N"), CUIT y nombre.
+    const custRes = await this.ctx.db.prepare('SELECT id, name, cuit, notes FROM customers').all<any>();
+    const byCode = new Map<number, { id: number; name: string }>();
+    const byCuit = new Map<string, { id: number; name: string }>();
+    const byName = new Map<string, { id: number; name: string }>();
+    for (const c of custRes.results || []) {
+      const ref = { id: Number(c.id), name: String(c.name) };
+      const code = legacyCodeFromNotes(c.notes);
+      if (code !== null && code !== FINAL_CONSUMER_CODE && (!byCode.has(code) || /importado de GestionFE/i.test(c.notes))) byCode.set(code, ref);
+      const cuit = String(c.cuit || '').replace(/\D/g, '');
+      if (cuit.length === 11 && !byCuit.has(cuit)) byCuit.set(cuit, ref);
+      if (!byName.has(nameKey(ref.name))) byName.set(nameKey(ref.name), ref);
+    }
+
+    // Saldos actuales y movimientos migrados todavía sin anular, por nombre (como los saldos del sistema).
+    const [balRes, migRes, gfeRes] = await Promise.all([
+      this.ctx.db
+        .prepare(
+          `SELECT lower(trim(customer_name)) AS k,
+                  SUM(CASE WHEN movement_type = 'commitment' THEN amount_cents ELSE -amount_cents END) AS b
+           FROM customer_account_movements GROUP BY 1`,
+        )
+        .all<any>(),
+      this.ctx.db
+        .prepare(
+          `SELECT m.id, m.movement_number, m.customer_id, m.customer_name, m.customer_phone, m.customer_cuit,
+                  m.movement_type, m.amount_cents, m.created_at, lower(trim(m.customer_name)) AS k
+           FROM customer_account_movements m
+           WHERE (instr(m.notes, 'Migrado desde Gestión FE10') = 1
+                  OR instr(m.notes, 'Saldo a favor / anticipo en cuenta corriente migrado') = 1
+                  OR instr(m.notes, 'Ajuste de saldo al corte GestionFE10') = 1)
+             AND NOT EXISTS (SELECT 1 FROM customer_account_movements r WHERE r.movement_number = 'ANU-' || m.movement_number)`,
+        )
+        .all<any>(),
+      this.ctx.db.prepare(`SELECT movement_number FROM customer_account_movements WHERE movement_number LIKE 'GFE-%'`).all<any>(),
+    ]);
+    const balances = new Map<string, number>((balRes.results || []).map((r) => [r.k, Number(r.b || 0)]));
+    const migratedByKey = new Map<string, any[]>();
+    for (const r of migRes.results || []) {
+      const list = migratedByKey.get(r.k) ?? [];
+      list.push(r);
+      migratedByKey.set(r.k, list);
+    }
+    const existingGfe = new Set<string>((gfeRes.results || []).map((r) => String(r.movement_number)));
+
+    // Agrupar el archivo por cliente (número de GestionFE o, si falta, nombre).
+    const groups = new Map<string, CutoffDocumentRow[]>();
+    for (const r of input.rows) {
+      const k = r.customerCode !== null ? `#${r.customerCode}` : `n:${nameKey(r.customerName)}`;
+      const list = groups.get(k) ?? [];
+      list.push(r);
+      groups.set(k, list);
+    }
+
+    const movementNumberFor = (r: CutoffDocumentRow) =>
+      `GFE-${[r.docType, r.letter, r.document].filter(Boolean).join('-')}`.replace(/\s+/g, '').slice(0, 60);
+    const migratedNet = (list: any[]) =>
+      list.reduce((acc, mv) => acc + (mv.movement_type === 'commitment' ? Number(mv.amount_cents) : -Number(mv.amount_cents)), 0);
+
+    const customers: CutoffDocumentsCustomerRow[] = [];
+    const handledKeys = new Set<string>();
+    let documents = 0;
+    let excludedDocuments = 0;
+    let importBalanceCents = 0;
+    let replacedMovements = 0;
+    let replacedCents = 0;
+    let newCustomers = 0;
+    let alreadyImported = 0;
+
+    /** Asientos que cancelan los saldos migrados de un cliente (cada uno imputado al que anula). */
+    const reversalStmts = (list: any[]) =>
+      list.flatMap((mv) => {
+        const anu = `ANU-${mv.movement_number}`;
+        const isCommitment = mv.movement_type === 'commitment';
+        const insert = this.ctx.db
+          .prepare(
+            `INSERT INTO customer_account_movements (
+               movement_number, customer_id, customer_name, customer_phone, customer_cuit, movement_type,
+               items_summary, amount_cents, notes, user_id, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            anu,
+            mv.customer_id ?? null,
+            mv.customer_name,
+            mv.customer_phone ?? null,
+            mv.customer_cuit ?? null,
+            isCommitment ? 'receipt' : 'commitment',
+            isCommitment ? null : `Anula saldo a favor migrado ${mv.movement_number}`,
+            Number(mv.amount_cents),
+            `Reemplazado por el corte por comprobante GestionFE10 del ${label} (anula ${mv.movement_number}).`,
+            userId,
+            mv.created_at,
+          );
+        const alloc = this.ctx.db
+          .prepare(
+            `INSERT INTO customer_account_allocations (receipt_id, commitment_id, amount_cents, user_id, created_at)
+             SELECT r.id, c.id, ?, ?, ? FROM customer_account_movements r, customer_account_movements c
+             WHERE r.movement_number = ? AND c.movement_number = ?`,
+          )
+          .bind(Number(mv.amount_cents), userId, now, isCommitment ? anu : mv.movement_number, isCommitment ? mv.movement_number : anu);
+        return [insert, alloc];
+      });
+
+    for (const rows of groups.values()) {
+      const first = rows[0];
+      const cuitDigits = (rows.find((r) => r.cuit)?.cuit || '').replace(/\D/g, '');
+      let customer: { id: number; name: string } | null = null;
+      let matchedBy: CutoffDocumentsCustomerRow['matchedBy'] = 'new';
+      if (first.customerCode !== null && byCode.has(first.customerCode)) {
+        customer = byCode.get(first.customerCode)!;
+        matchedBy = 'code';
+      } else if (cuitDigits.length === 11 && byCuit.has(cuitDigits)) {
+        customer = byCuit.get(cuitDigits)!;
+        matchedBy = 'cuit';
+      } else if (byName.has(nameKey(first.customerName))) {
+        customer = byName.get(nameKey(first.customerName))!;
+        matchedBy = 'name';
+      }
+      const displayName = customer?.name ?? first.customerName;
+      const k = nameKey(displayName);
+      handledKeys.add(k);
+
+      const kept = rows.filter((r) => !(input.excludeBefore && r.date < input.excludeBefore));
+      const excluded = rows.length - kept.length;
+      const fresh = kept.filter((r) => !existingGfe.has(movementNumberFor(r)));
+      alreadyImported += kept.length - fresh.length;
+      const importCents = fresh.reduce((acc, r) => acc + r.balanceCents, 0);
+      const migrated = migratedByKey.get(k) ?? [];
+      const replaced = migratedNet(migrated);
+      const current = balances.get(k) ?? 0;
+
+      documents += fresh.length;
+      excludedDocuments += excluded;
+      importBalanceCents += importCents;
+      replacedMovements += migrated.length;
+      replacedCents += replaced;
+      if (!customer) newCustomers += 1;
+
+      let customerId = customer?.id ?? null;
+      if (input.commit && (fresh.length > 0 || migrated.length > 0)) {
+        if (!customerId) {
+          const ins = await this.ctx.db
+            .prepare(
+              `INSERT INTO customers (name, customer_type, cuit, city, notes, created_at, updated_at)
+               VALUES (?, ?, ?, 'San Carlos de Bariloche', ?, ?, ?)`,
+            )
+            .bind(
+              first.customerName,
+              ['30', '33', '34'].includes(cuitDigits.slice(0, 2)) ? 'empresa' : 'particular',
+              first.cuit ?? null,
+              `${first.customerCode !== null ? `Cliente #${first.customerCode} ` : ''}alta por corte de cuenta corriente GestionFE10 ${label}.`,
+              now,
+              now,
+            )
+            .run();
+          customerId = Number(ins.meta.last_row_id);
+          const ref = { id: customerId, name: first.customerName };
+          byName.set(k, ref);
+          if (first.customerCode !== null) byCode.set(first.customerCode, ref);
+        }
+        const docStmts = fresh.map((r) => {
+          const isDebt = r.balanceCents > 0;
+          const docLabel = cutoffDocumentLabel(r);
+          return this.ctx.db
+            .prepare(
+              `INSERT INTO customer_account_movements (
+                 movement_number, customer_id, customer_name, customer_cuit, movement_type, invoice_number,
+                 promised_payment_date, items_summary, amount_cents, notes, user_id, created_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              movementNumberFor(r),
+              customerId,
+              displayName,
+              r.cuit ?? null,
+              isDebt ? 'commitment' : 'receipt',
+              docLabel.slice(0, 60),
+              isDebt && r.dueDate && r.dueDate > r.date ? r.dueDate : null,
+              isDebt
+                ? `Saldo al corte GestionFE10 ${label} de ${docLabel}: total ${formatARS(r.totalCents)}, pagado ${formatARS(r.paidCents)}`.slice(0, 1000)
+                : null,
+              Math.abs(r.balanceCents),
+              (isDebt
+                ? r.notes
+                : `Saldo a favor al corte GestionFE10 ${label} (${docLabel})${r.notes ? `. ${r.notes}` : ''}`
+              )?.slice(0, 1000) ?? null,
+              userId,
+              `${r.date}T15:00:00.000Z`,
+            );
+        });
+        const audit = auditStmt(this.ctx, 'current_account.cutoff_documents', 'customers', customerId, {
+          cutoffDate: input.cutoffDate,
+          documents: fresh.length,
+          importCents,
+          replacedMovements: migrated.length,
+          replacedCents: replaced,
+        });
+        await this.ctx.db.batch([...reversalStmts(migrated), ...docStmts, audit]);
+      }
+
+      customers.push({
+        name: displayName,
+        customerCode: first.customerCode,
+        matchedCustomerId: customerId,
+        matchedBy,
+        currentBalanceCents: current,
+        replacedCents: replaced,
+        documents: fresh.length,
+        excludedDocuments: excluded,
+        importBalanceCents: importCents,
+        resultingBalanceCents: current - replaced + importCents,
+      });
+    }
+
+    // Clientes con saldo migrado que no figuran en el archivo: en GestionFE están en cero.
+    let clearedCustomers = 0;
+    for (const [k, migrated] of migratedByKey) {
+      if (handledKeys.has(k)) continue;
+      const replaced = migratedNet(migrated);
+      const current = balances.get(k) ?? 0;
+      clearedCustomers += 1;
+      replacedMovements += migrated.length;
+      replacedCents += replaced;
+      if (input.commit) {
+        await this.ctx.db.batch([
+          ...reversalStmts(migrated),
+          auditStmt(this.ctx, 'current_account.cutoff_documents', 'customers', migrated[0].customer_id ?? null, {
+            cutoffDate: input.cutoffDate,
+            documents: 0,
+            replacedMovements: migrated.length,
+            replacedCents: replaced,
+          }),
+        ]);
+      }
+      customers.push({
+        name: migrated[0].customer_name,
+        customerCode: null,
+        matchedCustomerId: migrated[0].customer_id ?? null,
+        matchedBy: 'name',
+        currentBalanceCents: current,
+        replacedCents: replaced,
+        documents: 0,
+        excludedDocuments: 0,
+        importBalanceCents: 0,
+        resultingBalanceCents: current - replaced,
+      });
+    }
+
+    customers.sort((a, b) => Math.abs(b.resultingBalanceCents - b.currentBalanceCents) - Math.abs(a.resultingBalanceCents - a.currentBalanceCents));
+    return {
+      committed: input.commit,
+      customers,
+      totals: {
+        documents,
+        excludedDocuments,
+        importBalanceCents,
+        replacedMovements,
+        replacedCents,
+        newCustomers,
+        clearedCustomers,
+        alreadyImported,
+      },
+    };
   }
 
   /**

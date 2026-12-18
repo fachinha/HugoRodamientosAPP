@@ -50,6 +50,7 @@ import { QuotesService } from '../services/quotes.service';
 import { ArcaService, resolveArcaConfig } from '../services/arca.service';
 import { arcaInvoiceRequestSchema, isValidCuit, normalizeCuit, formatCuit } from '../../shared/arca';
 import { cutoffBalancesRequestSchema } from '../../shared/current-accounts';
+import { cutoffDocumentsRequestSchema } from '../../shared/cutoffDocuments';
 import { CashService } from '../services/cash.service';
 import { cashCloseSchema } from '../../shared/cash';
 import { OfflineService } from '../services/offline.service';
@@ -1395,6 +1396,12 @@ apiRoutes.post('/current-accounts/cutoff-balances', requireAdmin, async (c) => {
   const body = parseOrThrow(cutoffBalancesRequestSchema, await c.req.json());
   const service = new CurrentAccountsService(createCtx(c));
   return c.json(await service.reconcileCutoffBalances(body));
+});
+
+apiRoutes.post('/current-accounts/cutoff-documents', requireAdmin, async (c) => {
+  const body = parseOrThrow(cutoffDocumentsRequestSchema, await c.req.json());
+  const service = new CurrentAccountsService(createCtx(c));
+  return c.json(await service.importCutoffDocuments(body));
 });
 
 apiRoutes.post('/current-accounts/receipts', async (c) => {
