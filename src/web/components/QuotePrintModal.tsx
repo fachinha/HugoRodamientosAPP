@@ -22,7 +22,7 @@ import {
   buildWhatsAppQuoteMessage,
   buildEmailQuoteBody,
   buildMailtoQuoteUrl,
-  buildGmailComposeQuoteUrl, hasQuoteVehicle, issuerTaxLine, itemVatNote, quoteTaxNote, quoteVatLines } from '../../shared/quotes';
+  buildGmailComposeQuoteUrl, customerFacingSellerName, hasQuoteVehicle, issuerTaxLine, itemVatNote, quoteTaxNote, quoteVatLines } from '../../shared/quotes';
 
 interface QuotePrintModalProps {
   quote: QuoteDetail | null;
@@ -518,7 +518,9 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
             </div>
             <div className="text-right">
               <div className="border-t border-slate-400 w-48 mb-1 ml-auto"></div>
-              <p className="font-semibold text-slate-700">{quote.userName}</p>
+              {customerFacingSellerName(quote.userName) && (
+                <p className="font-semibold text-slate-700">{customerFacingSellerName(quote.userName)}</p>
+              )}
               <p>Hugo Repuestos Bariloche</p>
             </div>
           </div>

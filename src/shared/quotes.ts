@@ -1,6 +1,7 @@
 import { arTodayIso } from './time';
 import { z } from 'zod';
 import { formatARS } from './money';
+import { ROLE_PRESETS } from './roles';
 
 export type QuoteStatus = 'draft' | 'sent' | 'accepted' | 'rejected' | 'expired' | 'converted';
 export type FollowUpStatus = 'pending' | 'following' | 'accredited' | 'not_viable';
@@ -25,6 +26,21 @@ export const VAT_RATES = [21, 10.5, 0] as const;
 export const vatRateSchema = z
   .number()
   .refine((v) => [0, 10.5, 21, 27].includes(v), 'Alícuota de IVA inválida (21, 10,5, 27 o 0).');
+
+/**
+ * Nombre del vendedor para mostrarle al cliente. Las cuentas compartidas del local se llaman como el
+ * puesto ("Dueño", "Caja"...): ese nombre no se muestra en el presupuesto, solo el de una persona.
+ */
+export function customerFacingSellerName(userName: string | null | undefined): string | null {
+  const name = (userName ?? '').trim();
+  if (!name) return null;
+  const generic = new Set(
+    [...Object.values(ROLE_PRESETS).map((p) => p.label), 'Dueno', 'Vendedor', 'Administrador', 'Admin'].map((l) =>
+      l.toLowerCase(),
+    ),
+  );
+  return generic.has(name.toLowerCase()) ? null : name;
+}
 
 export function formatVatRate(rate: number): string {
   return `${String(rate).replace('.', ',')} %`;
@@ -408,8 +424,7 @@ export function buildWhatsAppQuoteMessage(quote: QuoteDetail): string {
 
 🧾 *Comprobante Interno de Presupuesto N° ${quote.quoteNumber}*
 🔖 *Seguimiento:* ${segNum}
-${vehicleLine}👤 *Asesor:* ${quote.userName}
-📅 *Fecha:* ${quote.createdAt.slice(0, 10)} (Validez: ${quote.validDays} días corridos · hasta ${quote.validUntil})
+${vehicleLine}${customerFacingSellerName(quote.userName) ? `👤 *Asesor:* ${customerFacingSellerName(quote.userName)}\n` : ''}📅 *Fecha:* ${quote.createdAt.slice(0, 10)} (Validez: ${quote.validDays} días corridos · hasta ${quote.validUntil})
 
 📦 *Detalle de repuestos cotizados:*
 ${itemsList}
