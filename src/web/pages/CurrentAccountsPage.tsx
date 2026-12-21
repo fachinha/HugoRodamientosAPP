@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { SearchField, searchButtonClass } from '../components/SearchField';
 import { useNavigate } from 'react-router';
 import {
@@ -2270,8 +2271,9 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
 
       {/* MODAL IMPRESIÓN COMPROMISO / RECIBO */}
       {printMovement && (
-        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-lg w-full p-6 space-y-5">
+        createPortal(
+        <div className="print-voucher-portal fixed inset-0 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="print-voucher-card bg-white rounded-xl shadow-2xl border border-slate-200 max-w-lg w-full p-6 space-y-5">
             <div className="flex items-start justify-between border-b border-slate-200 pb-4">
               <div className="flex items-center gap-3">
                 <Logo className="h-10 w-10" />
@@ -2326,13 +2328,16 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
+        )
       )}
 
       {/* MODAL IMPRESIÓN SEÑA */}
       {printDeposit && (
-        <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-lg w-full p-6 space-y-5">
+        createPortal(
+        <div className="print-voucher-portal fixed inset-0 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
+          <div className="print-voucher-card bg-white rounded-xl shadow-2xl border border-slate-200 max-w-lg w-full p-6 space-y-5">
             <div className="flex items-start justify-between border-b border-slate-200 pb-4">
               <div className="flex items-center gap-3">
                 <Logo className="h-10 w-10" />
@@ -2379,7 +2384,9 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
+        )
       )}
     </div>
   );

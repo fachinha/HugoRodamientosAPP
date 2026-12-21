@@ -80,6 +80,11 @@
   animation: rh-pop-in 120ms ease-out;
 }
 
+/* Hoja sin margen para los comprobantes de cuenta corriente: así el navegador no imprime su encabezado. */
+@page voucher {
+  margin: 0;
+}
+
 @layer base {
   /* Estilos para impresión de comprobantes internos (recortado estrictamente desde HUGO REPUESTOS hacia abajo) */
   @media print {
@@ -89,6 +94,29 @@
     }
     body:has(#quote-voucher-print-portal) > *:not(#quote-voucher-print-portal) {
       display: none !important;
+    }
+    /* Comprobantes de cuenta corriente (compromiso, recibo, seña): solo el recuadro, sin la pantalla de
+       atrás y sin el encabezado del navegador (fecha, título y dirección van en el margen de la hoja,
+       que acá es 0; el margen queda adentro del recuadro). */
+    body:has(.print-voucher-portal) > *:not(.print-voucher-portal) {
+      display: none !important;
+    }
+    .print-voucher-portal {
+      position: static !important;
+      display: block !important;
+      padding: 0 !important;
+      background: none !important;
+      backdrop-filter: none !important;
+      overflow: visible !important;
+      page: voucher;
+    }
+    .print-voucher-card {
+      max-width: 150mm !important;
+      margin: 12mm auto 0 !important;
+      box-shadow: none !important;
+      border-radius: 0 !important;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
     }
     .no-print {
       display: none !important;
