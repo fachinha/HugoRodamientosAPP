@@ -33,7 +33,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { CustomerNameAutocomplete } from '../components/CustomerNameAutocomplete';
-import { formatARS, parseMoneyToCents } from '../../shared/money';
+import { centsToInput, formatARS, parseMoneyToCents } from '../../shared/money';
 import { formatDate } from '../../shared/time';
 import { formatWhatsAppPhone, type QuoteDetail } from '../../shared/quotes';
 import {
@@ -429,6 +429,11 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
     }
   };
 
+  /** Importe del recibo según los medios de pago cargados. */
+  const receiptTotalCents = recLines.reduce((acc, l) => acc + (parseMoneyToCents(l.amountStr) ?? 0), 0);
+  /** Lo imputado a mano a comprobantes. */
+  const receiptAllocatedCents = Object.values(recAllocs).reduce((acc, str) => acc + (parseMoneyToCents(str) ?? 0), 0);
+
   const handleCreateReceipt = async (e: React.FormEvent) => {
     e.preventDefault();
     const parsedBreakdown: PaymentBreakdownLine[] = [];
@@ -460,7 +465,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
       }
       const allocated = allocations.reduce((acc, a) => acc + a.amountCents, 0);
       if (allocated > totalCents) {
-        alert(`Lo imputado (${formatARS(allocated)}) supera el importe del recibo (${formatARS(totalCents)}).`);
+        alert(`Lo imputado a las facturas (${formatARS(allocated)}) supera el importe del recibo (${formatARS(totalCents)}). Bajá el importe al lado de cada factura elegida.`);
         return;
       }
     }
@@ -2085,8 +2090,15 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                               onChange={(e) =>
                                 setRecAllocs((prev) => {
                                   const next = { ...prev };
-                                  if (e.target.checked) next[d.commitmentId] = String(d.balanceCents / 100);
-                                  else delete next[d.commitmentId];
+                                  if (e.target.checked) {
+                                    // Propone lo que queda del recibo sin imputar, sin pasarse del saldo de la factura.
+                                    const others = Object.entries(prev).reduce(
+                                      (acc, [id, str]) => acc + (Number(id) === d.commitmentId ? 0 : parseMoneyToCents(str) ?? 0),
+                                      0,
+                                    );
+                                    const left = receiptTotalCents > 0 ? Math.max(0, receiptTotalCents - others) : d.balanceCents;
+                                    next[d.commitmentId] = centsToInput(Math.min(d.balanceCents, left));
+                                  } else delete next[d.commitmentId];
                                   return next;
                                 })
                               }
@@ -2110,6 +2122,20 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                           </div>
                         );
                       })}
+                      {Object.keys(recAllocs).length > 0 && (
+                        <p
+                          className={`text-[11px] font-semibold ${
+                            receiptAllocatedCents > receiptTotalCents ? 'text-rose-700' : 'text-slate-700'
+                          }`}
+                        >
+                          Imputado {formatARS(receiptAllocatedCents)} de {formatARS(receiptTotalCents)}
+                          {receiptAllocatedCents > receiptTotalCents
+                            ? ': bajá lo imputado o subí el importe del recibo.'
+                            : receiptTotalCents > receiptAllocatedCents
+                              ? ` · ${formatARS(receiptTotalCents - receiptAllocatedCents)} se aplican a los más viejos.`
+                              : ''}
+                        </p>
+                      )}
                       <p className="text-[11px] text-slate-500">Lo que no imputes se aplica a los más viejos.</p>
                     </div>
                   )}
