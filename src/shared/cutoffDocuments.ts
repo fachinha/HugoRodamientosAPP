@@ -66,6 +66,8 @@ export interface CutoffDocumentsResult {
     /** Clientes con saldo migrado que no están en el archivo: quedan en cero. */
     clearedCustomers: number;
     alreadyImported: number;
+    /** Clientes que no se llegaron a guardar en este pedido (aplicar de nuevo hasta que dé 0). */
+    remainingCustomers: number;
   };
 }
 

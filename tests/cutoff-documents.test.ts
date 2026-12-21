@@ -114,6 +114,44 @@ describe('Corte de cuenta corriente por comprobante', () => {
       const again = await svc.importCutoffDocuments(request(true));
       expect(again.totals).toMatchObject({ documents: 0, alreadyImported: 3, replacedMovements: 0, newCustomers: 0 });
       expect((await svc.ledgerForCustomer(null, 'Taller Uno')).balanceCents).toBe(5600000);
+      expect(again.totals.remainingCustomers).toBe(0);
+    });
+
+    it('con muchos clientes guarda por partes, avisa cuántos faltan y al repetir termina sin duplicar', async () => {
+      const lines: string[] = [];
+      for (let i = 0; i < 60; i++) {
+        const code = 5000 + i;
+        lines.push(`X00010009${String(i).padStart(4, '0')},FAC,X,2026-11-10,2026-12-10,${code},Cliente Lote ${i},0,1,1000.00,0.00,1000.00,0,,`);
+        lines.push(`X00010008${String(i).padStart(4, '0')},FAC,X,2026-11-11,2026-12-11,${code},Cliente Lote ${i},0,1,500.00,0.00,500.00,0,,`);
+      }
+      const big = cutoffDocumentsRequestSchema.parse({
+        cutoffDate: '2026-12-21',
+        excludeBefore: null,
+        commit: true,
+        rows: tableToCutoffDocuments(csv(lines)).rows,
+      });
+
+      const first = await svc.importCutoffDocuments(big);
+      expect(first.totals.remainingCustomers).toBeGreaterThan(0);
+
+      let rounds = 1;
+      let res = first;
+      while (res.totals.remainingCustomers > 0 && rounds < 20) {
+        res = await svc.importCutoffDocuments(big);
+        rounds += 1;
+      }
+      expect(res.totals.remainingCustomers).toBe(0);
+      expect(rounds).toBeGreaterThan(1);
+
+      const check = await svc.importCutoffDocuments({ ...big, commit: false });
+      expect(check.totals).toMatchObject({ documents: 0, alreadyImported: 120, newCustomers: 0 });
+
+      const n = await db
+        .prepare(`SELECT COUNT(*) AS n, SUM(amount_cents) AS total FROM customer_account_movements WHERE customer_name LIKE 'Cliente Lote %'`)
+        .first<{ n: number; total: number }>();
+      expect(n).toMatchObject({ n: 120, total: 60 * 150000 });
+      const custs = await db.prepare(`SELECT COUNT(*) AS n FROM customers WHERE name LIKE 'Cliente Lote %'`).first<{ n: number }>();
+      expect(custs!.n).toBe(60);
     });
   });
 });

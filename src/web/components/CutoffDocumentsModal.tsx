@@ -35,6 +35,8 @@ export const CutoffDocumentsModal: React.FC<{ onClose: () => void; onApplied: ()
   const [preview, setPreview] = useState<CutoffDocumentsResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
+  const [appliedSummary, setAppliedSummary] = useState<string | null>(null);
 
   const onFile = async (file: File) => {
     setError(null);
@@ -62,16 +64,47 @@ export const CutoffDocumentsModal: React.FC<{ onClose: () => void; onApplied: ()
     }
     setBusy(true);
     setError(null);
-    try {
-      const res = await apiFetch<CutoffDocumentsResult>('/current-accounts/cutoff-documents', {
+    setAppliedSummary(null);
+    const call = (doCommit: boolean) =>
+      apiFetch<CutoffDocumentsResult>('/current-accounts/cutoff-documents', {
         method: 'POST',
-        body: JSON.stringify({ cutoffDate, excludeBefore: excludeBefore || null, commit, rows }),
+        body: JSON.stringify({ cutoffDate, excludeBefore: excludeBefore || null, commit: doCommit, rows }),
       });
-      setPreview(res);
-      if (commit) onApplied();
+    try {
+      if (!commit) {
+        setPreview(await call(false));
+        return;
+      }
+      // El servidor guarda por partes: se repite hasta que no falte ningún cliente (repetir no duplica).
+      let documents = 0;
+      let replaced = 0;
+      let steps = 0;
+      let res = await call(true);
+      for (;;) {
+        steps += 1;
+        documents += res.totals.documents;
+        replaced += res.totals.replacedMovements;
+        if (res.totals.remainingCustomers <= 0) break;
+        if (steps >= 40) throw new Error('El corte no terminó de guardarse. Tocá "Aplicar corte" de nuevo: lo que ya se guardó no se duplica.');
+        setProgress(`Guardando por partes… faltan ${res.totals.remainingCustomers} clientes.`);
+        res = await call(true);
+      }
+      setProgress('Verificando…');
+      const check = await call(false);
+      setPreview({ ...check, committed: true });
+      const pendingAfter = check.totals.documents + check.totals.replacedMovements;
+      if (pendingAfter > 0) {
+        setError(`Quedaron ${check.totals.documents} comprobantes y ${check.totals.replacedMovements} saldos sin procesar. Tocá "Aplicar corte" de nuevo.`);
+      } else {
+        setAppliedSummary(
+          `Corte aplicado completo: se cargaron ${documents} comprobantes y se anularon ${replaced} saldos migrados${steps > 1 ? ` (en ${steps} partes)` : ''}. No queda nada pendiente.`,
+        );
+      }
+      onApplied();
     } catch (e) {
-      setError(e instanceof ApiClientError ? e.message : 'No se pudo procesar el archivo.');
+      setError(e instanceof ApiClientError || e instanceof Error ? e.message : 'No se pudo procesar el archivo.');
     } finally {
+      setProgress(null);
       setBusy(false);
     }
   };
@@ -132,12 +165,19 @@ export const CutoffDocumentsModal: React.FC<{ onClose: () => void; onApplied: ()
             </p>
           )}
 
+          {progress && (
+            <p className="flex items-center gap-2 text-xs text-slate-600">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              {progress}
+            </p>
+          )}
+
           {preview && (
             <div className="space-y-2">
               <div className={`flex items-start gap-2 p-3 rounded-xl text-xs ${preview.committed ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900'}`}>
                 {preview.committed ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <AlertTriangle className="h-4 w-4 shrink-0" />}
                 <div className="space-y-0.5">
-                  <p className="font-semibold">{preview.committed ? 'Corte aplicado.' : 'Vista previa, todavía no se guardó nada.'}</p>
+                  <p className="font-semibold">{preview.committed ? (appliedSummary ?? 'Corte aplicado.') : 'Vista previa, todavía no se guardó nada.'}</p>
                   <p>
                     Se cargan {preview.totals.documents} comprobantes por {formatARS(preview.totals.importBalanceCents)}
                     {preview.totals.excludedDocuments > 0 && ` (${preview.totals.excludedDocuments} quedan afuera por la fecha)`}

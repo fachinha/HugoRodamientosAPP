@@ -763,6 +763,30 @@ export class CurrentAccountsService {
         return [insert, alloc];
       });
 
+    // Escritura en lotes: en producción cada batch es un pedido HTTP a Turso y Cloudflare limita cuántos
+    // hace cada request. Se juntan los asientos de varios clientes (sin partir un cliente entre dos lotes;
+    // cada batch es transaccional) y, si se agota el tope, se devuelve cuántos clientes faltan.
+    const STATEMENTS_PER_BATCH = 150;
+    const MAX_WRITE_REQUESTS = 30;
+    let writeRequests = 0;
+    let remainingCustomers = 0;
+    let pending: D1PreparedStatement[] = [];
+    const flush = async () => {
+      if (pending.length === 0) return;
+      const stmts = pending;
+      pending = [];
+      writeRequests += 1;
+      await this.ctx.db.batch(stmts);
+    };
+    /** Encola los asientos de un cliente; false si ya no entran en este pedido. */
+    const enqueue = async (stmts: D1PreparedStatement[]): Promise<boolean> => {
+      if (pending.length > 0 && pending.length + stmts.length > STATEMENTS_PER_BATCH) await flush();
+      if (writeRequests >= MAX_WRITE_REQUESTS) return false;
+      pending.push(...stmts);
+      return true;
+    };
+    const hasBudget = () => writeRequests + (pending.length > 0 ? 1 : 0) < MAX_WRITE_REQUESTS;
+
     for (const rows of groups.values()) {
       const first = rows[0];
       const cuitDigits = (rows.find((r) => r.cuit)?.cuit || '').replace(/\D/g, '');
@@ -799,8 +823,15 @@ export class CurrentAccountsService {
       if (!customer) newCustomers += 1;
 
       let customerId = customer?.id ?? null;
-      if (input.commit && (fresh.length > 0 || migrated.length > 0)) {
+      let writeThisCustomer = input.commit && (fresh.length > 0 || migrated.length > 0);
+      if (writeThisCustomer && !hasBudget()) {
+        writeThisCustomer = false;
+        remainingCustomers += 1;
+      }
+      if (writeThisCustomer) {
         if (!customerId) {
+          await flush();
+          writeRequests += 1;
           const ins = await this.ctx.db
             .prepare(
               `INSERT INTO customers (name, customer_type, cuit, city, notes, created_at, updated_at)
@@ -857,7 +888,7 @@ export class CurrentAccountsService {
           replacedMovements: migrated.length,
           replacedCents: replaced,
         });
-        await this.ctx.db.batch([...reversalStmts(migrated), ...docStmts, audit]);
+        if (!(await enqueue([...reversalStmts(migrated), ...docStmts, audit]))) remainingCustomers += 1;
       }
 
       customers.push({
@@ -884,15 +915,18 @@ export class CurrentAccountsService {
       replacedMovements += migrated.length;
       replacedCents += replaced;
       if (input.commit) {
-        await this.ctx.db.batch([
-          ...reversalStmts(migrated),
-          auditStmt(this.ctx, 'current_account.cutoff_documents', 'customers', migrated[0].customer_id ?? null, {
-            cutoffDate: input.cutoffDate,
-            documents: 0,
-            replacedMovements: migrated.length,
-            replacedCents: replaced,
-          }),
-        ]);
+        const ok =
+          hasBudget() &&
+          (await enqueue([
+            ...reversalStmts(migrated),
+            auditStmt(this.ctx, 'current_account.cutoff_documents', 'customers', migrated[0].customer_id ?? null, {
+              cutoffDate: input.cutoffDate,
+              documents: 0,
+              replacedMovements: migrated.length,
+              replacedCents: replaced,
+            }),
+          ]));
+        if (!ok) remainingCustomers += 1;
       }
       customers.push({
         name: migrated[0].customer_name,
@@ -908,6 +942,8 @@ export class CurrentAccountsService {
       });
     }
 
+    if (input.commit) await flush();
+
     customers.sort((a, b) => Math.abs(b.resultingBalanceCents - b.currentBalanceCents) - Math.abs(a.resultingBalanceCents - a.currentBalanceCents));
     return {
       committed: input.commit,
@@ -921,6 +957,7 @@ export class CurrentAccountsService {
         newCustomers,
         clearedCustomers,
         alreadyImported,
+        remainingCustomers,
       },
     };
   }
