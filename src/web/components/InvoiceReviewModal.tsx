@@ -552,14 +552,14 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
     if (matched) applySupplierDiscounts(matched as SupplierDiscountConfig);
   };
 
-  /** Recalcula el descuento de cada renglón según el proveedor y la marca del artículo. */
+  /** Actualiza el descuento sugerido de cada renglón según el proveedor y la marca del artículo. */
   const applySupplierDiscounts = (cfg: SupplierDiscountConfig | null) => {
     setItems((prev) =>
       prev.map((it) => {
         if (it.lineType === 'charge') return it;
+        // Solo se actualiza la sugerencia: el descuento del renglón lo carga quien revisa la factura.
         const d = supplierDiscountFor(cfg, it.newBrand || it.brand || it.matchedProductBrand);
-        const next = { ...it, supplierDiscountPct: d.pct, supplierDiscountLabel: d.label || null };
-        return { ...next, ...recalculatePricingForCost(next, it.netUnitCostCents, true) };
+        return { ...it, supplierDiscountSuggestedPct: d.pct, supplierDiscountLabel: d.label || null };
       }),
     );
   };
@@ -1713,6 +1713,18 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                             className="w-14 px-1 py-0.5 border border-slate-300 rounded text-right font-mono"
                           />
                           <span className="text-slate-500">%</span>
+                          {(item.supplierDiscountSuggestedPct ?? 0) > 0 &&
+                            (item.supplierDiscountPct ?? 0) !== item.supplierDiscountSuggestedPct &&
+                            !isSkipped && (
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateRowDiscount(item.id, item.supplierDiscountSuggestedPct ?? 0)}
+                                title={item.supplierDiscountLabel ? `Descuento configurado: ${item.supplierDiscountLabel}` : 'Descuento configurado para el proveedor'}
+                                className="ml-1 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-slate-600 hover:border-orange-300 hover:text-orange-700 cursor-pointer active:scale-96"
+                              >
+                                Usar {item.supplierDiscountSuggestedPct} %
+                              </button>
+                            )}
                         </div>
                       )}
                       {(item.supplierDiscountPct ?? 0) > 0 && (

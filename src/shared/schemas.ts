@@ -542,6 +542,8 @@ export interface InvoiceMatchedItem extends InvoiceParsedItem {
   /** Descuento del proveedor que no figura en la factura (factura × pago), en %. */
   supplierDiscountPct?: number;
   supplierDiscountLabel?: string | null;
+  /** Descuento configurado para el proveedor o la marca: se sugiere, pero el renglón arranca en 0. */
+  supplierDiscountSuggestedPct?: number;
   matchedProductBrand?: string | null;
 }
 

@@ -24,7 +24,7 @@ describe('Descuentos de proveedor (tabla del local)', () => {
     expect(suggestedSalePriceCents(100000, 50)).toBe(181500);
   });
 
-  it('la factura por foto guarda el costo con el descuento del proveedor y sugiere el precio', async () => {
+  it('la factura por foto arranca el descuento en 0, lo sugiere y guarda el costo con el que se carga a mano', async () => {
     await db.prepare(`INSERT OR IGNORE INTO users (username, display_name, password_hash, role) VALUES ('dsc_seed', 'Seed', 'x', 'admin')`).run();
     const u = await db.prepare(`SELECT id FROM users WHERE username = 'dsc_seed'`).first<{ id: number }>();
     await db
@@ -48,9 +48,10 @@ describe('Descuentos de proveedor (tabla del local)', () => {
     } as any);
     expect(parsed.pricingMarginPct).toBe(48);
     const [skf, nuevo] = parsed.items;
+    // El descuento arranca en 0 (lo carga quien revisa); el configurado queda sugerido:
     // SKF (marca del artículo) 68 %; el resto, 55 % general.
-    expect(skf).toMatchObject({ supplierDiscountPct: 68, suggestedPriceCents: suggestedSalePriceCents(32000) });
-    expect(nuevo).toMatchObject({ supplierDiscountPct: 55, newCostCents: 90000, suggestedPriceCents: suggestedSalePriceCents(90000) });
+    expect(skf).toMatchObject({ supplierDiscountPct: 0, supplierDiscountSuggestedPct: 68, suggestedPriceCents: suggestedSalePriceCents(100000) });
+    expect(nuevo).toMatchObject({ supplierDiscountPct: 0, supplierDiscountSuggestedPct: 55, newCostCents: 200000, suggestedPriceCents: suggestedSalePriceCents(200000) });
 
     await svc.confirmIntake({
       idempotencyKey: 'dsc_invoice_0001',
@@ -62,13 +63,13 @@ describe('Descuentos de proveedor (tabla del local)', () => {
       taxCents: 63000,
       totalCents: 363000,
       items: [
-        { action: 'update_stock', supplierCode: 'DSC-SKF', quantity: 1, netUnitCostCents: 100000, productId: skf.matchedProductId, updatePrice: true, newPriceCents: skf.suggestedPriceCents, saveAlias: false, supplierDiscountPct: 68 },
+        { action: 'update_stock', supplierCode: 'DSC-SKF', quantity: 1, netUnitCostCents: 100000, productId: skf.matchedProductId, updatePrice: true, newPriceCents: suggestedSalePriceCents(32000), saveAlias: false, supplierDiscountPct: 68 },
         {
           action: 'create_and_stock',
           supplierCode: 'DSC-NUEVO',
           quantity: 1,
           netUnitCostCents: 200000,
-          newProduct: { sku: 'DSC-NUEVO', name: 'RETEN', brand: 'SABO', priceCents: nuevo.suggestedPriceCents!, costCents: 90000 },
+          newProduct: { sku: 'DSC-NUEVO', name: 'RETEN', brand: 'SABO', priceCents: suggestedSalePriceCents(90000), costCents: 90000 },
           updatePrice: false,
           saveAlias: true,
           supplierDiscountPct: 55,

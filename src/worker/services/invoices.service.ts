@@ -376,10 +376,13 @@ export class InvoicesService {
         }
       }
 
+      // El descuento del proveedor arranca en 0 y lo carga a mano quien revisa la factura (pedido de Lucas,
+      // 21/12/2026); el configurado para el proveedor o la marca queda como sugerencia.
       const disc = supplierDiscountFor(discountCfg, item.brand || matchedProduct?.brand);
-      const discountedCost = applySupplierDiscount(item.netUnitCostCents, disc.pct);
+      const discountedCost = item.netUnitCostCents;
       const discountInfo = {
-        supplierDiscountPct: disc.pct,
+        supplierDiscountPct: 0,
+        supplierDiscountSuggestedPct: disc.pct,
         supplierDiscountLabel: disc.label || null,
         matchedProductBrand: matchedProduct?.brand ?? null,
       };
