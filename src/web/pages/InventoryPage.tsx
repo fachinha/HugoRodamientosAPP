@@ -379,10 +379,7 @@ export const InventoryPage: React.FC = () => {
       {/* Encabezado y acciones */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 tracking-tight">Gestión de Inventario</h2>
-          <p className="text-xs text-slate-500">
-            Carga de mercadería, ajustes auditados con motivo y control de existencias.
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Inventario</h1>
         </div>
 
         {isAdmin && (
@@ -390,10 +387,10 @@ export const InventoryPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setInvoiceUploaderOpen(true)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-lg shadow-xs transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer active:scale-96"
             >
               <Sparkles className="h-4 w-4" />
-              <span>Cargar Factura (PDF / Foto IA)</span>
+              <span>Cargar factura de compra</span>
             </button>
             <button
               type="button"
@@ -401,9 +398,9 @@ export const InventoryPage: React.FC = () => {
                 resetForm();
                 setEntryModalOpen(true);
               }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg shadow-xs transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-sm font-medium rounded-lg transition-colors cursor-pointer active:scale-96"
             >
-              <PlusCircle className="h-4 w-4" />
+              <PlusCircle className="h-4 w-4 text-slate-400" />
               <span>Entrada manual</span>
             </button>
             <button
@@ -412,10 +409,10 @@ export const InventoryPage: React.FC = () => {
                 resetForm();
                 setAdjustModalOpen(true);
               }}
-              className="inline-flex items-center gap-2 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold rounded-lg shadow-xs transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-sm font-medium rounded-lg transition-colors cursor-pointer active:scale-96"
             >
-              <Sliders className="h-4 w-4 text-orange-600" />
-              <span>Ajuste manual (+/−)</span>
+              <Sliders className="h-4 w-4 text-slate-400" />
+              <span>Ajuste de stock</span>
             </button>
           </div>
         )}

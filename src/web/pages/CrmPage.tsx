@@ -152,12 +152,7 @@ export const CrmPage: React.FC = () => {
       {/* Encabezado */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <h2 className="text-xl font-bold text-slate-900 tracking-tight">Métricas y clientes</h2>
-          </div>
-          <p className="text-xs text-slate-500">
-            Ventas por mes, repuestos que más venden y dejan, precios para revisar, clientes fieles y directorio de clientes.
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Métricas</h1>
         </div>
 
         {activeTab === 'customers' && (

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { MoreMenu } from '../components/ui/MoreMenu';
 import { SearchField, searchButtonClass } from '../components/SearchField';
 import { useSearchParams } from 'react-router';
 import {
@@ -759,18 +760,24 @@ export const ReplenishmentPage: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-5">
-      {/* Encabezado Principal */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 no-print">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 tracking-tight">
-            Pedidos a Proveedores y Recepción de Mercadería
-          </h2>
-          <p className="text-xs text-slate-500">
-            Escaneá o buscá productos por código o código de barras, compará precios reales entre proveedores, registrá quién pide y confirmá la llegada. El stock entra al cargar la factura de compra en Inventario.
-          </p>
-        </div>
-
+      {/* Encabezado: título y acciones; el directorio de proveedores vive en su pestaña */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 no-print">
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Pedidos a proveedores</h1>
         <div className="flex flex-wrap items-center gap-2">
+          <MoreMenu
+            items={[
+              { label: 'Agregar proveedor', icon: Plus, onClick: openNewSupplierModal },
+              {
+                label: 'Actualizar la pantalla',
+                icon: RefreshCw,
+                hint: 'Volver a traer faltantes y pedidos',
+                onClick: () => {
+                  fetchBoard();
+                  fetchOrders();
+                },
+              },
+            ]}
+          />
           {isAdmin && (
             <button
               type="button"
@@ -778,155 +785,62 @@ export const ReplenishmentPage: React.FC = () => {
                 setPriceUpdaterSupplierId(null);
                 setPriceUpdaterOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-orange-600 hover:bg-orange-700 hover:-translate-y-0.5 text-white text-xs font-bold rounded-lg shadow-xs cursor-pointer active:scale-96 transition-all"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 active:scale-96 transition cursor-pointer"
             >
-              <Sparkles className="h-4 w-4" />
-              <span>Actualizar Precios con IA</span>
+              <Sparkles className="h-4 w-4 text-orange-600" />
+              Actualizar precios con IA
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={openNewSupplierModal}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 hover:-translate-y-0.5 text-white text-xs font-bold rounded-lg shadow-2xs cursor-pointer active:scale-96 transition-all"
-          >
-            <Plus className="h-4 w-4 text-orange-400" />
-            <span>Agregar Proveedor</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              fetchBoard();
-              fetchOrders();
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 hover:-translate-y-0.5 text-slate-700 border border-slate-300 text-xs font-bold rounded-lg cursor-pointer active:scale-96 transition-all"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
-            <span>Actualizar</span>
-          </button>
         </div>
       </div>
 
-      {/* Sección rápida: Qué Proveedores Hay Registrados */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs space-y-3 no-print">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">
-              Proveedores Registrados en el Sistema ({activePartsSuppliers.length})
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              Catálogos vinculados, porcentaje de flete y demora estimada de entrega a Bariloche. Tocá cualquiera para editar su ficha.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setActiveTab('suppliers')}
-            className="text-xs font-bold text-orange-600 hover:text-orange-700 cursor-pointer self-start sm:self-auto"
-          >
-            Ver directorio completo ({suppliers.length}) →
-          </button>
-        </div>
-
-        <div className="flex gap-2.5 overflow-x-auto pb-1">
-          {activePartsSuppliers.slice(0, 14).map((s) => (
+      <div className="flex flex-wrap gap-x-1 border-b border-slate-200 no-print">
+        {(
+          [
+            {
+              id: 'board',
+              label: selectedItemsCount > 0 ? `Armar pedido (${selectedItemsCount})` : 'Armar pedido',
+              icon: PackagePlus,
+              extra: null,
+            },
+            {
+              id: 'orders',
+              label: `Pedidos y llegadas (${orders.length})`,
+              icon: Truck,
+              extra: pendingArrivalOrdersCount > 0 ? `${pendingArrivalOrdersCount} en camino` : null,
+            },
+            { id: 'suppliers', label: `Proveedores (${suppliers.length})`, icon: Building2, extra: null },
+          ] as const
+        ).map((t) => {
+          const active = activeTab === t.id;
+          return (
             <button
-              key={s.id}
+              key={t.id}
               type="button"
-              onClick={() => openEditSupplierModal(s)}
-              className="shrink-0 w-52 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-orange-50/60 hover:border-orange-300 text-left transition-all cursor-pointer active:scale-96"
+              onClick={() => setActiveTab(t.id)}
+              className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
+                active ? 'border-orange-600 text-slate-900' : 'border-transparent text-slate-500 hover:text-slate-900'
+              }`}
             >
-              <div className="flex items-center justify-between gap-1">
-                <span className="font-bold text-xs text-slate-900 truncate">
-                  {s.legacyCode ? `[${s.legacyCode}] ` : ''}
-                  {s.name}
-                </span>
-                <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 shrink-0">
-                  {s.leadTimeDays <= 2 ? '24/48hs' : `${s.leadTimeDays}d`}
-                </span>
-              </div>
-              <p className="text-[10px] text-slate-500 truncate mt-1">
-                {s.city} · {s.brandsSupplied || 'Repuestos y rodamientos'}
-              </p>
-              <div className="flex items-center justify-between mt-1.5 pt-1.5 border-t border-slate-200/80 text-[10px]">
-                <span className="font-semibold text-orange-700">
-                  {(s.productsCount || 0).toLocaleString('es-AR')} art.
-                </span>
-                <span className="font-mono text-slate-600">
-                  {s.freightFixedCents && s.freightFixedCents > 0
-                    ? `Flete ${formatARS(s.freightFixedCents)}`
-                    : `Flete +${s.freightPct}%`}
-                </span>
-              </div>
+              <t.icon className={`h-4 w-4 ${active ? 'text-orange-600' : 'text-slate-400'}`} />
+              {t.label}
+              {t.extra && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">{t.extra}</span>}
             </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Pestañas de Trabajo */}
-      <div className="flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-xl border border-slate-200 shadow-2xs no-print">
-        <button
-          type="button"
-          onClick={() => setActiveTab('board')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer active:scale-96 transition-all ${
-            activeTab === 'board'
-              ? 'bg-orange-600 text-white shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <PackagePlus className="h-4 w-4" />
-          <span>
-            Armar Pedido ({selectedItemsCount > 0 ? `${selectedItemsCount} seleccionados` : 'Por Producto / Código'})
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('orders')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer active:scale-96 transition-all ${
-            activeTab === 'orders'
-              ? 'bg-slate-900 text-white shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Truck className="h-4 w-4" />
-          <span>Pedidos y Llegadas ({orders.length})</span>
-          {pendingArrivalOrdersCount > 0 && (
-            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-amber-400 text-slate-950">
-              {pendingArrivalOrdersCount} en camino
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('suppliers')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer active:scale-96 transition-all ${
-            activeTab === 'suppliers'
-              ? 'bg-slate-900 text-white shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Building2 className="h-4 w-4" />
-          <span>Directorio de Proveedores ({suppliers.length})</span>
-        </button>
+          );
+        })}
       </div>
 
       {/* PESTAÑA 1: Armar Pedido estilo POS + Comparador Multi-Proveedor */}
       {activeTab === 'board' && (
         <div className="space-y-4 no-print">
           {/* BUSCADOR Y LECTOR DE CÓDIGO DE BARRAS TIPO PUNTO DE VENTA */}
-          <div className="bg-slate-900 text-white rounded-xl p-4 sm:p-5 shadow-md space-y-3 border border-slate-800">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <Barcode className="h-4 w-4 text-orange-400" />
-                  <span>Buscar o Escanear Producto para Pedir (Estilo Punto de Venta)</span>
-                </h3>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  Escaneá el código de barras o escribí el código técnico / SKU. El sistema detecta automáticamente de qué proveedor es y lo compara con todos los proveedores que lo trabajan.
-                </p>
-              </div>
+          <div className="bg-white rounded-xl p-4 border border-slate-200 space-y-3">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <Barcode className="h-4 w-4 text-slate-400" />
+                Agregá lo que hay que pedir
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">Escaneá o escribí el código: el sistema lo compara entre todos los proveedores que lo trabajan.</p>
             </div>
 
             <form onSubmit={handlePosSubmit} className="flex flex-col sm:flex-row gap-2">
@@ -959,12 +873,12 @@ export const ReplenishmentPage: React.FC = () => {
               <div
                 className={`px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between gap-2 ${
                   posFeedback.type === 'ok'
-                    ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-200'
-                    : 'bg-amber-500/20 border border-amber-500/40 text-amber-200'
+                    ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                    : 'bg-amber-50 border border-amber-200 text-amber-900'
                 }`}
               >
                 <span>{posFeedback.text}</span>
-                <button type="button" onClick={() => setPosFeedback(null)} className="text-slate-300 hover:text-white">
+                <button type="button" onClick={() => setPosFeedback(null)} className="text-slate-400 hover:text-slate-700">
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>

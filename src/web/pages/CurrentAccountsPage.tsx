@@ -56,6 +56,8 @@ import { CutoffBalancesModal } from '../components/CutoffBalancesModal';
 import { CutoffDocumentsModal } from '../components/CutoffDocumentsModal';
 import { useAuth } from '../context/AuthContext';
 import { AccountsAgingPanel } from '../components/AccountsAgingPanel';
+import { MoreMenu } from '../components/ui/MoreMenu';
+import { StatStrip } from '../components/ui/StatStrip';
 import { AGING_BUCKETS, AGING_BUCKET_LABELS, formatYmd, type OpenDocument } from '../../shared/accountAging';
 
 interface CurrentAccountsPageProps {
@@ -592,172 +594,73 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
     <div className="max-w-7xl mx-auto space-y-5">
       {cutoffOpen && <CutoffBalancesModal onClose={() => setCutoffOpen(false)} onApplied={() => refreshAll()} />}
       {cutoffDocsOpen && <CutoffDocumentsModal onClose={() => setCutoffDocsOpen(false)} onApplied={() => refreshAll()} />}
-      {/* Encabezado directo sin eyebrow tags */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-        {!embedded && (
-          <div>
-            <h1 className="text-xl font-bold text-slate-900 tracking-tight">Clientes</h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Padrón y fichas integrales de clientes: cuenta corriente, presupuestos emitidos, señas y control de seguimientos atrasados.
-            </p>
-          </div>
-        )}
-
+      {/* Encabezado: una acción principal, cobrar a mano y el resto en "Más" */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        {!embedded ? <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Clientes</h1> : <span />}
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleOpenNewCustomer}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold rounded-lg shadow-xs hover:-translate-y-0.5 active:scale-96 transition-all cursor-pointer"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Nuevo Cliente</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleOpenCommitmentFor()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold rounded-lg shadow-2xs active:scale-96 transition-all cursor-pointer"
-          >
-            <FileCheck className="h-3.5 w-3.5 text-amber-400" />
-            <span>Retiro Cta. Cte.</span>
-          </button>
-
+          <MoreMenu
+            items={[
+              { label: 'Nueva seña', icon: PackageCheck, hint: 'Encargo con adelanto del cliente', onClick: () => handleOpenDepositFor() },
+              { label: 'Retiro en cuenta corriente', icon: FileCheck, hint: 'Se lleva mercadería y paga después', onClick: () => handleOpenCommitmentFor() },
+              { label: 'Saldos de corte', icon: Scale, hint: 'Ajustar el saldo de cada cliente', onClick: () => setCutoffOpen(true), hidden: user?.role !== 'admin' },
+              { label: 'Corte por comprobante', icon: FileStack, hint: 'Cargar los comprobantes con saldo', onClick: () => setCutoffDocsOpen(true), hidden: user?.role !== 'admin' },
+            ]}
+          />
           <button
             type="button"
             onClick={() => handleOpenReceiptFor()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg shadow-2xs active:scale-96 transition-all cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 active:scale-96 transition cursor-pointer"
           >
-            <Receipt className="h-3.5 w-3.5" />
-            <span>Emitir Recibo</span>
+            <Receipt className="h-4 w-4 text-slate-400" />
+            Cobrar cuenta corriente
           </button>
-
           <button
             type="button"
-            onClick={() => handleOpenDepositFor()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-semibold rounded-lg shadow-2xs active:scale-96 transition-all cursor-pointer"
+            onClick={handleOpenNewCustomer}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-700 active:scale-96 transition cursor-pointer"
           >
-            <PackageCheck className="h-3.5 w-3.5 text-orange-600" />
-            <span>Nueva Seña</span>
+            <Plus className="h-4 w-4" />
+            Nuevo cliente
           </button>
-
-          {user?.role === 'admin' && (
-            <button
-              type="button"
-              onClick={() => setCutoffOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-semibold rounded-lg shadow-2xs active:scale-96 transition-all cursor-pointer"
-            >
-              <Scale className="h-3.5 w-3.5 text-slate-600" />
-              <span>Saldos de corte</span>
-            </button>
-          )}
-
-          {user?.role === 'admin' && (
-            <button
-              type="button"
-              onClick={() => setCutoffDocsOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-semibold rounded-lg shadow-2xs active:scale-96 transition-all cursor-pointer"
-            >
-              <FileStack className="h-3.5 w-3.5 text-slate-600" />
-              <span>Corte por comprobante</span>
-            </button>
-          )}
         </div>
       </div>
 
-      {/* Tarjetas de Indicadores Clave */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
-          <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-            Clientes Registrados
-          </p>
-          <p className="text-2xl font-black text-slate-900 mt-1">
-            {directorySummary.totalClients.toLocaleString('es-AR')}
-          </p>
-          <p className="text-[11px] text-slate-400 mt-0.5">Fichas activas con historial</p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('overdue')}
-          className={`text-left rounded-xl p-4 border shadow-2xs transition-all cursor-pointer active:scale-96 ${
-            overdueFollowUps.length > 0
-              ? 'bg-rose-50/70 border-rose-300 hover:bg-rose-50'
-              : 'bg-white border-slate-200 hover:bg-slate-50'
-          }`}
-        >
-          <p className="text-[11px] font-bold text-rose-700 uppercase tracking-wider flex items-center gap-1.5">
-            <Clock className="h-3.5 w-3.5 text-rose-600" />
-            <span>Seguimientos Atrasados</span>
-          </p>
-          <p className="text-2xl font-black text-rose-800 mt-1">{overdueFollowUps.length}</p>
-          <p className="text-[11px] text-rose-700 font-medium mt-0.5">
-            {overdueFollowUps.length > 0
-              ? 'Presupuestos o encargos sin confirmar retiro'
-              : 'Todo al día sin atrasos'}
-          </p>
-        </button>
-
-        <div className="bg-white border border-amber-200 rounded-xl p-4 shadow-2xs">
-          <p className="text-[11px] font-semibold text-amber-800 uppercase tracking-wider">
-            Saldo a Cobrar (Cta. Cte.)
-          </p>
-          <p className="text-2xl font-black text-slate-900 font-mono mt-1">
-            {formatARS(directorySummary.totalReceivableCents)}
-          </p>
-          <p className="text-[11px] text-amber-800 font-medium mt-0.5">
-            {directorySummary.customersWithDebtCount} cliente(s) con saldo deudor
-          </p>
-        </div>
-
-        <div className="bg-white border border-sky-200 rounded-xl p-4 shadow-2xs">
-          <p className="text-[11px] font-semibold text-sky-800 uppercase tracking-wider">
-            Presupuestos y Señas Activas
-          </p>
-          <p className="text-2xl font-black text-sky-900 mt-1">
-            {directorySummary.openQuotesCount + directorySummary.activeDepositsCount}
-          </p>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            {directorySummary.openQuotesCount} presupuesto(s) · {directorySummary.activeDepositsCount} seña(s)
-          </p>
-        </div>
-      </div>
-
-      {/* Aviso destacado si hay clientes con presupuestos viejos sin retirar */}
-      {overdueFollowUps.length > 0 && activeTab !== 'overdue' && (
-        <div className="bg-rose-50 border border-rose-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold text-rose-950">
-                Hay {overdueFollowUps.length} seguimiento(s) atrasado(s) pendientes de confirmación
-              </p>
-              <p className="text-rose-800 mt-0.5">
-                Incluye presupuestos hechos hace días donde todavía no se confirmó que el cliente retiró los productos, señas llegadas o compromisos vencidos.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setActiveTab('overdue')}
-            className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-lg shrink-0 cursor-pointer active:scale-96 transition-all"
-          >
-            Revisar atrasados ({overdueFollowUps.length})
-          </button>
-        </div>
-      )}
+      <StatStrip
+        items={[
+          { label: 'Clientes', value: directorySummary.totalClients.toLocaleString('es-AR') },
+          {
+            label: 'Seguimientos atrasados',
+            value: overdueFollowUps.length,
+            tone: overdueFollowUps.length > 0 ? 'alert' : 'default',
+            detail: overdueFollowUps.length > 0 ? 'Tocá para revisarlos' : 'Todo al día',
+            onClick: () => setActiveTab('overdue'),
+          },
+          {
+            label: 'A cobrar en cuenta corriente',
+            value: formatARS(directorySummary.totalReceivableCents),
+            detail: `${directorySummary.customersWithDebtCount} cliente(s) con saldo`,
+            onClick: () => setActiveTab('aging'),
+          },
+          {
+            label: 'Presupuestos y señas activos',
+            value: directorySummary.openQuotesCount + directorySummary.activeDepositsCount,
+            detail: `${directorySummary.openQuotesCount} presupuesto(s) · ${directorySummary.activeDepositsCount} seña(s)`,
+          },
+        ]}
+      />
 
       {/* Pestañas principales del módulo Clientes */}
-      <div className="flex flex-wrap gap-1.5 p-1 bg-slate-200/70 rounded-xl border border-slate-200 w-fit">
+      <div className="flex flex-wrap gap-x-1 border-b border-slate-200">
         {[
-          { id: 'clients', label: `Directorio y Fichas (${directorySummary.totalClients})`, icon: Users },
+          { id: 'clients', label: 'Directorio', icon: Users },
           {
             id: 'overdue',
-            label: `Seguimientos Atrasados (${overdueFollowUps.length})`,
+            label: overdueFollowUps.length > 0 ? `Atrasados (${overdueFollowUps.length})` : 'Atrasados',
             icon: Clock,
           },
           { id: 'aging', label: 'Antigüedad de deuda', icon: Hourglass },
-          { id: 'movements', label: 'Movimientos Cta. Cte. (CMP / REC)', icon: Wallet },
-          { id: 'deposits', label: 'Señas y Encargos (SEN)', icon: PackageCheck },
+          { id: 'movements', label: 'Movimientos', icon: Wallet },
+          { id: 'deposits', label: 'Señas y encargos', icon: PackageCheck },
         ].map((t) => {
           const Icon = t.icon;
           const active = activeTab === t.id;
@@ -766,13 +669,11 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
               key={t.id}
               type="button"
               onClick={() => setActiveTab(t.id as any)}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 cursor-pointer transition-all active:scale-96 ${
-                active
-                  ? 'bg-white text-slate-900 shadow-2xs font-bold'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+              className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
+                active ? 'border-orange-600 text-slate-900' : 'border-transparent text-slate-500 hover:text-slate-900'
               }`}
             >
-              <Icon className={`h-4 w-4 ${t.id === 'overdue' && overdueFollowUps.length > 0 ? 'text-rose-600' : 'text-orange-600'}`} />
+              <Icon className={`h-4 w-4 ${t.id === 'overdue' && overdueFollowUps.length > 0 ? 'text-rose-600' : active ? 'text-orange-600' : 'text-slate-400'}`} />
               <span>{t.label}</span>
             </button>
           );
@@ -848,15 +749,15 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-50 text-slate-500 uppercase font-semibold border-b border-slate-200">
+                <table className="w-full text-sm text-left">
+                  <thead className="bg-slate-50 text-xs text-slate-500 font-medium border-b border-slate-200">
                     <tr>
-                      <th className="px-4 py-3">Cliente / Contacto</th>
-                      <th className="px-4 py-3 text-right">Saldo Cuenta Corriente</th>
+                      <th className="px-4 py-3">Cliente</th>
+                      <th className="px-4 py-3 text-right">Cuenta corriente</th>
                       <th className="px-4 py-3 text-center">Presupuestos</th>
                       <th className="px-4 py-3 text-center">Señas</th>
-                      <th className="px-4 py-3">Estado de Seguimiento</th>
-                      <th className="px-4 py-3 text-right">Acciones</th>
+                      <th className="px-4 py-3">Seguimiento</th>
+                      <th className="px-4 py-3"><span className="sr-only">Acciones</span></th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -870,14 +771,14 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-2">
                             {c.customerType === 'empresa' ? (
-                              <Building2 className="h-4 w-4 text-indigo-600 shrink-0" />
+                              <Building2 className="h-4 w-4 text-slate-400 shrink-0" />
                             ) : (
                               <User className="h-4 w-4 text-slate-400 shrink-0" />
                             )}
                             <button
                               type="button"
                               onClick={() => openClientProfile(c.id)}
-                              className="font-bold text-slate-900 hover:text-orange-600 hover:underline text-left cursor-pointer"
+                              className="font-semibold text-slate-900 hover:text-orange-600 text-left cursor-pointer"
                             >
                               {c.name}
                             </button>
@@ -904,23 +805,19 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                           </div>
                         </td>
 
-                        <td className="px-4 py-3 text-right whitespace-nowrap font-mono">
+                        <td className="px-4 py-3 text-right whitespace-nowrap tabular">
                           {c.accountBalanceCents > 0 ? (
                             <div>
-                              <span className="font-black text-rose-700 block">
-                                Debe {formatARS(c.accountBalanceCents)}
-                              </span>
-                              <span className="text-[10px] text-slate-400">Cuenta corriente</span>
+                              <span className="font-semibold text-slate-900 block">{formatARS(c.accountBalanceCents)}</span>
+                              <span className="text-[11px] text-rose-600">Debe</span>
                             </div>
                           ) : c.accountBalanceCents < 0 ? (
                             <div>
-                              <span className="font-black text-emerald-700 block">
-                                A favor {formatARS(Math.abs(c.accountBalanceCents))}
-                              </span>
-                              <span className="text-[10px] text-slate-400">Saldo entregado</span>
+                              <span className="font-semibold text-slate-900 block">{formatARS(Math.abs(c.accountBalanceCents))}</span>
+                              <span className="text-[11px] text-emerald-600">A favor</span>
                             </div>
                           ) : (
-                            <span className="text-slate-400 font-medium">$ 0,00</span>
+                            <span className="text-slate-300">—</span>
                           )}
                         </td>
 
@@ -983,15 +880,15 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                             <button
                               type="button"
                               onClick={() => openClientProfile(c.id)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold cursor-pointer active:scale-96 transition-all"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-medium cursor-pointer active:scale-96 transition-all"
                             >
-                              <Eye className="h-3.5 w-3.5" />
-                              <span>Ver Ficha</span>
+                              <Eye className="h-3.5 w-3.5 text-slate-400" />
+                              <span>Ficha</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => navigate(`/quotes?newForCustomerId=${c.id}`)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-orange-50 hover:bg-orange-600 text-orange-800 hover:text-white border border-orange-200 rounded-lg text-[11px] font-semibold cursor-pointer active:scale-96 transition-all"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-slate-500 hover:text-orange-700 hover:bg-orange-50 rounded-lg text-xs font-medium cursor-pointer active:scale-96 transition-all"
                               title="Hacer presupuesto para este cliente"
                             >
                               <FileText className="h-3.5 w-3.5" />
@@ -1277,7 +1174,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                       <th className="px-4 py-3">Repuesto Encargado</th>
                       <th className="px-4 py-3 text-right">Seña / Saldo</th>
                       <th className="px-4 py-3">Estado</th>
-                      <th className="px-4 py-3 text-right">Acciones</th>
+                      <th className="px-4 py-3"><span className="sr-only">Acciones</span></th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">

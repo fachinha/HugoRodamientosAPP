@@ -398,12 +398,8 @@ export const SupplierCatalogsPage: React.FC = () => {
       {/* Encabezado directo sin eyebrow tags */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight">
-            Catálogos Técnicos y Buscador de Equivalencias
-          </h1>
-          <p className="text-xs text-slate-500 mt-1">
-            Buscá palabras en cualquier orden (de izquierda a derecha o al revés, sin importar comas ni espacios) en Alfa Rodamientos, Chivilcoy, Bramco, Icepar, Magnum, Arcore e Iturria.
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Catálogos técnicos</h1>
+          <p className="mt-1 text-sm text-slate-500">Buscá en cualquier orden en los catálogos de Alfa, Chivilcoy, Bramco, Icepar, Magnum, Arcore e Iturria.</p>
         </div>
 
         {/* Selector de Pestañas */}
@@ -413,13 +409,13 @@ export const SupplierCatalogsPage: React.FC = () => {
             onClick={() => setActiveTab('pdf')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 transition-all active:scale-96 cursor-pointer ${
               activeTab === 'pdf'
-                ? 'bg-white text-blue-700 shadow-2xs'
+                ? 'bg-white text-slate-900 shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
             }`}
           >
-            <BookOpen className="h-4 w-4 text-blue-600" />
+            <BookOpen className="h-4 w-4 text-slate-400" />
             <span>Visor PDF (Ctrl+H)</span>
-            <span className="px-1.5 py-0.5 bg-blue-100 text-blue-800 text-[10px] font-bold rounded-full">
+            <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 text-[10px] font-semibold rounded-full">
               {pdfCountLabel}
             </span>
           </button>
@@ -429,7 +425,7 @@ export const SupplierCatalogsPage: React.FC = () => {
             onClick={() => setActiveTab('ai')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 transition-all active:scale-96 cursor-pointer ${
               activeTab === 'ai'
-                ? 'bg-white text-orange-700 shadow-2xs'
+                ? 'bg-white text-slate-900 shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
             }`}
           >
@@ -442,7 +438,7 @@ export const SupplierCatalogsPage: React.FC = () => {
             onClick={() => setActiveTab('database')}
             className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2 transition-all active:scale-96 cursor-pointer ${
               activeTab === 'database'
-                ? 'bg-white text-blue-700 shadow-2xs'
+                ? 'bg-white text-slate-900 shadow-2xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
             }`}
           >

@@ -75,10 +75,8 @@ export const MovementsPage: React.FC = () => {
     <div className="max-w-7xl mx-auto space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 tracking-tight">Historial de Movimientos de Stock</h2>
-          <p className="text-xs text-slate-500">
-            Registro de auditoría inmutable de todas las entradas, salidas, ventas y ajustes ({total} registros).
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Movimientos</h1>
+          <p className="mt-1 text-sm text-slate-500">{total.toLocaleString('es-AR')} registros</p>
         </div>
 
         {isAdmin && (

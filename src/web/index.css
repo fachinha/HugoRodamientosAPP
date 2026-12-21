@@ -12,6 +12,72 @@
   --color-brand-800: #9e1c03;
   --color-brand-900: #801b08;
   --color-brand-950: #460900;
+
+  /*
+   * Design system Hugo Repuestos.
+   * Un solo color de acento: el rojo anaranjado del logo. Todo lo que en el código usa "orange-*"
+   * toma la paleta de la marca, así no conviven dos naranjas distintos.
+   */
+  --color-orange-50: #fff5f0;
+  --color-orange-100: #ffe8df;
+  --color-orange-200: #ffd3c2;
+  --color-orange-300: #ffb194;
+  --color-orange-400: #ff7d52;
+  --color-orange-500: #ff3500;
+  --color-orange-600: #ea2b00;
+  --color-orange-700: #c42000;
+  --color-orange-800: #9e1c03;
+  --color-orange-900: #801b08;
+  --color-orange-950: #460900;
+
+  /* Tipografía: Inter si está instalada, si no la del sistema (sin descargas: la app abre sin internet). */
+  --font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, ui-monospace, monospace;
+
+  /* Superficies y bordes */
+  --color-canvas: #f4f5f7;
+  --color-sidebar: #0f1115;
+  --color-sidebar-hover: #1a1d23;
+  --radius-card: 0.75rem;
+}
+
+@layer base {
+  html {
+    font-feature-settings: 'cv11', 'ss01';
+  }
+  /* Foco visible y consistente para trabajar con teclado */
+  :where(button, a, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 2px;
+  }
+  /* Importes alineados en tablas y totales */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  ::selection {
+    background: var(--color-brand-100);
+    color: var(--color-brand-950);
+  }
+}
+
+/* Barra de desplazamiento discreta en la barra lateral */
+.nav-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #2a2e36 transparent;
+}
+
+@keyframes rh-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-pop-in {
+  animation: rh-pop-in 120ms ease-out;
 }
 
 @layer base {

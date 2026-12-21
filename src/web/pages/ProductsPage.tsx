@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { SearchField, searchButtonClass } from '../components/SearchField';
-import { HorizontalScroll } from '../components/HorizontalScroll';
 import { useSearchParams } from 'react-router';
 import {
   Package,
@@ -128,21 +127,19 @@ export const ProductsPage: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto space-y-5">
       {/* Encabezado */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 tracking-tight">Catálogo de Productos</h2>
-          <p className="text-xs text-slate-500">
-            Control centralizado de rulemanes, rodamientos, sellos y repuestos ({total} en total).
-          </p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex items-baseline gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Productos</h1>
+          <span className="text-sm text-slate-500 tabular">{total.toLocaleString('es-AR')} artículos</span>
         </div>
         {isAdmin && (
           <button
             type="button"
             onClick={() => setCreateModalOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold rounded-lg shadow-xs transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-700 active:scale-96 transition cursor-pointer"
           >
             <Plus className="h-4 w-4" />
-            <span>Nuevo producto</span>
+            Nuevo producto
           </button>
         )}
       </div>
@@ -164,7 +161,7 @@ export const ProductsPage: React.FC = () => {
             scan
             value={search}
             onValueChange={setSearch}
-            placeholder="Escaneá o buscá en cualquier orden: 'Chevrolet corsa 05012', 'bomba agua dolz vmg skf', 'chivilcoy alfa'"
+            placeholder="Escaneá o buscá en cualquier orden: código, medida, marca, vehículo o proveedor"
           />
           <div className="w-36 relative">
             <MapPin className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -172,7 +169,7 @@ export const ProductsPage: React.FC = () => {
               type="text"
               value={shelfFilter}
               onChange={(e) => setShelfFilter(e.target.value)}
-              placeholder="Estantería (E01)"
+              placeholder="Estantería"
               className="w-full h-10 pl-8 pr-2 border border-slate-300 rounded-lg text-sm bg-white shadow-2xs hover:border-slate-400 focus:outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-500/25 font-mono"
             />
           </div>
@@ -220,7 +217,7 @@ export const ProductsPage: React.FC = () => {
                 : 'border-slate-300 bg-white text-slate-700'
             }`}
           >
-            <option value="all">Ficha: Todos</option>
+            <option value="all">Datos completos e incompletos</option>
             <option value="price">Falta Precio ($0)</option>
             <option value="cost">Falta Costo</option>
             <option value="supplier">Falta Proveedor</option>
@@ -238,7 +235,7 @@ export const ProductsPage: React.FC = () => {
             className="px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white text-slate-700"
           >
             <option value="all">Todo el stock</option>
-            <option value="alert">Requiere atención (Agotados + Bajos)</option>
+            <option value="alert">Agotados y stock bajo</option>
             <option value="out">Solo Agotados</option>
             <option value="low">Solo Stock bajo</option>
             <option value="ok">Stock Normal</option>
@@ -251,7 +248,7 @@ export const ProductsPage: React.FC = () => {
             onChange={(e) => setActiveFilter(e.target.value)}
             className="px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white text-slate-700"
           >
-            <option value="1">Activos</option>
+            <option value="1">Solo activos</option>
             <option value="0">Desactivados</option>
             <option value="all">Todos</option>
           </select>
@@ -270,161 +267,132 @@ export const ProductsPage: React.FC = () => {
             No se encontraron productos con los filtros seleccionados.
           </div>
         ) : (
-          <HorizontalScroll>
-            <table className="w-full text-left text-xs text-slate-700">
-              <thead className="bg-slate-50 text-slate-500 uppercase font-semibold border-b border-slate-200 sticky top-0 z-10">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm text-slate-700">
+              <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200 sticky top-0 z-10">
                 <tr>
-                  <th className="px-4 py-3">SKU / Código</th>
-                  <th className="px-4 py-3">Nombre comercial</th>
-                  <th className="px-4 py-3">Ubicación / Medidas</th>
-                  <th className="px-4 py-3">Marca / Proveedor</th>
-                  <th className="px-4 py-3">Fechas Compra / Venta</th>
-                  <th className="px-4 py-3 text-right">Precio venta</th>
-                  {isAdmin && <th className="px-4 py-3 text-right">Costo (+Flete)</th>}
-                  <th className="px-4 py-3 text-center">Stock actual</th>
-                  <th className="px-4 py-3 text-center">Mínimo</th>
-                  <th className="px-4 py-3 text-center">Estado</th>
-                  <th className="px-4 py-3 text-right">Acciones</th>
+                  <th className="px-4 py-2.5">Código</th>
+                  <th className="px-4 py-2.5">Producto</th>
+                  <th className="px-4 py-2.5">Ubicación</th>
+                  <th className="px-4 py-2.5 text-right">Precio</th>
+                  {isAdmin && <th className="px-4 py-2.5 text-right">Costo</th>}
+                  <th className="px-4 py-2.5 text-right">Stock</th>
+                  <th className="px-4 py-2.5">
+                    <span className="sr-only">Acciones</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {products.map((p) => {
                   const status = stockStatus(p.stock, p.minStock);
+                  const lastSale = p.lastSaleAt ? new Date(p.lastSaleAt).toLocaleDateString('es-AR') : null;
+                  const lastPurchase = p.lastPurchaseAt ? new Date(p.lastPurchaseAt).toLocaleDateString('es-AR') : null;
                   return (
-                    <tr key={p.id} className={`hover:bg-slate-50/70 transition-colors ${!p.active ? 'opacity-60 bg-slate-50/30' : ''}`}>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <span className="font-mono font-bold text-slate-900 block">{p.sku}</span>
+                    <tr key={p.id} className={`group hover:bg-slate-50 transition-colors ${!p.active ? 'opacity-55' : ''}`}>
+                      <td className="px-4 py-3 align-top whitespace-nowrap">
+                        <span className="font-mono text-[13px] font-semibold text-slate-900 block">{p.sku}</span>
                         {p.description2 && p.description2.toUpperCase() !== p.sku.toUpperCase() && (
-                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-mono font-bold text-[10px]" title="Descripción 2 (Código Original aislado para comparar proveedores)">
-                            Orig: {p.description2}
+                          <span className="block font-mono text-[11px] text-slate-500" title="Código original (para comparar proveedores)">
+                            Orig. {p.description2}
                           </span>
                         )}
                         {p.primaryBarcode && (
-                          <span className="text-[10px] text-slate-400 font-mono flex items-center gap-0.5 mt-0.5">
+                          <span className="mt-0.5 flex items-center gap-1 font-mono text-[11px] text-slate-400">
                             <Barcode className="h-3 w-3" />
                             {p.primaryBarcode}
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3 max-w-sm">
-                        <p className="font-semibold text-slate-900 truncate" title={p.name}>{p.name}</p>
-                        {p.description && p.description !== p.name && (
-                          <p className="text-[11px] text-slate-500 line-clamp-2 leading-snug mt-0.5" title={p.description}>
-                            {p.description}
+                      <td className="px-4 py-3 align-top w-full max-w-0 min-w-[220px]">
+                        <button
+                          type="button"
+                          onClick={() => (isAdmin ? setEditProduct(p) : openMovements(p))}
+                          className="block max-w-full truncate text-left font-medium text-slate-900 hover:text-orange-700 cursor-pointer"
+                          title={p.name}
+                        >
+                          {p.name}
+                        </button>
+                        <p className="mt-0.5 truncate text-xs text-slate-500">
+                          {[p.brand, p.categoryName, p.dimensions].filter(Boolean).join(' · ') || <span className="text-slate-300">Sin marca ni medidas</span>}
+                        </p>
+                        {p.supplierName && (
+                          <p className="truncate text-xs text-slate-400" title={`Proveedor: ${p.supplierName}${p.supplierCode ? ` (${p.supplierCode})` : ''}`}>
+                            {p.supplierLegacyCode ? `[${p.supplierLegacyCode}] ` : ''}
+                            {p.supplierName}
+                            {p.supplierCode ? ` · ${p.supplierCode}` : ''}
                           </p>
                         )}
                       </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
+                      <td className="px-4 py-3 align-top whitespace-nowrap">
                         {p.location ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-mono font-bold text-[11px] bg-amber-50 text-amber-800 border border-amber-200">
-                            <MapPin className="h-3 w-3 text-amber-600" />
+                          <span className="inline-flex items-center gap-1 font-mono text-[13px] font-semibold text-slate-800">
+                            <MapPin className="h-3.5 w-3.5 text-slate-400" />
                             {p.location}
                           </span>
                         ) : (
-                          <span className="text-[11px] text-slate-300 italic">Sin estantería</span>
+                          <span className="text-xs text-slate-300">Sin estantería</span>
                         )}
-                        {p.dimensions && (
-                          <span className="flex items-center gap-1 text-[10px] text-slate-600 font-mono mt-0.5 font-medium">
-                            <Ruler className="h-2.5 w-2.5 text-slate-400" />
-                            {p.dimensions}
-                          </span>
-                        )}
+                        <span className="mt-1 block text-[11px] text-slate-400" title={`Última compra: ${lastPurchase ?? 'sin registro'}`}>
+                          {lastSale ? `Vendido ${lastSale}` : 'Sin ventas'}
+                        </span>
                       </td>
-                      <td className="px-4 py-3 whitespace-nowrap text-slate-500">
-                        {p.brand && <span className="font-semibold text-slate-700 block">{p.brand}</span>}
-                        {p.categoryName && <span className="text-[10px] block text-slate-400">{p.categoryName}</span>}
-                        {p.supplierName && (
-                          <span className="text-[10px] block text-orange-700 font-semibold truncate max-w-[160px]" title={`Proveedor: ${p.supplierLegacyCode ? `[${p.supplierLegacyCode}] ` : ''}${p.supplierName}`}>
-                            {p.supplierLegacyCode ? `[${p.supplierLegacyCode}] ` : ''}{p.supplierName} {p.supplierCode ? `(${p.supplierCode})` : ''}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap text-[11px] text-slate-600">
-                        <div className="space-y-0.5">
-                          <span className="block" title="Fecha de última entrada / compra">
-                            <strong className="text-slate-500 font-semibold">Compra:</strong>{' '}
-                            {p.lastPurchaseAt ? new Date(p.lastPurchaseAt).toLocaleDateString('es-AR') : <span className="text-slate-300 italic">Sin reg.</span>}
-                          </span>
-                          <span className="block" title="Fecha de última salida / venta">
-                            <strong className="text-slate-500 font-semibold">Venta:</strong>{' '}
-                            {p.lastSaleAt ? new Date(p.lastSaleAt).toLocaleDateString('es-AR') : <span className="text-slate-300 italic">Sin reg.</span>}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right font-bold text-slate-900 whitespace-nowrap">
+                      <td className="px-4 py-3 align-top text-right whitespace-nowrap">
                         {p.priceCents > 0 ? (
-                          formatARS(p.priceCents)
+                          <span className="font-semibold text-slate-900 tabular">{formatARS(p.priceCents)}</span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold">
-                            <AlertTriangle className="h-3 w-3" />
-                            Sin precio ($0)
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold text-rose-600">
+                            <AlertTriangle className="h-3.5 w-3.5" />
+                            Sin precio
                           </span>
                         )}
                       </td>
                       {isAdmin && (
-                        <td className="px-4 py-3 text-right text-slate-500 whitespace-nowrap">
+                        <td className="px-4 py-3 align-top text-right whitespace-nowrap">
                           {p.costCents !== null ? (
-                            <div>
-                              <span className="block font-medium text-slate-700">{formatARS(p.costCents)}</span>
+                            <div className="tabular">
+                              <span className="block text-slate-600">{formatARS(p.costCents)}</span>
                               {(p.freightPct || 0) > 0 && (
-                                <span className="text-[10px] text-amber-700 font-semibold block">
+                                <span className="block text-[11px] text-slate-400">
                                   +{p.freightPct}% flete = {formatARS(Math.round(p.costCents * (1 + p.freightPct / 100)))}
                                 </span>
                               )}
                               {p.theoreticalPriceCents !== null && p.theoreticalPriceCents > 0 && p.priceCents < p.theoreticalPriceCents * 0.97 && (
                                 <span
-                                  className="text-[10px] text-rose-700 font-semibold block"
+                                  className="block text-[11px] font-medium text-rose-600"
                                   title="Costo neto + flete + margen + IVA. Abrí el artículo para aplicar el precio redondeado."
                                 >
-                                  Teórico {formatARS(p.theoreticalPriceCents)}
+                                  Sugerido {formatARS(p.theoreticalPriceCents)}
                                 </span>
                               )}
                             </div>
                           ) : (
-                            '—'
+                            <span className="text-slate-300">—</span>
                           )}
                         </td>
                       )}
-                      <td className="px-4 py-3 text-center whitespace-nowrap">
-                        <span
-                          className={`inline-block px-2.5 py-0.5 rounded-full font-bold text-xs ${
-                            status === 'out'
-                              ? 'bg-rose-100 text-rose-700'
-                              : status === 'low'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-emerald-100 text-emerald-800'
-                          }`}
-                        >
-                          {p.stock} {p.unit}
+                      <td className="px-4 py-3 align-top text-right whitespace-nowrap" title={STOCK_STATUS_LABEL[status]}>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`h-2 w-2 rounded-full ${
+                              status === 'out' ? 'bg-rose-500' : status === 'low' ? 'bg-amber-500' : status === 'no_min' ? 'bg-slate-300' : 'bg-emerald-500'
+                            }`}
+                          />
+                          <span className={`font-semibold tabular ${status === 'out' ? 'text-rose-600' : 'text-slate-900'}`}>{p.stock}</span>
+                          <span className="text-xs text-slate-400">{p.unit}</span>
+                        </span>
+                        <span className={`block text-[11px] ${status === 'low' ? 'text-amber-600' : status === 'out' ? 'text-rose-500' : 'text-slate-400'}`}>
+                          {status === 'out' ? 'Agotado' : p.minStock !== null ? `Mín. ${p.minStock}` : 'Sin mínimo'}
                         </span>
                       </td>
-                      <td className="px-4 py-3 text-center whitespace-nowrap text-slate-500">
-                        {p.minStock !== null ? p.minStock : <span className="text-slate-300 italic">Sin mín.</span>}
-                      </td>
-                      <td className="px-4 py-3 text-center whitespace-nowrap">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-semibold ${
-                            status === 'out'
-                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                              : status === 'low'
-                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                              : status === 'no_min'
-                              ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          }`}
-                        >
-                          {STOCK_STATUS_LABEL[status]}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1">
+                      <td className="px-3 py-3 align-top text-right whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-0.5 opacity-60 group-hover:opacity-100 transition-opacity">
                           <button
                             type="button"
                             onClick={() => openMovements(p)}
                             title="Ver movimientos de stock"
-                            className="p-1.5 text-slate-400 hover:text-slate-700 rounded transition-colors cursor-pointer"
+                            className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800 cursor-pointer active:scale-96"
                           >
-                            <History className="h-3.5 w-3.5" />
+                            <History className="h-4 w-4" />
                           </button>
                           {isAdmin && (
                             <>
@@ -432,19 +400,19 @@ export const ProductsPage: React.FC = () => {
                                 type="button"
                                 onClick={() => setEditProduct(p)}
                                 title="Editar producto"
-                                className="p-1.5 text-slate-400 hover:text-orange-600 rounded transition-colors cursor-pointer"
+                                className="rounded-md p-1.5 text-slate-500 hover:bg-slate-100 hover:text-orange-600 cursor-pointer active:scale-96"
                               >
-                                <Edit2 className="h-3.5 w-3.5" />
+                                <Edit2 className="h-4 w-4" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleToggleActive(p)}
                                 title={p.active ? 'Desactivar producto' : 'Activar producto'}
-                                className={`p-1.5 rounded transition-colors cursor-pointer ${
-                                  p.active ? 'text-slate-400 hover:text-rose-600' : 'text-emerald-600 hover:text-emerald-700'
+                                className={`rounded-md p-1.5 hover:bg-slate-100 cursor-pointer active:scale-96 ${
+                                  p.active ? 'text-slate-500 hover:text-rose-600' : 'text-emerald-600'
                                 }`}
                               >
-                                <Power className="h-3.5 w-3.5" />
+                                <Power className="h-4 w-4" />
                               </button>
                             </>
                           )}
@@ -455,7 +423,7 @@ export const ProductsPage: React.FC = () => {
                 })}
               </tbody>
             </table>
-          </HorizontalScroll>
+          </div>
         )}
 
         {/* Paginación */}

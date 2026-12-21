@@ -350,43 +350,38 @@ export const FinanceAndPadronPage: React.FC = () => {
       {/* Encabezado Principal */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 tracking-tight">
-            Cash Flow Diario, Conciliación Payway, Agenda WhatsApp y Parque Automotor
-          </h2>
-          <p className="text-xs text-slate-500">
-            Planilla día por día tipo Excel para saber cuánto se va a tener en caja, automatización de bancos (días pares e impares), control de compras desconocidas en Payway, agenda unificada y padrón automotor.
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Caja y finanzas</h1>
         </div>
       </div>
 
       {/* Pestañas del Bloque 4 */}
-      <div className="flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-xl border border-slate-200 shadow-2xs">
+      <div className="flex flex-wrap gap-x-1 border-b border-slate-200">
         <button
           type="button"
           onClick={() => setActiveTab('cashflow')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer active:scale-95 transition-all ${
+          className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
             activeTab === 'cashflow'
-              ? 'bg-emerald-700 text-white shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              ? 'border-orange-600 text-slate-900'
+              : 'border-transparent text-slate-500 hover:text-slate-900'
           }`}
         >
           <FileSpreadsheet className="h-4 w-4" />
-          <span>1. Cash Flow Día por Día (Planilla Excel)</span>
+          <span>Cash flow</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('payway')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer active:scale-95 transition-all ${
+          className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
             activeTab === 'payway'
-              ? 'bg-slate-900 text-white shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              ? 'border-orange-600 text-slate-900'
+              : 'border-transparent text-slate-500 hover:text-slate-900'
           }`}
         >
           <CreditCard className="h-4 w-4" />
-          <span>2. Payway y Sábana Bancaria (Pares/Impares)</span>
+          <span>Payway y banco</span>
           {paywaySummary.disputesCount > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-black bg-rose-500 text-white">
+            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
               {paywaySummary.disputesCount} alertas
             </span>
           )}
@@ -395,27 +390,27 @@ export const FinanceAndPadronPage: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('whatsapp')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer active:scale-95 transition-all ${
+          className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
             activeTab === 'whatsapp'
-              ? 'bg-slate-900 text-white shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              ? 'border-orange-600 text-slate-900'
+              : 'border-transparent text-slate-500 hover:text-slate-900'
           }`}
         >
           <PhoneCall className="h-4 w-4" />
-          <span>3. Agenda WhatsApp (Clientes y Proveedores)</span>
+          <span>Agenda de contactos</span>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('padron')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer active:scale-95 transition-all ${
+          className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
             activeTab === 'padron'
-              ? 'bg-orange-600 text-white shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              ? 'border-orange-600 text-slate-900'
+              : 'border-transparent text-slate-500 hover:text-slate-900'
           }`}
         >
           <Car className="h-4 w-4" />
-          <span>4. Padrón de Autos y Empresas Activas</span>
+          <span>Padrón de autos y empresas</span>
         </button>
       </div>
 

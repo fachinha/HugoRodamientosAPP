@@ -145,12 +145,7 @@ export const AlertsPage: React.FC = () => {
       {/* Encabezado directo */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 tracking-tight">
-            Alertas de Stock y Datos Faltantes
-          </h2>
-          <p className="text-xs text-slate-500">
-            Control de reposición de mostrador y diagnóstico automático de fichas incompletas en productos, clientes y proveedores.
-          </p>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Faltantes</h1>
         </div>
 
         {/* Selector de pestañas */}
@@ -165,7 +160,7 @@ export const AlertsPage: React.FC = () => {
             }`}
           >
             <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-            <span>Alertas de Stock</span>
+            <span>Stock para reponer</span>
             {(summary?.totalRequiringAttention ?? 0) > 0 && (
               <span className="bg-rose-600 text-white px-1.5 py-0.5 rounded-full text-[10px]">
                 {summary.totalRequiringAttention}
@@ -183,7 +178,7 @@ export const AlertsPage: React.FC = () => {
             }`}
           >
             <ClipboardCheck className="h-3.5 w-3.5 text-orange-600" />
-            <span>Datos Faltantes</span>
+            <span>Datos incompletos</span>
             {(dataQuality?.totalActionableIssues ?? 0) > 0 && (
               <span className="bg-orange-600 text-white px-1.5 py-0.5 rounded-full text-[10px]">
                 {dataQuality?.totalActionableIssues}
@@ -198,65 +193,43 @@ export const AlertsPage: React.FC = () => {
       {/* ======================================================================= */}
       {activeTab === 'stock' && (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div
-              onClick={() => setStatusFilter(statusFilter === 'out' ? 'all' : 'out')}
-              className={`p-4 rounded-xl border shadow-xs cursor-pointer transition-all hover:-translate-y-0.5 active:scale-98 ${
-                statusFilter === 'out'
-                  ? 'bg-rose-50 border-rose-500 ring-2 ring-rose-500/20'
-                  : 'bg-white border-rose-200 hover:border-rose-300'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-rose-700 uppercase tracking-wider">Agotados (Urgente)</span>
-                <AlertOctagon className="h-5 w-5 text-rose-600" />
-              </div>
-              <h3 className="text-3xl font-extrabold text-rose-800 mt-2">{summary?.outOfStock ?? 0}</h3>
-              <p className="text-[11px] text-rose-600 mt-1">Productos activos con stock agotado</p>
-            </div>
-
-            <div
-              onClick={() => setStatusFilter(statusFilter === 'low' ? 'all' : 'low')}
-              className={`p-4 rounded-xl border shadow-xs cursor-pointer transition-all hover:-translate-y-0.5 active:scale-98 ${
-                statusFilter === 'low'
-                  ? 'bg-amber-50 border-amber-500 ring-2 ring-amber-500/20'
-                  : 'bg-white border-amber-200 hover:border-amber-300'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-amber-700 uppercase tracking-wider">Stock Bajo (Prioritario)</span>
-                <AlertTriangle className="h-5 w-5 text-amber-600" />
-              </div>
-              <h3 className="text-3xl font-extrabold text-amber-800 mt-2">{summary?.lowStock ?? 0}</h3>
-              <p className="text-[11px] text-amber-600 mt-1">Stock menor o igual al mínimo</p>
-            </div>
-
-            <div
-              onClick={() => setStatusFilter(statusFilter === 'no_min' ? 'all' : 'no_min')}
-              className={`p-4 rounded-xl border shadow-xs cursor-pointer transition-all hover:-translate-y-0.5 active:scale-98 ${
-                statusFilter === 'no_min'
-                  ? 'bg-purple-50 border-purple-500 ring-2 ring-purple-500/20'
-                  : 'bg-white border-purple-200 hover:border-purple-300'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-purple-700 uppercase tracking-wider">Con stock sin mínimo</span>
-                <HelpCircle className="h-5 w-5 text-purple-600" />
-              </div>
-              <h3 className="text-3xl font-extrabold text-purple-800 mt-2">{summary?.undefinedMin ?? 0}</h3>
-              <p className="text-[11px] text-purple-600 mt-1">Tienen unidades pero falta definir mínimo</p>
-            </div>
+          {/* Filtros rápidos: cada uno muestra cuántos hay */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'all', label: 'Todos', count: (summary?.outOfStock ?? 0) + (summary?.lowStock ?? 0), dot: 'bg-slate-400' },
+                { id: 'out', label: 'Agotados', count: summary?.outOfStock ?? 0, dot: 'bg-rose-500' },
+                { id: 'low', label: 'Stock bajo', count: summary?.lowStock ?? 0, dot: 'bg-amber-500' },
+                { id: 'no_min', label: 'Sin mínimo definido', count: summary?.undefinedMin ?? 0, dot: 'bg-slate-300' },
+              ] as const
+            ).map((f) => {
+              const active = statusFilter === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setStatusFilter(f.id as any)}
+                  className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium cursor-pointer active:scale-96 transition ${
+                    active ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  <span className={`h-2 w-2 rounded-full ${f.dot}`} />
+                  {f.label}
+                  <span className={`tabular text-xs ${active ? 'text-slate-300' : 'text-slate-400'}`}>{f.count.toLocaleString('es-AR')}</span>
+                </button>
+              );
+            })}
           </div>
 
           {(summary?.uncountedMigratedStock ?? 0) > 0 && (
-            <div className="bg-slate-900 text-slate-100 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="flex items-start gap-3">
-                <ClipboardCheck className="h-5 w-5 text-orange-400 shrink-0 mt-0.5" />
+                <ClipboardCheck className="h-5 w-5 text-slate-400 shrink-0 mt-0.5" />
                 <div>
-                  <h4 className="text-xs font-bold text-white">
+                  <h4 className="text-sm font-medium text-slate-900">
                     {summary.uncountedMigratedStock.toLocaleString('es-AR')} artículos migrados están pendientes de recuento físico de stock
                   </h4>
-                  <p className="text-[11px] text-slate-300 mt-0.5">
+                  <p className="text-xs text-slate-500 mt-0.5">
                     En el respaldo de Gestión FE10 venía el catálogo y precios, pero no el conteo físico general (excepto retenes). A medida que ingresen facturas o cuenten estanterías, quedarán activos en las alertas de stock.
                   </p>
                 </div>
@@ -264,9 +237,9 @@ export const AlertsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => switchTab('data-quality')}
-                className="px-3.5 py-2 bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold rounded-lg shrink-0 cursor-pointer transition-all active:scale-96"
+                className="px-3.5 py-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-sm font-medium rounded-lg shrink-0 cursor-pointer transition-all active:scale-96"
               >
-                Ver diagnóstico completo
+                Ver diagnóstico
               </button>
             </div>
           )}
@@ -274,10 +247,9 @@ export const AlertsPage: React.FC = () => {
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
             <div className="p-4 border-b border-slate-200 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-amber-600" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Listado priorizado de reposición ({totalItems})
-                </h3>
+                <h2 className="text-sm font-semibold text-slate-900">
+                  Para reponer, lo más urgente primero ({totalItems.toLocaleString('es-AR')})
+                </h2>
               </div>
               {statusFilter !== 'all' && (
                 <button
@@ -303,75 +275,43 @@ export const AlertsPage: React.FC = () => {
             ) : (
               <>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs text-slate-700">
-                    <thead className="bg-slate-50 text-slate-500 uppercase font-semibold border-b border-slate-200">
+                  <table className="w-full text-left text-sm text-slate-700">
+                    <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200">
                       <tr>
-                        <th className="px-4 py-3">Prioridad</th>
-                        <th className="px-4 py-3">SKU</th>
-                        <th className="px-4 py-3">Producto</th>
-                        <th className="px-4 py-3">Marca / Categoría</th>
-                        <th className="px-4 py-3 text-center">Stock actual</th>
-                        <th className="px-4 py-3 text-center">Mínimo</th>
-                        <th className="px-4 py-3 text-center">Diferencia</th>
-                        <th className="px-4 py-3">Sugerencia de reposición</th>
-                        <th className="px-4 py-3 text-right">Acción</th>
+                        <th className="px-4 py-2.5">Producto</th>
+                        <th className="px-4 py-2.5">Marca</th>
+                        <th className="px-4 py-2.5 text-right">Stock / mínimo</th>
+                        <th className="px-4 py-2.5 text-right">Pedir</th>
+                        <th className="px-4 py-2.5"><span className="sr-only">Acción</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {alerts.map((item) => (
-                        <tr key={item.productId} className="hover:bg-slate-50/70 transition-colors">
+                        <tr key={item.productId} className="hover:bg-slate-50 transition-colors">
+                          <td className="px-4 py-3 w-full max-w-0 min-w-[260px]">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${item.priority === 1 ? 'bg-rose-500' : item.priority === 2 ? 'bg-amber-500' : 'bg-slate-300'}`}
+                                title={item.priorityLabel}
+                              />
+                              <span className="truncate font-medium text-slate-900" title={item.name}>{item.name}</span>
+                            </div>
+                            <span className="ml-4 block font-mono text-xs text-slate-500">{item.sku}</span>
+                          </td>
                           <td className="px-4 py-3 whitespace-nowrap">
-                            <span
-                              className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold ${
-                                item.priority === 1
-                                  ? 'bg-rose-100 text-rose-800'
-                                  : item.priority === 2
-                                  ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-purple-100 text-purple-800'
-                              }`}
-                            >
-                              {item.priorityLabel}
-                            </span>
+                            {item.brand ? <span className="text-slate-700">{item.brand}</span> : <span className="text-slate-300">—</span>}
+                            {item.categoryName && <span className="block text-xs text-slate-400">{item.categoryName}</span>}
                           </td>
-                          <td className="px-4 py-3 font-mono font-bold text-slate-900 whitespace-nowrap">
-                            {item.sku}
+                          <td className="px-4 py-3 text-right whitespace-nowrap tabular">
+                            <span className={`font-semibold ${item.stock === 0 ? 'text-rose-600' : 'text-slate-900'}`}>{item.stock}</span>
+                            <span className="text-slate-400"> / {item.minStock ?? '—'}</span>
+                            <span className="block text-xs text-slate-400">{item.stock === 0 ? 'Agotado' : 'Debajo del mínimo'}</span>
                           </td>
-                          <td className="px-4 py-3 max-w-xs font-medium text-slate-900 truncate">
-                            {item.name}
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap text-slate-500">
-                            {item.brand && <span className="font-semibold text-slate-700">{item.brand}</span>}
-                            {item.categoryName && <span className="text-[10px] block text-slate-400">{item.categoryName}</span>}
-                          </td>
-                          <td className="px-4 py-3 text-center whitespace-nowrap">
-                            <span
-                              className={`font-bold px-2 py-0.5 rounded-full ${
-                                item.stock === 0 ? 'bg-rose-100 text-rose-800' : 'bg-amber-100 text-amber-800'
-                              }`}
-                            >
-                              {item.stock}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-center whitespace-nowrap text-slate-600 font-medium">
-                            {item.minStock ?? '—'}
-                          </td>
-                          <td className="px-4 py-3 text-center whitespace-nowrap">
-                            {item.differenceToMin !== null ? (
-                              <span className="font-bold text-rose-600">{item.differenceToMin}</span>
-                            ) : (
-                              <span className="text-slate-400">N/D</span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3">
+                          <td className="px-4 py-3 text-right whitespace-nowrap" title={item.suggestedReplenishment.explanation}>
                             {item.suggestedReplenishment.quantity > 0 ? (
-                              <div>
-                                <span className="font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                                  + {item.suggestedReplenishment.quantity} un.
-                                </span>
-                                <p className="text-[10px] text-slate-400 mt-0.5">{item.suggestedReplenishment.explanation}</p>
-                              </div>
+                              <span className="font-semibold text-slate-900 tabular">{item.suggestedReplenishment.quantity} u.</span>
                             ) : (
-                              <span className="text-slate-400 italic text-[11px]">{item.suggestedReplenishment.explanation}</span>
+                              <span className="text-xs text-slate-400">Definí el mínimo</span>
                             )}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -379,10 +319,10 @@ export const AlertsPage: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => openQuickEntryModal(item)}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-lg transition-all cursor-pointer active:scale-96"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-orange-300 hover:text-orange-700 cursor-pointer active:scale-96 transition"
                               >
                                 <PlusCircle className="h-3.5 w-3.5" />
-                                <span>Reponer</span>
+                                Cargar entrada
                               </button>
                             )}
                           </td>

@@ -1070,70 +1070,43 @@ export const PosPage: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-4">
-      {/* Encabezado y Pestañas: Mostrador POS vs Caja del Día */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 tracking-tight">Punto de Venta y Caja Diaria</h2>
-          <p className="text-xs text-slate-500">
-            Facturación rápida de mostrador, tarjetas Débito/Crédito (Visa, Mastercard) y seguimiento diario de caja.
-          </p>
+      {/* Encabezado: pestañas de la caja y nombre de esta PC (el título de la pantalla está en la barra superior) */}
+      <h1 className="sr-only">Vender</h1>
+      <div className="flex flex-wrap items-center justify-between gap-3 no-print">
+        <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
+          {(
+            [
+              { key: 'pos', label: 'Cobrar', icon: ShoppingCart, show: true },
+              { key: 'cash_register', label: 'Caja del día', icon: Clock, show: true },
+              { key: 'clients', label: 'Clientes y señas', icon: Users, show: canUseClients },
+            ] as const
+          )
+            .filter((t) => t.show)
+            .map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => setActivePosTab(t.key)}
+                className={`flex items-center gap-2 rounded-md px-3.5 py-1.5 text-sm font-medium transition-all cursor-pointer active:scale-96 ${
+                  activePosTab === t.key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <t.icon className={`h-4 w-4 ${activePosTab === t.key ? 'text-orange-600' : ''}`} />
+                {t.label}
+              </button>
+            ))}
         </div>
-
-        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
         <button
           type="button"
           onClick={renameTerminal}
           title="Cambiar el nombre de esta PC"
-          className="flex items-center gap-1.5 px-3 py-2 bg-white rounded-xl border border-slate-200 shadow-2xs text-xs text-slate-600 hover:bg-slate-50 cursor-pointer active:scale-96"
+          className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-slate-500 hover:bg-white hover:text-slate-800 cursor-pointer active:scale-96"
         >
           <Monitor className="h-3.5 w-3.5" />
           <span>
-            Cobrando desde <strong className="text-slate-900">{terminalName}</strong>
+            Caja: <strong className="font-semibold text-slate-700">{terminalName}</strong>
           </span>
         </button>
-        <div className="flex items-center gap-1.5 p-1 bg-white rounded-xl border border-slate-200 shadow-2xs">
-          <button
-            type="button"
-            onClick={() => setActivePosTab('pos')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer active:scale-95 ${
-              activePosTab === 'pos'
-                ? 'bg-orange-600 text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <ShoppingCart className="h-3.5 w-3.5" />
-            <span>Cobrar en Mostrador</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActivePosTab('cash_register')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer active:scale-95 ${
-              activePosTab === 'cash_register'
-                ? 'bg-orange-600 text-white shadow-xs'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            <Clock className="h-3.5 w-3.5" />
-            <span>Caja del Día (Seguimiento)</span>
-          </button>
-
-          {canUseClients && (
-            <button
-              type="button"
-              onClick={() => setActivePosTab('clients')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-2 transition-all cursor-pointer active:scale-95 ${
-                activePosTab === 'clients'
-                  ? 'bg-orange-600 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              <span>Clientes y Señas</span>
-            </button>
-          )}
-        </div>
-        </div>
       </div>
 
       {activePosTab === 'pos' && (
@@ -1207,18 +1180,6 @@ export const PosPage: React.FC = () => {
               </div>
             </div>
           )}
-
-          {/* Cliente ante ARCA (primer paso del cobro), arriba del buscador */}
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs no-print">
-            <PosFiscalClient
-              wide
-              value={fiscal}
-              onChange={setFiscal}
-              emitInvoice={emitInvoice}
-              onEmitInvoiceChange={setEmitInvoice}
-              arcaAvailable={arcaAvailable}
-            />
-          </div>
 
           {/* Barra superior de lectura rápida, búsqueda predictiva y carga manual */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center gap-3 no-print">
@@ -1357,14 +1318,26 @@ export const PosPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowManualModal(true)}
-            className="w-full py-2.5 px-3 bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-950 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all shadow-2xs"
+            className="w-full py-2.5 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-lg text-sm font-medium flex items-center justify-center gap-1.5 cursor-pointer active:scale-96 transition-all"
             title="Cargar un producto que no está en el catálogo dejando constancia del motivo (ej: Solo lo tiene MercadoLibre)"
           >
-            <Plus className="h-4 w-4 text-amber-700 shrink-0" />
-            <span>Ítem Manual (Sin catálogo)</span>
+            <Plus className="h-4 w-4 text-slate-400 shrink-0" />
+            <span>Artículo sin código</span>
           </button>
         </div>
       </div>
+
+          {/* Cliente ante ARCA: debajo del buscador, así lo primero es escanear */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs no-print">
+            <PosFiscalClient
+              wide
+              value={fiscal}
+              onChange={setFiscal}
+              emitInvoice={emitInvoice}
+              onEmitInvoiceChange={setEmitInvoice}
+              arcaAvailable={arcaAvailable}
+            />
+          </div>
 
       {/* Alerta de error si ocurrió */}
       {errorMessage && (

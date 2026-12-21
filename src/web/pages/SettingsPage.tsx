@@ -15,6 +15,10 @@ import {
   Power,
   Loader2,
   KeyRound,
+  Store,
+  Mail,
+  ArrowDownUp,
+  ScanBarcode,
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -469,89 +473,41 @@ export const SettingsPage: React.FC = () => {
   return (
     <div className="max-w-7xl mx-auto space-y-6">
       <div>
-        <h2 className="text-xl font-bold text-slate-900 tracking-tight">Configuración del Sistema</h2>
-        <p className="text-xs text-slate-500">
-          Ajustes comerciales, medios de pago, usuarios, importaciones y diagnóstico de hardware.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Configuración</h1>
       </div>
 
-      {user?.role === 'admin' && <MailConnectionCard />}
-
-      {/* Tabs */}
-      <div className="flex border-b border-slate-200 gap-2 overflow-x-auto">
-        <button
-          type="button"
-          onClick={() => setActiveTab('business')}
-          className={`px-4 py-2 text-xs font-semibold border-b-2 cursor-pointer whitespace-nowrap ${
-            activeTab === 'business'
-              ? 'border-orange-600 text-orange-600'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          Parámetros del negocio
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('payment')}
-          className={`px-4 py-2 text-xs font-semibold border-b-2 cursor-pointer whitespace-nowrap ${
-            activeTab === 'payment'
-              ? 'border-orange-600 text-orange-600'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          Medios de pago
-        </button>
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => setActiveTab('users')}
-            className={`px-4 py-2 text-xs font-semibold border-b-2 cursor-pointer whitespace-nowrap ${
-              activeTab === 'users'
-                ? 'border-orange-600 text-orange-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Usuarios y permisos
-          </button>
-        )}
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => setActiveTab('official_accounts')}
-            className={`px-4 py-2 text-xs font-semibold border-b-2 cursor-pointer whitespace-nowrap ${
-              activeTab === 'official_accounts'
-                ? 'border-orange-600 text-orange-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Cuentas Oficiales y Mails (Control Hugo)
-          </button>
-        )}
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => setActiveTab('import')}
-            className={`px-4 py-2 text-xs font-semibold border-b-2 cursor-pointer whitespace-nowrap ${
-              activeTab === 'import'
-                ? 'border-orange-600 text-orange-600'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            Importar y Exportar
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setActiveTab('scanner')}
-          className={`px-4 py-2 text-xs font-semibold border-b-2 cursor-pointer whitespace-nowrap ${
-            activeTab === 'scanner'
-              ? 'border-orange-600 text-orange-600'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          Diagnóstico de Lector (HID)
-        </button>
-      </div>
+      {/* Secciones a la izquierda, contenido a la derecha */}
+      <div className="grid gap-6 md:grid-cols-[210px_minmax(0,1fr)] md:gap-8">
+        <nav className="flex gap-1 overflow-x-auto md:flex-col md:overflow-visible md:sticky md:top-0 md:self-start">
+          {(
+            [
+              { id: 'business', label: 'Negocio', icon: Store, show: true },
+              { id: 'payment', label: 'Medios de pago', icon: CreditCard, show: true },
+              { id: 'users', label: 'Usuarios y permisos', icon: Users, show: isAdmin },
+              { id: 'official_accounts', label: 'Mail y cuentas', icon: Mail, show: isAdmin },
+              { id: 'import', label: 'Importar y exportar', icon: ArrowDownUp, show: isAdmin },
+              { id: 'scanner', label: 'Lector de códigos', icon: ScanBarcode, show: true },
+            ] as const
+          )
+            .filter((t) => t.show)
+            .map((t) => {
+              const active = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setActiveTab(t.id)}
+                  className={`flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-lg px-3 py-2 text-left text-sm font-medium cursor-pointer transition-colors ${
+                    active ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200' : 'text-slate-600 hover:bg-white/60 hover:text-slate-900'
+                  }`}
+                >
+                  <t.icon className={`h-4 w-4 ${active ? 'text-orange-600' : 'text-slate-400'}`} />
+                  {t.label}
+                </button>
+              );
+            })}
+        </nav>
+        <div className="min-w-0 space-y-6">
 
       {/* Tab: Parámetros del negocio */}
       {activeTab === 'business' && (
@@ -1072,6 +1028,7 @@ export const SettingsPage: React.FC = () => {
       {/* Tab: Control de Cuentas Oficiales y Mails para Hugo */}
       {activeTab === 'official_accounts' && isAdmin && (
         <div className="space-y-5">
+          <MailConnectionCard />
           <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 space-y-4">
             <div>
               <h3 className="text-sm font-bold text-slate-900">
@@ -1516,6 +1473,8 @@ export const SettingsPage: React.FC = () => {
           </div>
         </div>
       )}
+        </div>
+      </div>
     </div>
   );
 };

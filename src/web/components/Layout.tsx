@@ -1,29 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import {
-  LayoutDashboard,
-  ShoppingCart,
-  Package,
-  Layers,
-  AlertTriangle,
-  History,
-  Settings,
   LogOut,
   Menu,
   X,
   WifiOff,
-  User as UserIcon,
-  FileText,
-  TrendingUp,
-  BookOpen,
-  DollarSign,
   Check,
   Edit2,
   RefreshCw,
-  Wallet,
-  Users,
-  Truck,
-  Landmark,
+  Search,
+  ChevronsUpDown,
+  GraduationCap,
 } from 'lucide-react';
 import { Logo } from './Logo';
 import { CopilotDrawer } from './CopilotDrawer';
@@ -32,8 +19,8 @@ import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useOfflineSync } from '../offline/OfflineSyncProvider';
 import { useTutorial } from './OnboardingTutorial';
 import { ROLE_PRESETS, type RolePreset } from '../../shared/roles';
-import { GraduationCap } from 'lucide-react';
-import { formatDate } from '../../shared/time';
+import { CommandPalette } from './CommandPalette';
+import { currentNavItem, visibleNavGroups, type NavItem } from '../lib/navigation';
 import { apiFetch } from '../api/client';
 import { parseMoneyToCents } from '../../shared/money';
 
@@ -54,6 +41,31 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
   const [editingRate, setEditingRate] = useState(false);
   const [tempRate, setTempRate] = useState('1575');
   const navigate = useNavigate();
+  const location = useLocation();
+  const current = currentNavItem(location.pathname);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+
+  // Búsqueda rápida: Ctrl+K desde cualquier lado, o "/" cuando no se está escribiendo en un campo
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const typing = e.target instanceof HTMLElement && (e.target.closest('input, textarea, select, [contenteditable="true"]') !== null);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen(true);
+      } else if (e.key === '/' && !typing) {
+        e.preventDefault();
+        setPaletteOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(() => {
+    setUserMenuOpen(false);
+    setMobileMenuOpen(false);
+  }, [location.pathname]);
 
   const loadExchangeRate = async (forceRefresh = false) => {
     try {
@@ -150,39 +162,20 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
     navigate('/login');
   };
 
-  const allNavItems = [
-    { key: 'dashboard', to: '/', label: 'Inicio', icon: LayoutDashboard },
-    { key: 'pos', to: '/pos', label: 'Punto de venta', icon: ShoppingCart },
-    { key: 'current-accounts', to: '/current-accounts', label: 'Clientes', icon: Users },
-    { key: 'quotes', to: '/quotes', label: 'Presupuestos', icon: FileText },
-    { key: 'finance', to: '/finance', label: 'Cash Flow, Payway y Padrón', icon: Landmark },
-    { key: 'crm', to: '/crm', label: 'Rentabilidad y Métricas', icon: TrendingUp },
-    { key: 'products', to: '/products', label: 'Productos', icon: Package },
-    { key: 'replenishment', to: '/replenishment', label: 'Pedidos a Proveedores', icon: Truck },
-    { key: 'catalogs', to: '/catalogs', label: 'Catálogos Técnicos', icon: BookOpen },
-    { key: 'inventory', to: '/inventory', label: 'Inventario', icon: Layers },
-    {
-      key: 'alerts',
-      to: '/alerts',
-      label: 'Alertas de stock',
-      icon: AlertTriangle,
-      badge: alertCount > 0 ? alertCount : undefined,
-    },
-    { key: 'movements', to: '/movements', label: 'Movimientos', icon: History },
-    { key: 'settings', to: '/settings', label: 'Configuración', icon: Settings },
-  ];
-
-  const navItems =
-    user?.role !== 'admin' && user?.allowedModules && user.allowedModules.length > 0
-      ? allNavItems.filter((item) => user.allowedModules!.includes(item.key))
-      : allNavItems;
+  const navGroups = visibleNavGroups(user);
+  const badges: Record<string, number | undefined> = { alerts: alertCount > 0 ? alertCount : undefined };
+  const roleLabel = user?.rolePreset
+    ? ROLE_PRESETS[user.rolePreset as RolePreset]?.label
+    : user?.role === 'admin'
+      ? 'Administrador'
+      : 'Vendedor';
 
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col">
+    <div className="h-screen bg-canvas flex flex-col overflow-hidden">
       {/* Banner de pérdida de conexión */}
       {!isOnline && (
-        <div className="bg-amber-600 text-white px-4 py-2 text-sm font-medium flex items-center justify-center gap-2 shadow-sm no-print sticky top-0 z-50">
-          <WifiOff className="h-4 w-4 shrink-0 animate-pulse" />
+        <div className="bg-amber-600 text-white px-4 py-2 text-sm font-medium flex items-center justify-center gap-2 no-print shrink-0">
+          <WifiOff className="h-4 w-4 shrink-0" />
           <span>
             Sin conexión. El punto de venta sigue cobrando con la copia local
             {offlineSync.catalogCount > 0 ? ` (${offlineSync.catalogCount.toLocaleString('es-AR')} artículos)` : ''}; el resto de las pantallas necesita internet.
@@ -191,174 +184,153 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
         </div>
       )}
       {isOnline && (offlineSync.pendingSales > 0 || offlineSync.failedSales > 0 || offlineSync.catalogProgress !== null) && (
-        <div className="bg-slate-800 text-white px-4 py-1.5 text-xs font-medium flex items-center justify-center gap-2 no-print">
+        <div className="bg-slate-800 text-white px-4 py-1.5 text-xs font-medium flex items-center justify-center gap-2 no-print shrink-0">
           <span>
             {offlineSync.catalogProgress !== null
               ? `Preparando esta PC para trabajar sin conexión: ${offlineSync.catalogProgress.toLocaleString('es-AR')} artículos descargados...`
               : offlineSync.pendingSales > 0
                 ? `Subiendo ${offlineSync.pendingSales} venta(s) hechas sin conexión...`
-                : `${offlineSync.failedSales} venta(s) sin conexión no se pudieron subir. Revisalas en Punto de Venta > Caja del Día.`}
+                : `${offlineSync.failedSales} venta(s) sin conexión no se pudieron subir. Revisalas en Vender > Caja del día.`}
           </span>
         </div>
       )}
 
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex min-h-0">
         {/* Barra lateral escritorio */}
-        <aside className="hidden md:flex flex-col w-64 bg-slate-900 text-slate-200 border-r border-slate-800 no-print">
-          {/* Identidad visual oficial Hugo Repuestos (un solo logo limpio arriba a la izquierda) */}
-          <div className="px-4 py-3.5 border-b border-slate-800 flex flex-col gap-1.5 bg-slate-950/60">
-            <Logo variant="full" theme="dark" className="h-10 w-auto self-start" />
-            <p className="text-[10px] text-zinc-400 tracking-wider uppercase font-medium">
-              Bariloche · Repuestos
-            </p>
+        <aside className="hidden md:flex flex-col w-60 shrink-0 bg-sidebar text-slate-300 no-print">
+          <div className="h-16 px-5 flex items-center border-b border-white/5">
+            <Logo variant="full" theme="dark" className="h-9 w-auto" />
           </div>
 
-          {/* Menú de navegación */}
-          <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-            {navItems.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.to === '/'}
-                className={({ isActive }) =>
-                  `flex items-center justify-between px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                    isActive
-                      ? 'bg-orange-600 text-white shadow-xs font-semibold'
-                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                  }`
-                }
-              >
-                <div className="flex items-center gap-3">
-                  <item.icon className="h-4 w-4 shrink-0" />
-                  <span>{item.label}</span>
+          <nav className="nav-scroll flex-1 overflow-y-auto px-3 py-3 space-y-5">
+            {navGroups.map((group) => (
+              <div key={group.label}>
+                <p className="px-3 pb-1.5 text-[11px] font-medium text-slate-500">{group.label}</p>
+                <div className="space-y-0.5">
+                  {group.items.map((item) => (
+                    <SidebarLink key={item.to} item={item} badge={badges[item.key]} />
+                  ))}
                 </div>
-                {item.badge !== undefined && (
-                  <span className="bg-rose-500 text-white text-xs px-2 py-0.5 rounded-full font-bold">
-                    {item.badge}
-                  </span>
-                )}
-              </NavLink>
+              </div>
             ))}
           </nav>
 
-          {/* Perfil de usuario y Logout */}
-          <div className="p-3 border-t border-slate-800 bg-slate-950/40">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="h-8 w-8 rounded-full bg-slate-800 flex items-center justify-center text-slate-300 shrink-0">
-                  <UserIcon className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-white truncate">{user?.displayName}</p>
-                  <p className="text-[10px] text-slate-400 uppercase tracking-wider">
-                    {user?.rolePreset ? ROLE_PRESETS[user.rolePreset as RolePreset]?.label : user?.role === 'admin' ? 'Administrador' : 'Vendedor'}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleLogout}
-                title="Cerrar sesión"
-                className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-md transition-colors cursor-pointer"
-              >
-                <LogOut className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        </aside>
-
-        {/* Contenido principal */}
-        <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
-          {/* Header móvil / barra superior */}
-          <header className="bg-slate-900 border-b border-slate-800 px-4 py-2.5 flex items-center justify-between md:hidden no-print">
-            <div className="flex items-center">
-              <Logo variant="full" theme="dark" className="h-8 w-auto" />
-            </div>
+          <div className="relative border-t border-white/5 p-2">
             <button
               type="button"
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="p-2 text-slate-300 hover:bg-slate-800 rounded-md"
+              onClick={() => setUserMenuOpen((v) => !v)}
+              className="w-full flex items-center gap-2.5 rounded-lg px-2 py-2 text-left hover:bg-sidebar-hover transition-colors cursor-pointer"
             >
-              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+              <span className="h-8 w-8 shrink-0 rounded-full bg-orange-600/15 text-orange-400 flex items-center justify-center text-xs font-bold">
+                {(user?.displayName || '?').slice(0, 1).toUpperCase()}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[13px] font-semibold text-white">{user?.displayName}</span>
+                <span className="block truncate text-[11px] text-slate-500">{roleLabel}</span>
+              </span>
+              <ChevronsUpDown className="h-3.5 w-3.5 text-slate-500" />
             </button>
-          </header>
-
-          {/* Menú móvil desplegable */}
-          {mobileMenuOpen && (
-            <div className="md:hidden bg-slate-900 text-slate-200 border-b border-slate-800 px-4 py-3 space-y-1 no-print">
-              {navItems.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.to === '/'}
-                  onClick={() => setMobileMenuOpen(false)}
-                  className={({ isActive }) =>
-                    `flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium ${
-                      isActive ? 'bg-orange-600 text-white font-semibold' : 'text-slate-300 hover:bg-slate-800'
-                    }`
-                  }
+            {userMenuOpen && (
+              <div className="absolute bottom-full left-2 right-2 mb-1 rounded-lg border border-white/10 bg-[#1a1d23] p-1 shadow-xl animate-pop-in">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserMenuOpen(false);
+                    tutorial.open();
+                  }}
+                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-slate-300 hover:bg-white/5 cursor-pointer"
                 >
-                  <div className="flex items-center gap-3">
-                    <item.icon className="h-4 w-4" />
-                    <span>{item.label}</span>
-                  </div>
-                  {item.badge !== undefined && (
-                    <span className="bg-rose-500 text-white text-xs px-2 py-0.5 rounded-full font-bold">
-                      {item.badge}
-                    </span>
-                  )}
-                </NavLink>
-              ))}
-              <div className="pt-2 border-t border-slate-800 flex items-center justify-between">
-                <span className="text-xs text-slate-400">{user?.displayName} ({user?.role})</span>
-                <button type="button" onClick={tutorial.open} className="text-xs text-orange-400 font-medium hover:underline">
-                  Ver tutorial
+                  <GraduationCap className="h-4 w-4" /> Ver tutorial
                 </button>
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className="text-xs text-rose-400 font-medium hover:underline"
+                  className="w-full flex items-center gap-2 rounded-md px-2.5 py-2 text-[13px] text-rose-300 hover:bg-white/5 cursor-pointer"
                 >
+                  <LogOut className="h-4 w-4" /> Cerrar sesión
+                </button>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* Contenido principal */}
+        <div className="flex-1 flex flex-col min-w-0">
+          {/* Header móvil */}
+          <header className="bg-sidebar px-4 h-14 flex items-center justify-between md:hidden no-print shrink-0">
+            <Logo variant="full" theme="dark" className="h-8 w-auto" />
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => setPaletteOpen(true)} className="p-2 text-slate-300 hover:bg-white/5 rounded-md" title="Buscar">
+                <Search className="h-5 w-5" />
+              </button>
+              <button type="button" onClick={() => setMobileMenuOpen(!mobileMenuOpen)} className="p-2 text-slate-300 hover:bg-white/5 rounded-md">
+                {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+              </button>
+            </div>
+          </header>
+
+          {mobileMenuOpen && (
+            <div className="md:hidden bg-sidebar text-slate-300 border-t border-white/5 px-3 py-3 space-y-4 no-print max-h-[70vh] overflow-y-auto">
+              {navGroups.map((group) => (
+                <div key={group.label}>
+                  <p className="px-3 pb-1 text-[11px] font-medium text-slate-500">{group.label}</p>
+                  {group.items.map((item) => (
+                    <SidebarLink key={item.to} item={item} badge={badges[item.key]} onNavigate={() => setMobileMenuOpen(false)} />
+                  ))}
+                </div>
+              ))}
+              <div className="pt-3 border-t border-white/5 flex items-center justify-between px-3">
+                <span className="text-xs text-slate-400">{user?.displayName}</span>
+                <button type="button" onClick={tutorial.open} className="text-xs text-orange-400 font-medium">
+                  Ver tutorial
+                </button>
+                <button type="button" onClick={handleLogout} className="text-xs text-rose-300 font-medium">
                   Cerrar sesión
                 </button>
               </div>
             </div>
           )}
 
-          {/* Barra superior de escritorio */}
-          <div className="hidden md:flex bg-white border-b border-slate-200 px-6 py-2.5 items-center justify-between text-xs text-slate-500 no-print">
-            <div className="flex items-center gap-3">
-              <span>San Carlos de Bariloche, Río Negro</span>
-              <span>·</span>
-              <span>Hoy: {formatDate(new Date())}</span>
-              <span>·</span>
+          {/* Barra superior de escritorio: búsqueda, dólar y estado */}
+          <div className="hidden md:flex h-14 shrink-0 items-center gap-4 border-b border-slate-200 bg-white px-6 no-print">
+            <div className="flex items-center gap-2 text-sm min-w-0">
+              {current && <current.icon className="h-4 w-4 text-slate-400 shrink-0" />}
+              <span className="font-semibold text-slate-900 truncate">{current?.label ?? ''}</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="mx-auto flex w-full max-w-md items-center gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-400 hover:border-slate-300 hover:bg-white transition-colors cursor-pointer"
+            >
+              <Search className="h-4 w-4" />
+              <span className="flex-1 text-left">Buscar pantalla, producto o presupuesto…</span>
+              <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">Ctrl K</kbd>
+            </button>
+
+            <div className="flex items-center gap-3 text-xs text-slate-500 shrink-0">
               {editingRate ? (
-                <form onSubmit={handleSaveTopBarRate} className="inline-flex items-center gap-1.5 bg-blue-50 border border-blue-200 rounded-lg px-2 py-0.5">
-                  <DollarSign className="h-3.5 w-3.5 text-blue-600" />
-                  <span className="text-[11px] font-semibold text-blue-900">Manual 1 USD = $</span>
+                <form onSubmit={handleSaveTopBarRate} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2 py-1">
+                  <span className="font-medium text-slate-600">1 USD = $</span>
                   <input
                     type="number"
                     step="any"
                     value={tempRate}
                     onChange={(e) => setTempRate(e.target.value)}
                     autoFocus
-                    className="w-20 px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 bg-white border border-blue-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    className="w-20 rounded border border-slate-300 px-1.5 py-0.5 font-mono text-xs font-bold text-slate-900 focus:outline-none"
                   />
-                  <button
-                    type="submit"
-                    className="p-1 bg-blue-600 hover:bg-blue-700 text-white rounded cursor-pointer active:scale-95 transition-all"
-                    title="Fijar cotización manual"
-                  >
+                  <button type="submit" className="rounded bg-orange-600 p-1 text-white hover:bg-orange-700 cursor-pointer active:scale-96" title="Fijar cotización manual">
                     <Check className="h-3 w-3" />
                   </button>
                   {rateMode === 'manual' && (
                     <button
                       type="button"
                       onClick={handleRestoreAutoBlue}
-                      className="px-1.5 py-0.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold rounded cursor-pointer active:scale-95 transition-all"
-                      title="Volver a sincronizar automáticamente con Dólar Blue en vivo"
+                      className="rounded border border-slate-300 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer active:scale-96"
+                      title="Volver a tomar el Dólar Blue automáticamente"
                     >
-                      Auto Blue
+                      Automático
                     </button>
                   )}
                   <button
@@ -374,36 +346,19 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
                   </button>
                 </form>
               ) : (
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50/90 border border-emerald-200 text-emerald-950 font-medium">
-                  <DollarSign className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>
-                    Dólar Blue: <strong className="font-mono font-bold text-emerald-900">${exchangeRateUsd.toLocaleString('es-AR')} ARS</strong>
-                    {buyRateUsd > 0 && rateMode === 'auto' && (
-                      <span className="text-[11px] text-emerald-700 ml-1">
-                        (Compra: ${buyRateUsd.toLocaleString('es-AR')})
-                      </span>
-                    )}
-                  </span>
-                  <span
-                    className={`ml-0.5 px-1.5 py-0.2 rounded text-[10px] font-bold uppercase tracking-wide ${
-                      rateMode === 'auto'
-                        ? 'bg-emerald-200/80 text-emerald-900'
-                        : 'bg-amber-200/80 text-amber-900'
-                    }`}
-                    title={
-                      rateMode === 'auto'
-                        ? 'Se actualiza automáticamente cada 5 min cuando sube o baja el Dólar Blue'
-                        : 'Valor fijado manualmente'
-                    }
-                  >
-                    {rateMode === 'auto' ? 'En vivo' : 'Manual'}
-                  </span>
+                <div
+                  className="group inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5"
+                  title={rateMode === 'auto' ? `Dólar Blue en vivo, se actualiza cada 5 min. Compra: $${buyRateUsd.toLocaleString('es-AR')}` : 'Cotización fijada a mano'}
+                >
+                  <span className="font-medium text-slate-500">Dólar</span>
+                  <strong className="tabular font-semibold text-slate-900">${exchangeRateUsd.toLocaleString('es-AR')}</strong>
+                  <span className={`h-1.5 w-1.5 rounded-full ${rateMode === 'auto' ? 'bg-emerald-500' : 'bg-amber-500'}`} />
                   <button
                     type="button"
                     onClick={() => loadExchangeRate(true)}
                     disabled={syncingRate}
-                    className="p-0.5 text-emerald-700 hover:text-emerald-950 hover:bg-emerald-100 rounded transition-colors cursor-pointer active:scale-95"
-                    title="Actualizar cotización del Dólar Blue ahora"
+                    className="rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer active:scale-96"
+                    title="Actualizar el Dólar Blue ahora"
                   >
                     <RefreshCw className={`h-3 w-3 ${syncingRate ? 'animate-spin' : ''}`} />
                   </button>
@@ -411,40 +366,57 @@ export const Layout: React.FC<LayoutProps> = ({ alertCount = 0 }) => {
                     <button
                       type="button"
                       onClick={() => setEditingRate(true)}
-                      className="p-0.5 text-emerald-700 hover:text-emerald-950 hover:bg-emerald-100 rounded transition-colors cursor-pointer active:scale-95"
-                      title="Modificar cotización manualmente o cambiar modo"
+                      className="rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer active:scale-96"
+                      title="Fijar la cotización a mano"
                     >
                       <Edit2 className="h-3 w-3" />
                     </button>
                   )}
                 </div>
               )}
-            </div>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={tutorial.open}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 text-slate-600 font-medium hover:text-orange-600 hover:border-orange-300 hover:bg-orange-50 transition-colors cursor-pointer active:scale-96"
-              >
-                <GraduationCap className="h-3.5 w-3.5" />
-                <span>Ver tutorial</span>
-              </button>
-              <div className="flex items-center gap-2">
-                <span className={`inline-block h-2 w-2 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-amber-500'}`} />
-                <span>{isOnline ? 'Conectado a la base central' : 'Modo local sin conexión'}</span>
-              </div>
+              <span className="inline-flex items-center gap-1.5" title={isOnline ? 'Conectado a la base central' : 'Sin conexión: trabajando con la copia local'}>
+                <span className={`h-2 w-2 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                {isOnline ? 'En línea' : 'Sin conexión'}
+              </span>
             </div>
           </div>
 
-          {/* Vistas / Páginas (pb-24 deja espacio libre inferior para que el botón flotante Copiloto IA nunca tape paginadores ni acciones) */}
-          <main className="flex-1 p-4 pb-24 md:p-6 md:pb-24 bg-slate-100">
+          {/* Vistas / Páginas (pb-24 deja espacio para que el botón del Copiloto no tape acciones) */}
+          <main className="flex-1 overflow-y-auto p-4 pb-24 md:px-8 md:py-6 md:pb-24">
             <Outlet />
           </main>
         </div>
       </div>
+
+      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} groups={navGroups} />
 
       {/* Copiloto de Mostrador con IA */}
       <CopilotDrawer />
     </div>
   );
 };
+
+/** Ítem del menú: barra de color a la izquierda en el activo, sin bloques de color llenos. */
+const SidebarLink: React.FC<{ item: NavItem; badge?: number; onNavigate?: () => void }> = ({ item, badge, onNavigate }) => (
+  <NavLink
+    to={item.to}
+    end={item.to === '/'}
+    onClick={onNavigate}
+    className={({ isActive }) =>
+      `relative flex items-center gap-3 rounded-lg px-3 py-2 text-[13px] font-medium transition-colors ${
+        isActive ? 'bg-white/[0.07] text-white' : 'text-slate-400 hover:bg-sidebar-hover hover:text-slate-100'
+      }`
+    }
+  >
+    {({ isActive }) => (
+      <>
+        {isActive && <span className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-orange-500" />}
+        <item.icon className={`h-4 w-4 shrink-0 ${isActive ? 'text-orange-500' : ''}`} />
+        <span className="flex-1 truncate">{item.label}</span>
+        {badge !== undefined && (
+          <span className="rounded-full bg-orange-600 px-1.5 py-px text-[10px] font-bold text-white tabular">{badge > 999 ? '999+' : badge}</span>
+        )}
+      </>
+    )}
+  </NavLink>
+);

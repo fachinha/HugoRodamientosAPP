@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { SearchField } from '../components/SearchField';
 import { useSearchParams } from 'react-router';
+import { StatStrip } from '../components/ui/StatStrip';
+import { MoreMenu } from '../components/ui/MoreMenu';
 import {
   FileText,
   Plus,
@@ -29,6 +31,7 @@ import {
   Send,
   Archive,
   ArchiveRestore,
+  ClipboardEdit,
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS } from '../../shared/money';
@@ -56,9 +59,8 @@ export const QuotesPage: React.FC = () => {
   const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [activeView, setActiveView] = useState<'quoter' | 'quotes'>(() => {
-    const t = searchParams.get('tab');
-    if (t === 'list' || searchParams.get('q')) return 'quotes';
-    return 'quoter';
+    // Por defecto se abre la lista de presupuestos; el comparador de proveedores es la segunda pestaña
+    return searchParams.get('tab') === 'quoter' ? 'quoter' : 'quotes';
   });
   const [preloadedCustomer, setPreloadedCustomer] = useState<any | null>(null);
   const [preloadedCalcItems, setPreloadedCalcItems] = useState<PreloadedCalculatedItem[] | null>(null);
@@ -396,124 +398,84 @@ export const QuotesPage: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-5">
-      {/* Encabezado limpio sin etiquetas sobre el título y con Nuevo Presupuesto siempre disponible */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900 tracking-tight">
-            Cotizador de Repuestos y Presupuestos
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Consultá costos reales entre todos los proveedores con cálculo de rentabilidad para empresas o emití presupuestos formales para WhatsApp y correo.
-          </p>
-        </div>
-
+      {/* Encabezado: título, pestañas y una sola acción principal */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Presupuestos</h1>
         <button
           type="button"
           onClick={handleOpenNewQuote}
-          className="inline-flex items-center gap-2 px-4 py-2.5 bg-orange-600 hover:bg-orange-700 hover:-translate-y-0.5 text-white text-xs font-bold rounded-lg shadow-sm active:scale-96 transition-all cursor-pointer self-start sm:self-auto"
+          className="inline-flex items-center gap-1.5 self-start rounded-lg bg-orange-600 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-700 active:scale-96 transition cursor-pointer sm:self-auto"
         >
           <Plus className="h-4 w-4" />
-          <span>Nuevo Presupuesto</span>
+          Nuevo presupuesto
         </button>
       </div>
 
-      {/* Selector de Herramienta: Consultador Multiproveedor vs. Listado de Presupuestos */}
-      <div className="flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-xl border border-slate-200 shadow-2xs">
-        <button
-          type="button"
-          onClick={() => setActiveView('quoter')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer active:scale-96 transition-all ${
-            activeView === 'quoter'
-              ? 'bg-orange-600 text-white shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <Calculator className="h-4 w-4" />
-          <span>Consultador de Proveedores y Rentabilidad</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveView('quotes')}
-          className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-2 cursor-pointer active:scale-96 transition-all ${
-            activeView === 'quotes'
-              ? 'bg-slate-900 text-white shadow-2xs'
-              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-          }`}
-        >
-          <FileText className="h-4 w-4" />
-          <span>Presupuestos Emitidos ({funnelMetrics.totalQuotes || total})</span>
-        </button>
+      <div className="flex flex-wrap gap-x-1 border-b border-slate-200">
+        {(
+          [
+            { id: 'quotes', label: `Presupuestos hechos (${funnelMetrics.totalQuotes || total})`, icon: FileText },
+            { id: 'quoter', label: 'Comparar proveedores', icon: Calculator },
+          ] as const
+        ).map((t) => {
+          const active = activeView === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveView(t.id)}
+              className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
+                active ? 'border-orange-600 text-slate-900' : 'border-transparent text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <t.icon className={`h-4 w-4 ${active ? 'text-orange-600' : 'text-slate-400'}`} />
+              {t.label}
+            </button>
+          );
+        })}
       </div>
 
       {activeView === 'quoter' ? (
         <SupplierQuoteCalculator onPassToFormalQuote={handlePassCalculatedToQuote} />
       ) : (
         <>
-          {/* Tarjetas de Métricas y Embudo de Seguimiento Comercial */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="bg-white border border-slate-200 rounded-lg p-3.5 shadow-2xs">
-          <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-            Presupuestos Trabajados
-          </p>
-          <p className="text-2xl font-black text-slate-900 mt-1">{funnelMetrics.totalQuotes || total}</p>
-          <p className="text-[10px] text-slate-400 mt-0.5">Total emitidos con N° COT y SEG</p>
-        </div>
-
-        <div className="bg-white border border-sky-200 rounded-lg p-3.5 shadow-2xs">
-          <p className="text-[11px] font-semibold text-sky-700 uppercase tracking-wider flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-sky-500" />
-            En Seguimiento / Pendientes
-          </p>
-          <p className="text-2xl font-black text-sky-700 mt-1">
-            {(funnelMetrics.followingCount || 0) + (funnelMetrics.pendingCount || 0)}
-          </p>
-          <p className="text-[10px] text-slate-500 mt-0.5">
-            {funnelMetrics.followingCount || 0} seguidos · {funnelMetrics.pendingCount || 0} sin contactar
-          </p>
-        </div>
-
-        <div className="bg-white border border-emerald-200 rounded-lg p-3.5 shadow-2xs">
-          <p className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wider flex items-center gap-1">
-            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-            Vendidos / Acreditados
-          </p>
-          <p className="text-2xl font-black text-emerald-700 mt-1">
-            {funnelMetrics.accreditedCount || convertedCount}
-          </p>
-          <p className="text-[10px] text-emerald-700 font-semibold mt-0.5">
-            Efectividad:{' '}
-            {(funnelMetrics.totalQuotes || total) > 0
-              ? `${Math.round(((funnelMetrics.accreditedCount || convertedCount) / (funnelMetrics.totalQuotes || total)) * 100)}% concretados`
-              : '0%'}
-          </p>
-        </div>
-
-        <div className="bg-white border border-rose-200 rounded-lg p-3.5 shadow-2xs">
-          <p className="text-[11px] font-semibold text-rose-700 uppercase tracking-wider flex items-center gap-1">
-            <XCircle className="h-3 w-3 text-rose-500" />
-            No Viables / Perdidos
-          </p>
-          <p className="text-2xl font-black text-rose-700 mt-1">{funnelMetrics.notViableCount || 0}</p>
-          <p className="text-[10px] text-slate-500 mt-0.5 truncate">
-            {funnelMetrics.lossReasonsBreakdown?.[0]
-              ? `Ppal: ${funnelMetrics.lossReasonsBreakdown[0].reason} (${funnelMetrics.lossReasonsBreakdown[0].count})`
-              : `${expiredCount} vencidos`}
-          </p>
-        </div>
-      </div>
+      <StatStrip
+        items={[
+          { label: 'Presupuestos hechos', value: funnelMetrics.totalQuotes || total },
+          {
+            label: 'Para seguir',
+            value: (funnelMetrics.followingCount || 0) + (funnelMetrics.pendingCount || 0),
+            detail: `${funnelMetrics.pendingCount || 0} sin contactar · ${funnelMetrics.followingCount || 0} en seguimiento`,
+          },
+          {
+            label: 'Vendidos',
+            value: funnelMetrics.accreditedCount || convertedCount,
+            detail:
+              (funnelMetrics.totalQuotes || total) > 0
+                ? `${Math.round(((funnelMetrics.accreditedCount || convertedCount) / (funnelMetrics.totalQuotes || total)) * 100)}% de los presupuestos`
+                : 'Sin presupuestos todavía',
+          },
+          {
+            label: 'No se vendieron',
+            value: funnelMetrics.notViableCount || 0,
+            detail: funnelMetrics.lossReasonsBreakdown?.[0]
+              ? `Más común: ${funnelMetrics.lossReasonsBreakdown[0].reason}`
+              : `${expiredCount} vencidos`,
+          },
+        ]}
+      />
 
       {/* Desglose de qué pasó con los presupuestos no vendidos */}
       {funnelMetrics.lossReasonsBreakdown && funnelMetrics.lossReasonsBreakdown.length > 0 && (
-        <div className="bg-rose-50/60 border border-rose-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-bold text-rose-950">
+        <div className="bg-white border border-slate-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-medium text-slate-700">
             ¿Qué pasó con los presupuestos que no se vendieron?
           </span>
           <div className="flex flex-wrap items-center gap-2">
             {funnelMetrics.lossReasonsBreakdown.map((item) => (
               <span
                 key={item.reason}
-                className="px-2 py-0.5 bg-white border border-rose-200 rounded text-[11px] text-rose-900 font-semibold"
+                className="px-2 py-0.5 bg-slate-50 border border-slate-200 rounded text-[11px] text-slate-700"
               >
                 {item.reason}: <strong>{item.count}</strong>
               </span>
@@ -613,15 +575,15 @@ export const QuotesPage: React.FC = () => {
               </div>
             )}
             <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 text-slate-600 uppercase font-semibold text-[10px] tracking-wider border-b border-slate-200">
+              <thead className="bg-slate-50 text-slate-500 font-medium text-xs border-b border-slate-200">
                 <tr>
-                  <th className="px-4 py-3">N° Presup. / Seguimiento</th>
-                  <th className="px-4 py-3">Cliente</th>
-                  <th className="px-4 py-3">Vehículo / Aplicación</th>
-                  <th className="px-4 py-3">Asesor (N° Vend.)</th>
-                  <th className="px-4 py-3 text-right">Total</th>
-                  <th className="px-4 py-3">Seguimiento & Observaciones</th>
-                  <th className="px-4 py-3 text-right">Acciones</th>
+                  <th className="px-4 py-2.5">Número</th>
+                  <th className="px-4 py-2.5">Cliente</th>
+                  <th className="px-4 py-2.5">Vehículo</th>
+                  <th className="px-4 py-2.5">Vendedor</th>
+                  <th className="px-4 py-2.5 text-right">Total</th>
+                  <th className="px-4 py-2.5">Estado</th>
+                  <th className="px-4 py-2.5"><span className="sr-only">Acciones</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-sans">
@@ -803,67 +765,16 @@ export const QuotesPage: React.FC = () => {
                       {/* Acciones */}
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1">
-                          {/* Botón Seguimiento Comercial */}
-                          <button
-                            type="button"
-                            onClick={() => handleOpenFollowUp(q)}
-                            className="px-2 py-1 text-[10px] font-bold bg-slate-100 hover:bg-slate-900 text-slate-800 hover:text-white rounded-md transition-colors cursor-pointer active:scale-95"
-                            title="Registrar seguimiento, si fue acreditado/viable o motivo de no venta"
-                          >
-                            Seguimiento
-                          </button>
-                          {/* Botón WhatsApp */}
-                          <button
-                            type="button"
-                            onClick={() => handleWhatsAppClick(q)}
-                            className="p-1.5 text-emerald-600 hover:text-white hover:bg-emerald-600 rounded-lg transition-colors cursor-pointer"
-                            title="Enviar comprobante interno por WhatsApp"
-                          >
-                            <MessageCircle className="h-4 w-4" />
-                          </button>
-
-                          {/* Botón Mail */}
-                          <button
-                            type="button"
-                            onClick={() => handleMailClick(q)}
-                            className="p-1.5 text-sky-600 hover:text-white hover:bg-sky-600 rounded-lg transition-colors cursor-pointer"
-                            title="Enviar comprobante interno por Mail"
-                          >
-                            <Mail className="h-4 w-4" />
-                          </button>
-
-                          {/* Botón Imprimir / PDF */}
-                          <button
-                            type="button"
-                            onClick={() => handleOpenPrintQuote(q)}
-                            className="p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
-                            title="Ver e imprimir presupuesto oficial"
-                          >
-                            <Printer className="h-4 w-4" />
-                          </button>
-
-                          {/* Botón Editar (si no fue convertida a venta) */}
-                          {q.status !== 'converted' && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditQuote(q)}
-                              className="p-1.5 text-slate-600 hover:text-orange-600 hover:bg-orange-50 rounded-lg transition-colors cursor-pointer"
-                              title="Editar cotización"
-                            >
-                              <Edit2 className="h-4 w-4" />
-                            </button>
-                          )}
-
-                          {/* Mandar a caja (se cobra en la PC1) */}
+                          {/* Lo que más se usa queda a la vista; el resto en el menú de la fila */}
                           {q.status !== 'converted' && (
                             <button
                               type="button"
                               onClick={() => handleSendToRegister(q)}
                               disabled={sendingToRegister === q.id}
-                              className={`px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 whitespace-nowrap cursor-pointer active:scale-96 transition-colors disabled:opacity-50 ${
+                              className={`mr-1 inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer active:scale-96 transition-colors disabled:opacity-50 ${
                                 q.sentToRegisterAt
                                   ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-                                  : 'bg-orange-600 text-white hover:bg-orange-700'
+                                  : 'border border-slate-300 bg-white text-slate-700 hover:border-orange-300 hover:text-orange-700'
                               }`}
                               title={q.sentToRegisterAt ? 'Está esperando en caja. Tocá para sacarlo de la caja.' : 'Mandar a la caja para cobrarlo'}
                             >
@@ -871,29 +782,37 @@ export const QuotesPage: React.FC = () => {
                               {q.sentToRegisterAt ? 'En caja' : 'Mandar a caja'}
                             </button>
                           )}
-
-                          {/* Archivar / devolver a la lista */}
                           <button
                             type="button"
-                            onClick={() => handleToggleArchive(q)}
-                            disabled={archivingId === q.id}
-                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer active:scale-96 disabled:opacity-50"
-                            title={q.archivedAt ? 'Devolver a la lista' : 'Archivar'}
+                            onClick={() => handleWhatsAppClick(q)}
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-emerald-50 hover:text-emerald-700 cursor-pointer active:scale-96"
+                            title="Mandar por WhatsApp"
                           >
-                            {q.archivedAt ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
+                            <MessageCircle className="h-4 w-4" />
                           </button>
-
-                          {/* Botón Convertir a Venta */}
-                          {q.status !== 'converted' && (
-                            <button
-                              type="button"
-                              onClick={() => handleStartConvert(q)}
-                              className="p-1.5 text-indigo-600 hover:text-white hover:bg-indigo-600 rounded-lg transition-colors cursor-pointer"
-                              title="Convertir presupuesto a Venta de Mostrador"
-                            >
-                              <ShoppingCart className="h-4 w-4" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenPrintQuote(q)}
+                            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer active:scale-96"
+                            title="Ver e imprimir"
+                          >
+                            <Printer className="h-4 w-4" />
+                          </button>
+                          <MoreMenu
+                            compact
+                            label="Más acciones"
+                            items={[
+                              { label: 'Registrar seguimiento', icon: ClipboardEdit, hint: 'Si se vendió, sigue o por qué no', onClick: () => handleOpenFollowUp(q) },
+                              { label: 'Mandar por mail', icon: Mail, onClick: () => handleMailClick(q) },
+                              { label: 'Editar', icon: Edit2, onClick: () => handleOpenEditQuote(q), hidden: q.status === 'converted' },
+                              { label: 'Cobrar acá (pasar a venta)', icon: ShoppingCart, hint: 'Lo carga en el carrito de esta PC', onClick: () => handleStartConvert(q), hidden: q.status === 'converted' },
+                              {
+                                label: q.archivedAt ? 'Devolver a la lista' : 'Archivar',
+                                icon: q.archivedAt ? ArchiveRestore : Archive,
+                                onClick: () => handleToggleArchive(q),
+                              },
+                            ]}
+                          />
                         </div>
                       </td>
                     </tr>

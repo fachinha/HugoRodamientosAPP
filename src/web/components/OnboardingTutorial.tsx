@@ -30,7 +30,7 @@ interface Slide {
 }
 
 const SLIDES: Slide[] = [
-  { module: 'pos', icon: ShoppingCart, title: 'Punto de venta', body: 'Buscá el repuesto por código, descripción o medida, o escanealo con el lector. Se agrega al carrito con su precio y stock.' },
+  { module: 'pos', icon: ShoppingCart, title: 'Vender', body: 'Buscá el repuesto por código, descripción o medida, o escanealo con el lector. Se agrega al carrito con su precio y stock.' },
   { module: 'pos', icon: UserCheck, title: 'Primero, el cliente ante ARCA', body: 'Antes de cobrar elegí si el cliente es Consumidor Final, Responsable Inscripto, Monotributo o Exento. Eso define si sale Factura A o B. Si es Responsable Inscripto, cargá el CUIT.' },
   { module: 'pos', icon: Link2, title: 'Artículos relacionados', body: 'Al agregar un repuesto, el sistema te sugiere lo que suele ir junto (por ejemplo, correa de distribución y kit, o pistón y aros) para que no se te pase ofrecerlo.' },
   { module: 'pos', icon: WifiOff, title: 'Si se corta internet', body: 'Seguís vendiendo: la venta se guarda en la PC y se sube sola cuando vuelve la conexión. Lo único que no se puede es vender en cuenta corriente.' },
@@ -40,8 +40,8 @@ const SLIDES: Slide[] = [
   { module: 'catalogs', icon: BookOpen, title: 'Catálogos técnicos', body: 'Buscá equivalencias y medidas en los catálogos de las marcas aunque el repuesto no esté cargado en el stock.' },
   { module: 'inventory', icon: Layers, title: 'Inventario y facturas de compra', body: 'Subí la factura del proveedor en PDF o foto: la IA lee los renglones, vos revisás y confirmás, y el stock y los costos se actualizan.' },
   { module: 'replenishment', icon: Truck, title: 'Pedidos a proveedores', body: 'Lista de faltantes y de lo vendido, comparador de proveedores con flete y demora, y actualización de precios con IA.' },
-  { module: 'finance', icon: Landmark, title: 'Cash Flow y Payway', body: 'Movimientos de caja proyectados y confirmados, y conciliación de los cobros con tarjeta.' },
-  { module: 'alerts', icon: Bell, title: 'Alertas de stock', body: 'Artículos por debajo del mínimo para reponer a tiempo.' },
+  { module: 'finance', icon: Landmark, title: 'Caja y finanzas', body: 'Movimientos de caja proyectados y confirmados, y conciliación de los cobros con tarjeta.' },
+  { module: 'alerts', icon: Bell, title: 'Faltantes', body: 'Artículos por debajo del mínimo para reponer a tiempo.' },
   { module: 'settings', icon: Settings, title: 'Configuración', body: 'Usuarios por rol (venta, caja, encargado, administrativo, dueño), conexión del mail del negocio y datos de facturación.' },
 ];
 
