@@ -275,8 +275,13 @@ describe('Compras', () => {
     });
     await svc.confirmIntake(payload('rev-fac-0001') as any);
     await expect(svc.confirmIntake(payload('rev-fac-0002') as any)).rejects.toMatchObject({ code: 'DUPLICATE_INVOICE' });
+    // La misma factura con el número escrito de otra forma también se frena
+    const otherFormat = { ...payload('rev-fac-0003'), invoiceNumber: 'A 0001 4567' };
+    await expect(svc.confirmIntake(otherFormat as any)).rejects.toMatchObject({ code: 'DUPLICATE_INVOICE' });
+    // Otro número del mismo proveedor sí se carga
+    await svc.confirmIntake({ ...payload('rev-fac-0004'), invoiceNumber: 'A-0001-00004568' } as any);
     const p = await db.prepare(`SELECT stock FROM products WHERE id = ?`).bind(pid).first<{ stock: number }>();
-    expect(p!.stock).toBe(4);
+    expect(p!.stock).toBe(8);
   });
 
   it('recibir un pedido no suma stock y no puede volver atrás', async () => {

@@ -12,6 +12,7 @@ import { GeminiService, normalizeInvoiceDateString } from './gemini.service';
 import { resolveOpenAiConfig } from '../lib/openai';
 import { resolveAnthropicConfig } from '../lib/anthropic';
 import { isolateCanonicalPartCode } from '../../shared/partCodeUtils';
+import { isSameInvoiceNumber, parseInvoiceNumber } from '../../shared/invoiceNumber';
 import type {
   InvoiceParsedHeader,
   InvoiceMatchedItem,
@@ -119,6 +120,36 @@ export class InvoicesService {
    * Normaliza una clave de proveedor de entre 10 y 20 caracteres compatible con el CHECK de SQLite
    * en `supplier_invoices.supplier_cuit` y `supplier_product_aliases.supplier_cuit`.
    */
+  /**
+   * Busca la misma factura ya cargada del mismo proveedor (por CUIT, nombre de la factura o nombre del
+   * proveedor registrado). El número se compara normalizado: "A-0001-00004567", "0001 4567" y
+   * "000100004567" son la misma, así no se escapa por cómo lo leyó la IA o cómo se tipeó.
+   */
+  private async findDuplicateInvoice(
+    invoiceNumber: string,
+    cuit: string | null,
+    supplierName: string,
+    registeredSupplierName: string | null,
+  ): Promise<{ id: number; created_at: string; invoice_number: string } | null> {
+    const parsed = parseInvoiceNumber(invoiceNumber);
+    const needle = parsed ? String(parsed.number) : invoiceNumber;
+    const candidates = await this.ctx.db
+      .prepare(
+        `SELECT id, created_at, invoice_number FROM supplier_invoices
+         WHERE ((? IS NOT NULL AND supplier_cuit = ?)
+                OR lower(trim(supplier_name)) = lower(trim(?))
+                OR (? IS NOT NULL AND lower(trim(supplier_name)) = lower(trim(?))))
+           AND (invoice_number = ? OR instr(invoice_number, ?) > 0)
+         ORDER BY id`,
+      )
+      .bind(cuit, cuit, supplierName, registeredSupplierName, registeredSupplierName, invoiceNumber, needle)
+      .all<{ id: number; created_at: string; invoice_number: string }>();
+    return (
+      candidates.results.find((c) => c.invoice_number === invoiceNumber || isSameInvoiceNumber(c.invoice_number, invoiceNumber)) ??
+      null
+    );
+  }
+
   private buildValidCuitOrNull(rawCuit?: string | null): string | null {
     const trimmed = (rawCuit || '').trim();
     if (trimmed.length >= 10 && trimmed.length <= 20) return trimmed;
@@ -165,15 +196,14 @@ export class InvoicesService {
     const marginPct = Number(marginRow?.value ?? DEFAULT_MARGIN_PCT) || DEFAULT_MARGIN_PCT;
 
     // 1. Verificar si este comprobante ya fue ingresado previamente
-    const existing = await this.ctx.db
-      .prepare(
-        `SELECT id, invoice_number, created_at
-         FROM supplier_invoices
-         WHERE invoice_number = ? AND (supplier_cuit = ? OR supplier_name = ?)
-         LIMIT 1`,
-      )
-      .bind(parsed.invoiceNumber, parsed.supplierCuit || cleanCuit, parsed.supplierName)
-      .first<{ id: number; invoice_number: string; created_at: string }>();
+    const existing = parsed.invoiceNumber
+      ? await this.findDuplicateInvoice(
+          String(parsed.invoiceNumber).trim(),
+          this.buildValidCuitOrNull(parsed.supplierCuit || cleanCuit) || this.buildValidCuitOrNull(matchedSupplier?.cuit),
+          String(parsed.supplierName || '').trim(),
+          matchedSupplier?.name ?? null,
+        )
+      : null;
 
     let existingInvoiceWarning: string | null = null;
     if (existing) {
@@ -490,19 +520,11 @@ export class InvoicesService {
     const safeInvoiceDate = normalizeInvoiceDateString(invoiceDate);
 
     // La misma factura cargada dos veces duplicaría el stock: se rechaza.
-    const dupInvoice = await this.ctx.db
-      .prepare(
-        `SELECT id, created_at FROM supplier_invoices
-         WHERE invoice_number = ?
-           AND ((? IS NOT NULL AND supplier_cuit = ?) OR lower(trim(supplier_name)) = lower(trim(?)))
-         LIMIT 1`,
-      )
-      .bind(safeInvoiceNumber, validInvoiceCuit, validInvoiceCuit, safeSupplierName)
-      .first<{ id: number; created_at: string }>();
+    const dupInvoice = await this.findDuplicateInvoice(safeInvoiceNumber, validInvoiceCuit, safeSupplierName, matchedSupplier?.name ?? null);
     if (dupInvoice) {
       throw Errors.conflict(
         'DUPLICATE_INVOICE',
-        `La factura ${safeInvoiceNumber} de ${safeSupplierName} ya se cargó el ${dupInvoice.created_at.slice(0, 10)} (ingreso #${dupInvoice.id}). No se vuelve a sumar el stock.`,
+        `La factura ${safeInvoiceNumber} de ${safeSupplierName} ya se cargó el ${dupInvoice.created_at.slice(0, 10)} como ${dupInvoice.invoice_number} (ingreso #${dupInvoice.id}). No se vuelve a sumar el stock.`,
         { invoiceId: dupInvoice.id },
       );
     }
