@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { SearchField, searchButtonClass } from '../components/SearchField';
-import { useSearchParams } from 'react-router';
+import { useLocation, useSearchParams } from 'react-router';
 import {
   Package,
   Plus,
@@ -67,7 +67,11 @@ export const ProductsPage: React.FC = () => {
       .catch(() => {});
   }, []);
 
-  const fetchProducts = async (p = page) => {
+  // Si salen dos búsquedas seguidas, solo vale la respuesta de la última.
+  const fetchSeq = useRef(0);
+  const fetchProducts = async (p = page, queryOverride?: string) => {
+    const query = queryOverride ?? search;
+    const seq = ++fetchSeq.current;
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -78,11 +82,12 @@ export const ProductsPage: React.FC = () => {
         missing: missingFilter,
         active: activeFilter,
       });
-      if (search.trim()) qParams.set('q', search.trim());
+      if (query.trim()) qParams.set('q', query.trim());
       if (shelfFilter.trim()) qParams.set('shelfNumber', shelfFilter.trim());
       if (supplierFilter.trim()) qParams.set('supplierName', supplierFilter.trim());
 
       const res = await apiFetch<any>(`/products?${qParams.toString()}`);
+      if (seq !== fetchSeq.current) return;
       setProducts(res.items);
       setTotal(res.total);
       setPage(res.page);
@@ -97,6 +102,21 @@ export const ProductsPage: React.FC = () => {
   useEffect(() => {
     fetchProducts(1);
   }, [statusFilter, missingFilter, activeFilter, supplierFilter]);
+
+  // Búsqueda rápida (Ctrl K) estando ya en Productos: la dirección cambia a ?q=... y se busca al toque,
+  // aunque sea el mismo texto de antes.
+  const location = useLocation();
+  const firstLocation = useRef(true);
+  useEffect(() => {
+    if (firstLocation.current) {
+      firstLocation.current = false;
+      return;
+    }
+    const qUrl = searchParams.get('q');
+    if (qUrl === null) return;
+    setSearch(qUrl);
+    fetchProducts(1, qUrl);
+  }, [location.key]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();

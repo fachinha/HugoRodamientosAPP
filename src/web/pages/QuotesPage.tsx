@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { SearchField } from '../components/SearchField';
-import { useSearchParams } from 'react-router';
+import { useLocation, useSearchParams } from 'react-router';
 import { StatStrip } from '../components/ui/StatStrip';
 import { MoreMenu } from '../components/ui/MoreMenu';
 import {
@@ -177,13 +177,17 @@ export const QuotesPage: React.FC = () => {
   }, []);
 
   // Carga de presupuestos desde la API
-  const fetchQuotes = async (targetPage = page) => {
+  // Si salen dos búsquedas seguidas, solo vale la respuesta de la última.
+  const fetchSeq = useRef(0);
+  const fetchQuotes = async (targetPage = page, queryOverride?: string) => {
+    const query = queryOverride ?? search;
+    const seq = ++fetchSeq.current;
     setLoading(true);
     setErrorMsg(null);
     try {
       // Los vendidos se archivan solos: la lista muestra los activos, salvo al buscar o al ver convertidos/archivados.
       const archived =
-        statusFilter === 'archived' ? 'archived' : search.trim() || statusFilter === 'converted' ? 'all' : 'active';
+        statusFilter === 'archived' ? 'archived' : query.trim() || statusFilter === 'converted' ? 'all' : 'active';
       const qParams = new URLSearchParams({
         page: String(targetPage),
         pageSize: '20',
@@ -191,9 +195,10 @@ export const QuotesPage: React.FC = () => {
         followUpStatus: statusFilter === 'in_register' ? 'in_register' : followUpFilter,
         archived,
       });
-      if (search.trim()) qParams.set('q', search.trim());
+      if (query.trim()) qParams.set('q', query.trim());
 
       const res = await apiFetch<any>(`/quotes?${qParams.toString()}`);
+      if (seq !== fetchSeq.current) return;
       setQuotes(res.items || []);
       setTotal(res.total || 0);
       setPage(res.page || 1);
@@ -214,11 +219,6 @@ export const QuotesPage: React.FC = () => {
 
   // Si venimos desde el módulo Clientes con ?newForCustomerId=XX o ?q=COT-...
   useEffect(() => {
-    const qUrl = searchParams.get('q');
-    if (qUrl && qUrl !== search) {
-      setSearch(qUrl);
-      fetchQuotes(1);
-    }
     const custId = searchParams.get('newForCustomerId');
     if (custId) {
       apiFetch<any>(`/crm/customers/${encodeURIComponent(custId)}`)
@@ -237,6 +237,16 @@ export const QuotesPage: React.FC = () => {
         });
     }
   }, [searchParams]);
+
+  // Búsqueda por la dirección (?q=..., desde Clientes o la búsqueda rápida Ctrl K): busca al toque con ese
+  // texto, también si ya estábamos en Presupuestos o si se repite la misma búsqueda.
+  const location = useLocation();
+  useEffect(() => {
+    const qUrl = searchParams.get('q');
+    if (!qUrl) return;
+    setSearch(qUrl);
+    fetchQuotes(1, qUrl);
+  }, [location.key]);
 
   const handleOpenFollowUp = (q: QuoteDetail) => {
     setQuoteToFollowUp(q);
