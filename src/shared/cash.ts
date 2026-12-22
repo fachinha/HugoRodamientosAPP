@@ -10,6 +10,10 @@ export const cashCloseSchema = z.object({
 });
 export type CashCloseInput = z.infer<typeof cashCloseSchema>;
 
+export const cashApproveSchema = z.object({
+  note: z.string().trim().max(500, 'La nota puede tener hasta 500 caracteres.').optional().nullable(),
+});
+
 export interface CashPaymentTotal {
   paymentMethodName: string;
   cents: number;
@@ -33,6 +37,10 @@ export interface CashClosureRecord {
   salesCount: number;
   notes: string | null;
   createdAt: string;
+  /** null = todavía falta el OK del dueño o del encargado. */
+  approvedAt: string | null;
+  approvedByName: string | null;
+  approvalNote: string | null;
 }
 
 export interface CashSummary {
@@ -47,6 +55,7 @@ export interface CashSummary {
   /** Cobros de cuenta corriente y señas en efectivo hechos por el cajero ese día. */
   cashReceiptsCents: number;
   offlineSalesCount: number;
+  /** Los propios; el dueño y el encargado ven los de todos. */
   closures: CashClosureRecord[];
   openSyncIssues: number;
 }

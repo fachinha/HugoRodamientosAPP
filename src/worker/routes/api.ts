@@ -52,7 +52,7 @@ import { arcaInvoiceRequestSchema, isValidCuit, normalizeCuit, formatCuit } from
 import { cutoffBalancesRequestSchema } from '../../shared/current-accounts';
 import { cutoffDocumentsRequestSchema } from '../../shared/cutoffDocuments';
 import { CashService } from '../services/cash.service';
-import { cashCloseSchema } from '../../shared/cash';
+import { cashApproveSchema, cashCloseSchema } from '../../shared/cash';
 import { OfflineService } from '../services/offline.service';
 import { RelatedProductsService } from '../services/related-products.service';
 import { loadGmailConfig, startGmailOAuth, disconnectGmail } from '../lib/gmail-oauth';
@@ -428,6 +428,15 @@ apiRoutes.get('/cash/summary', async (c) => {
 apiRoutes.post('/cash/closures', async (c) => {
   const body = parseOrThrow(cashCloseSchema, await c.req.json());
   return c.json(await new CashService(createCtx(c)).close(body), 201);
+});
+
+apiRoutes.get('/cash/closures/pending', async (c) => {
+  return c.json({ items: await new CashService(createCtx(c)).listPendingApproval() });
+});
+
+apiRoutes.post('/cash/closures/:id/approve', async (c) => {
+  const body = parseOrThrow(cashApproveSchema, await c.req.json().catch(() => ({})));
+  return c.json(await new CashService(createCtx(c)).approve(Number(c.req.param('id')), body.note));
 });
 
 apiRoutes.get('/sync-issues', requireAdmin, async (c) => {

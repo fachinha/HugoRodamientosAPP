@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Loader2, AlertTriangle, CheckCircle2, Monitor, RotateCcw, Trash2 } from 'lucide-react';
+import { Lock, Loader2, AlertTriangle, Check, CheckCircle2, Clock, Monitor, RotateCcw, Trash2 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS, parseMoneyToCents } from '../../shared/money';
 import { formatDateTime } from '../../shared/time';
+import { formatYmd } from '../../shared/accountAging';
+import { canApproveCash } from '../../shared/roles';
 import type { CashSummary, CashClosureRecord } from '../../shared/cash';
 import { getTerminalId, setTerminalId } from '../offline/terminal';
 import { useOfflineSync } from '../offline/OfflineSyncProvider';
@@ -18,6 +20,10 @@ interface SyncIssue {
   userName: string;
   createdAt: string;
 }
+
+const differenceText = (cents: number) =>
+  cents === 0 ? 'Sin diferencia' : `${cents > 0 ? 'Sobran' : 'Faltan'} ${formatARS(Math.abs(cents))}`;
+const differenceCls = (cents: number) => (cents === 0 ? 'text-slate-700' : cents > 0 ? 'text-emerald-700' : 'text-rose-700');
 
 const money = (v: string) => Math.max(0, parseMoneyToCents(v || '0') ?? 0);
 const inputCls = 'w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm font-mono bg-white focus:outline-none focus:border-orange-500';
@@ -36,6 +42,8 @@ export const CashClosurePanel: React.FC<{ date: string; isAdmin: boolean; refres
   const [error, setError] = useState<string | null>(null);
   const [failed, setFailed] = useState<OutboxSale[]>([]);
   const [issues, setIssues] = useState<SyncIssue[]>([]);
+  const canApprove = canApproveCash(user);
+  const [pending, setPending] = useState<CashClosureRecord[]>([]);
 
   const load = async () => {
     setError(null);
@@ -49,6 +57,11 @@ export const CashClosurePanel: React.FC<{ date: string; isAdmin: boolean; refres
       setFailed((await listOutbox()).filter((o) => o.status === 'error'));
     } catch {
       setFailed([]);
+    }
+    if (canApprove) {
+      apiFetch<{ items: CashClosureRecord[] }>('/cash/closures/pending')
+        .then((r) => setPending(r.items))
+        .catch(() => setPending([]));
     }
     if (isAdmin) {
       apiFetch<{ items: SyncIssue[] }>('/sync-issues')
@@ -95,6 +108,20 @@ export const CashClosurePanel: React.FC<{ date: string; isAdmin: boolean; refres
 
   return (
     <div className="space-y-4">
+      {canApprove && pending.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-xl">
+          <h3 className="px-4 pt-4 pb-3 text-sm font-bold text-slate-900 flex items-center gap-2">
+            <Clock className="h-4 w-4 text-orange-600" />
+            <span>Cierres que esperan el OK ({pending.length})</span>
+          </h3>
+          <ul className="divide-y divide-slate-100 border-t border-slate-100">
+            {pending.map((c) => (
+              <PendingClosure key={c.id} closure={c} own={c.userId === user?.id && user?.role !== 'admin'} onDone={load} />
+            ))}
+          </ul>
+        </section>
+      )}
+
       <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -125,8 +152,8 @@ export const CashClosurePanel: React.FC<{ date: string; isAdmin: boolean; refres
         {!offline.online && <p className="text-xs text-amber-800">El cierre necesita conexión para leer las ventas de todas las PC.</p>}
 
         {summary && myClosure && (
-          <div className="flex items-start gap-2 p-3 rounded-lg bg-emerald-50 text-emerald-900 text-xs">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <div className={`flex items-start gap-2 p-3 rounded-lg text-xs ${myClosure.approvedAt ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900'}`}>
+            {myClosure.approvedAt ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <Clock className="h-4 w-4 shrink-0" />}
             <span>
               Caja cerrada el {formatDateTime(myClosure.createdAt)}. Esperado {formatARS(myClosure.expectedCents)}, contado{' '}
               {formatARS(myClosure.countedCents)}, diferencia{' '}
@@ -134,6 +161,12 @@ export const CashClosurePanel: React.FC<{ date: string; isAdmin: boolean; refres
                 {formatARS(myClosure.differenceCents)}
               </strong>
               .
+              <strong className="block mt-0.5">
+                {myClosure.approvedAt
+                  ? `Aprobado por ${myClosure.approvedByName} el ${formatDateTime(myClosure.approvedAt)}.`
+                  : 'Falta el OK del dueño o del encargado.'}
+              </strong>
+              {myClosure.approvalNote && <span className="block">Nota: {myClosure.approvalNote}</span>}
             </span>
           </div>
         )}
@@ -202,7 +235,7 @@ export const CashClosurePanel: React.FC<{ date: string; isAdmin: boolean; refres
           </>
         )}
 
-        {summary && isAdmin && summary.closures.length > 0 && (
+        {summary && canApprove && summary.closures.length > 0 && (
           <div className="overflow-x-auto border-t border-slate-100 pt-3">
             <p className="text-[11px] font-semibold text-slate-500 mb-1.5">Cierres del día</p>
             <table className="w-full text-xs">
@@ -213,6 +246,7 @@ export const CashClosurePanel: React.FC<{ date: string; isAdmin: boolean; refres
                   <th className="text-right py-1">Esperado</th>
                   <th className="text-right py-1">Contado</th>
                   <th className="text-right py-1">Diferencia</th>
+                  <th className="text-left py-1 pl-4">OK</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -224,6 +258,17 @@ export const CashClosurePanel: React.FC<{ date: string; isAdmin: boolean; refres
                     <td className="py-1 text-right font-mono">{formatARS(c.countedCents)}</td>
                     <td className={`py-1 text-right font-mono font-bold ${c.differenceCents < 0 ? 'text-rose-700' : c.differenceCents > 0 ? 'text-emerald-700' : ''}`}>
                       {formatARS(c.differenceCents)}
+                    </td>
+                    <td className="py-1 pl-4">
+                      {c.approvedAt ? (
+                        <>
+                          <span className="font-semibold text-emerald-700">{c.approvedByName}</span>
+                          <span className="text-slate-500"> · {formatDateTime(c.approvedAt)}</span>
+                          {c.approvalNote && <span className="block text-slate-500">{c.approvalNote}</span>}
+                        </>
+                      ) : (
+                        <span className="font-semibold text-amber-800">Pendiente</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -302,5 +347,77 @@ export const CashClosurePanel: React.FC<{ date: string; isAdmin: boolean; refres
         </div>
       )}
     </div>
+  );
+};
+
+/** Un cierre para revisar: de dónde sale lo esperado, lo contado y el botón para dar el OK. */
+const PendingClosure: React.FC<{ closure: CashClosureRecord; own: boolean; onDone: () => Promise<void> }> = ({ closure: c, own, onDone }) => {
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const approve = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await apiFetch(`/cash/closures/${c.id}/approve`, { method: 'POST', body: JSON.stringify({ note: note.trim() || null }) });
+      await onDone();
+    } catch (e) {
+      setError(e instanceof ApiClientError ? e.message : 'No se pudo aprobar el cierre.');
+      setBusy(false);
+    }
+  };
+
+  const rows: [string, string][] = [
+    ['Fondo inicial', formatARS(c.openingCents)],
+    ['Ventas en efectivo', formatARS(c.cashSalesCents)],
+    ['Cta. cte. y señas', formatARS(c.cashReceiptsCents)],
+    ['Retiros', c.withdrawalsCents ? `- ${formatARS(c.withdrawalsCents)}` : formatARS(0)],
+    ['Esperado', formatARS(c.expectedCents)],
+    ['Contado', formatARS(c.countedCents)],
+  ];
+
+  return (
+    <li className="p-4 space-y-3 text-xs">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <p className="text-sm font-semibold text-slate-900">
+          {c.userName} · {formatYmd(c.businessDate)} · {c.terminalId}
+        </p>
+        <p className={`text-sm font-bold ${differenceCls(c.differenceCents)}`}>{differenceText(c.differenceCents)}</p>
+      </div>
+      <dl className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+        {rows.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-slate-500">{label}</dt>
+            <dd className="font-mono font-semibold text-slate-900">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {c.notes && <p className="text-slate-700">Nota del cajero: {c.notes}</p>}
+      {own ? (
+        <p className="text-slate-600">Es tu propio cierre: lo tiene que aprobar el dueño u otro encargado.</p>
+      ) : (
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            maxLength={500}
+            aria-label="Nota de la revisión"
+            placeholder="Nota (opcional): se recontó, se descuenta del fondo..."
+            className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-xs focus:outline-none focus:border-orange-500"
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={approve}
+            className="px-5 py-2 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer active:scale-96"
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+            <span>Dar el OK</span>
+          </button>
+        </div>
+      )}
+      {error && <p className="text-rose-700">{error}</p>}
+    </li>
   );
 };

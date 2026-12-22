@@ -48,7 +48,7 @@ export const ROLE_PRESETS: Record<RolePreset, RolePresetDef> = {
   },
   encargado: {
     label: 'Encargado',
-    description: 'Controla stock, alertas y pedidos a proveedores, además de vender.',
+    description: 'Controla stock, alertas y pedidos a proveedores, aprueba los cierres de caja y vende.',
     role: 'seller',
     jobRole: 'encargado_salon',
     maxDiscountPct: 15,
@@ -71,6 +71,11 @@ export const ROLE_PRESETS: Record<RolePreset, RolePresetDef> = {
     modules: null,
   },
 };
+
+/** El OK del arqueo lo da el dueño (administrador) o el encargado. */
+export function canApproveCash(user: { role: string; rolePreset?: string | null } | null | undefined): boolean {
+  return !!user && (user.role === 'admin' || user.rolePreset === 'encargado');
+}
 
 /** Igual que en el servidor: administrador, o un rol con alguno de esos módulos habilitado. */
 export function canUseModule(

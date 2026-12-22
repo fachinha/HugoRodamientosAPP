@@ -1,6 +1,6 @@
 import type { ServiceContext } from '../env';
 import { arTodayIso } from '../../shared/time';
-import { canUseModule } from '../../shared/roles';
+import { canApproveCash, canUseModule } from '../../shared/roles';
 import { AGING_BUCKETS } from '../../shared/accountAging';
 import { getFastLiveStockCounts } from '../lib/cache';
 import { CurrentAccountsService } from './current-accounts.service';
@@ -52,6 +52,8 @@ export interface DashboardData {
     depositsToOrder: number | null;
     depositsArrived: number | null;
     overdueDebt: { customers: number; cents: number } | null;
+    /** Cierres de caja que esperan el OK de este usuario (dueño o encargado). */
+    cashToApprove: number | null;
   };
 }
 
@@ -110,8 +112,9 @@ export class DashboardService {
     const canQuotes = can('quotes');
     const canAccounts = can('current-accounts');
     const canOrder = can('replenishment');
+    const canCash = can('pos') && canApproveCash(user);
 
-    const [demandRes, incomingRes, stockCounts, quotesRow, depositsRow, aging] = await Promise.all([
+    const [demandRes, incomingRes, stockCounts, quotesRow, depositsRow, aging, cashRow] = await Promise.all([
       db
         .prepare(
           `SELECT p.id AS product_id, p.sku, p.name, p.supplier_name, p.stock, p.min_stock, p.target_stock,
@@ -165,6 +168,12 @@ export class DashboardService {
             .first<{ to_order: number | null; arrived: number | null }>()
         : null,
       canAccounts ? new CurrentAccountsService(this.ctx).getAgingReport() : null,
+      canCash
+        ? db
+            .prepare(`SELECT COUNT(*) AS n FROM cash_closures WHERE approved_at IS NULL ${user.role === 'admin' ? '' : 'AND user_id <> ?'}`)
+            .bind(...(user.role === 'admin' ? [] : [user.id]))
+            .first<{ n: number }>()
+        : null,
     ]);
 
     const demand = demandRes.results || [];
@@ -234,6 +243,7 @@ export class DashboardService {
         depositsToOrder: canOrder ? (depositsRow?.to_order ?? 0) : null,
         depositsArrived: canAccounts ? (depositsRow?.arrived ?? 0) : null,
         overdueDebt,
+        cashToApprove: canCash ? (cashRow?.n ?? 0) : null,
       },
     };
   }

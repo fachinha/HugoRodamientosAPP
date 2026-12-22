@@ -14,6 +14,7 @@ import {
   HandCoins,
   PhoneCall,
   Check,
+  Lock,
   type LucideIcon,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
@@ -277,6 +278,9 @@ const PendingList: React.FC<{ pending: DashboardData['pending'] }> = ({ pending:
   const rows: { to: string; icon: LucideIcon; text: string; action: string }[] = [];
   if (p.quotesInRegister) {
     rows.push({ to: '/quotes?estado=en-caja', icon: FileText, text: `${plural(p.quotesInRegister, 'presupuesto esperando', 'presupuestos esperando')} en caja`, action: 'Cobrar' });
+  }
+  if (p.cashToApprove) {
+    rows.push({ to: '/pos?tab=caja', icon: Lock, text: `${plural(p.cashToApprove, 'cierre de caja espera', 'cierres de caja esperan')} tu OK`, action: 'Revisar' });
   }
   if (p.depositsToOrder) {
     rows.push({ to: '/replenishment', icon: PackageX, text: `${plural(p.depositsToOrder, 'seña sin pedir', 'señas sin pedir')} al proveedor`, action: 'Pedir' });

@@ -3,9 +3,10 @@
  * Los días son días de Argentina (UTC-3).
  */
 import type { ServiceContext } from '../env';
-import { AppError } from '../lib/errors';
+import { AppError, Errors } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
 import { arDayRangeUtc } from '../../shared/time';
+import { canApproveCash } from '../../shared/roles';
 import {
   isPesoCash,
   type CashCloseInput,
@@ -13,6 +14,9 @@ import {
   type CashPaymentTotal,
   type CashSummary,
 } from '../../shared/cash';
+
+const CLOSURE_SELECT = `SELECT c.*, u.display_name AS user_name, a.display_name AS approved_by_name
+  FROM cash_closures c JOIN users u ON u.id = c.user_id LEFT JOIN users a ON a.id = c.approved_by`;
 
 function mapClosure(r: any): CashClosureRecord {
   let totals: CashPaymentTotal[] = [];
@@ -38,6 +42,9 @@ function mapClosure(r: any): CashClosureRecord {
     salesCount: r.sales_count,
     notes: r.notes ?? null,
     createdAt: r.created_at,
+    approvedAt: r.approved_at ?? null,
+    approvedByName: r.approved_by_name ?? null,
+    approvalNote: r.approval_note ?? null,
   };
 }
 
@@ -105,12 +112,11 @@ export class CashService {
       .bind(...depParams)
       .first<{ total: number }>();
 
+    // El cajero ve solo sus cierres; el dueño y el encargado, los de todos.
+    const seesAll = canApproveCash(this.ctx.user);
     const closures = await this.ctx.db
-      .prepare(
-        `SELECT c.*, u.display_name AS user_name FROM cash_closures c JOIN users u ON u.id = c.user_id
-         WHERE c.business_date = ? ORDER BY c.created_at`,
-      )
-      .bind(date)
+      .prepare(`${CLOSURE_SELECT} WHERE c.business_date = ? ${seesAll ? '' : 'AND c.user_id = ?'} ORDER BY c.created_at`)
+      .bind(date, ...(seesAll ? [] : [this.ctx.user.id]))
       .all<any>();
 
     const issues = await this.ctx.db
@@ -176,11 +182,48 @@ export class CashService {
       counted: input.countedCents,
       difference,
     }).run();
-    const row = await this.ctx.db
-      .prepare('SELECT c.*, u.display_name AS user_name FROM cash_closures c JOIN users u ON u.id = c.user_id WHERE c.id = ?')
-      .bind(id)
-      .first<any>();
-    return mapClosure(row);
+    return (await this.getClosure(id))!;
+  }
+
+  private async getClosure(id: number): Promise<CashClosureRecord | null> {
+    const row = await this.ctx.db.prepare(`${CLOSURE_SELECT} WHERE c.id = ?`).bind(id).first<any>();
+    return row ? mapClosure(row) : null;
+  }
+
+  /** Cierres de cualquier día que esperan el OK, del más viejo al más nuevo. */
+  async listPendingApproval(): Promise<CashClosureRecord[]> {
+    if (!canApproveCash(this.ctx.user)) throw Errors.forbidden('El arqueo lo aprueba el dueño o el encargado.');
+    const rows = await this.ctx.db
+      .prepare(`${CLOSURE_SELECT} WHERE c.approved_at IS NULL ORDER BY c.business_date, c.created_at LIMIT 200`)
+      .all<any>();
+    return rows.results.map(mapClosure);
+  }
+
+  /** OK del arqueo. No cambia los números del cierre: deja quién lo revisó, cuándo y una nota. */
+  async approve(id: number, note?: string | null): Promise<CashClosureRecord> {
+    const user = this.ctx.user;
+    if (!canApproveCash(user)) throw Errors.forbidden('El arqueo lo aprueba el dueño o el encargado.');
+    const closure = await this.getClosure(id);
+    if (!closure) throw Errors.notFound('El cierre de caja');
+    if (closure.userId === user.id && user.role !== 'admin') {
+      throw Errors.forbidden('Tu propio cierre lo tiene que aprobar el dueño u otro encargado.');
+    }
+    const res = await this.ctx.db
+      .prepare('UPDATE cash_closures SET approved_by = ?, approved_at = ?, approval_note = ? WHERE id = ? AND approved_at IS NULL')
+      .bind(user.id, nowIso(), note?.trim() || null, id)
+      .run();
+    if (!res.meta.changes) {
+      const by = (await this.getClosure(id))?.approvedByName;
+      throw new AppError(409, 'CASH_ALREADY_APPROVED', `Este cierre ya lo aprobó ${by ?? 'otra persona'}.`);
+    }
+    await auditStmt(this.ctx, 'cash.approve', 'cash_closures', id, {
+      date: closure.businessDate,
+      cashier: closure.userName,
+      terminal: closure.terminalId,
+      difference: closure.differenceCents,
+      note: note?.trim() || null,
+    }).run();
+    return (await this.getClosure(id))!;
   }
 
   async listSyncIssues(onlyOpen = true) {
