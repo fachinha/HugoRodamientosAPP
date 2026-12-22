@@ -2,6 +2,42 @@
 <html lang="es-AR">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // Si el código de la app no llega bien al abrir (pasa unos segundos al publicar una versión), reintenta solo.
+      (function () {
+        var KEY = 'rh_boot_retries';
+        var failed = false;
+        function tries() {
+          try { return Number(sessionStorage.getItem(KEY)) || 0; } catch (e) { return 99; }
+        }
+        function save(n) {
+          try { n ? sessionStorage.setItem(KEY, String(n)) : sessionStorage.removeItem(KEY); } catch (e) {}
+        }
+        function onError(e) {
+          var url = (e.target && (e.target.src || e.target.href)) || '';
+          if (url.indexOf('/assets/') !== -1) failed = true;
+        }
+        window.addEventListener('error', onError, true);
+        window.addEventListener('load', function () {
+          window.removeEventListener('error', onError, true);
+          if (!failed) return save(0);
+          var n = tries();
+          var root = document.getElementById('root');
+          var retry = n < 10;
+          if (root && !root.childElementCount) {
+            root.innerHTML =
+              '<div style="font:16px system-ui,sans-serif;color:#334155;text-align:center;padding:30vh 24px 0">' +
+              (retry
+                ? 'Actualizando el sistema, esperá unos segundos...'
+                : 'No se pudo abrir el sistema. Revisá la conexión a internet y recargá la página.') +
+              '</div>';
+          }
+          if (!retry) return save(0);
+          save(n + 1);
+          setTimeout(function () { location.reload(); }, 3000);
+        });
+      })();
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Hugo Repuestos — Gestión de Inventario y Punto de Venta</title>
     <meta name="theme-color" content="#09090b" />

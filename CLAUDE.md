@@ -55,7 +55,7 @@ A confirmar: `package.json` también tiene `deploy:prod` (`--env production`), p
 - Estado: código y tests listos; falta probar contra la homologación real de ARCA (pendiente del certificado) y el formato de factura impresa.
 
 ## POS offline, caja y corte de sistema
-- Offline: `src/web/offline/` (IndexedDB, catálogo incremental desde `GET /api/offline/catalog`, cola de ventas con idempotencia), `public/sw.js` (app abre sin internet). Ventas sincronizadas llevan `offlineCreatedAt` y `terminalId`; el servidor no las rechaza por precio/stock y registra `sale_sync_issues`.
+- Offline: `src/web/offline/` (IndexedDB, catálogo incremental desde `GET /api/offline/catalog`, cola de ventas con idempotencia), `public/sw.js` (app abre sin internet). Recién publicada una versión, Cloudflare puede devolver HTML en lugar de los archivos por unos segundos: `sw.js` no guarda esa respuesta y reintenta, y el script de `index.html` recarga solo (hasta 10 veces). Ventas sincronizadas llevan `offlineCreatedAt` y `terminalId`; el servidor no las rechaza por precio/stock y registra `sale_sync_issues`.
 - Caja: `cash.service.ts`, `CashClosurePanel.tsx`, tabla `cash_closures`. Días = días de Argentina (`arDayRangeUtc` en `src/shared/time.ts`), nunca UTC.
 - Corte: saldos (`POST /current-accounts/cutoff-balances`, registra solo la diferencia) y stock (`setStockToCutoff` en el importador).
 - Impresión fiscal: `src/shared/fiscal-print.ts` (A4 y ticket 80 mm), emisor en `settings.fiscal_issuer`. Ejemplos en `docs/ejemplos/`.

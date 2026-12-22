@@ -20,6 +20,23 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+/*
+ * Recién publicada una versión, el servidor puede devolver por unos segundos la página (HTML) en lugar del
+ * código o la imagen pedida. Esa respuesta no se guarda ni se usa: la app quedaría en blanco.
+ */
+const isFile = (req) => /\.(?!html$)[a-z0-9]+$/i.test(new URL(req.url).pathname);
+const isWrong = (req, res) => isFile(req) && (res.headers.get('content-type') || '').includes('text/html');
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fetchFile(req) {
+  for (const delay of [0, 1500, 3000, 5000]) {
+    if (delay) await wait(delay);
+    const res = await fetch(req.clone(), delay ? { cache: 'reload' } : undefined);
+    if (!isWrong(req, res)) return res;
+  }
+  return Response.error();
+}
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -33,8 +50,10 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put('/index.html', copy));
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((c) => c.put('/index.html', copy));
+          }
           return res;
         })
         .catch(() => caches.match('/index.html').then((r) => r || caches.match('/'))),
@@ -43,8 +62,9 @@ self.addEventListener('fetch', (event) => {
   }
 
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const network = fetch(req)
+    caches.match(req).then((stored) => {
+      const cached = stored && !isWrong(req, stored) ? stored : undefined;
+      const network = fetchFile(req)
         .then((res) => {
           if (res.ok) {
             const copy = res.clone();
@@ -52,7 +72,7 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => cached);
+        .catch(() => cached || Response.error());
       return cached || network;
     }),
   );
