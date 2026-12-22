@@ -60,7 +60,7 @@ import { useAuth } from '../context/AuthContext';
 import { AccountsAgingPanel } from '../components/AccountsAgingPanel';
 import { MoreMenu } from '../components/ui/MoreMenu';
 import { StatStrip } from '../components/ui/StatStrip';
-import { AGING_BUCKETS, AGING_BUCKET_LABELS, formatYmd, type OpenDocument } from '../../shared/accountAging';
+import { AGING_BUCKETS, AGING_BUCKET_LABELS, formatYmd, receiptAllocations, type OpenDocument } from '../../shared/accountAging';
 
 interface CurrentAccountsPageProps {
   /** Dentro del POS (pestaña "Clientes y Señas"): sin el título de la página. */
@@ -185,7 +185,8 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
   /** Comprobantes con saldo del cliente del recibo, para elegir cuáles paga. */
   const [recOpenDocs, setRecOpenDocs] = useState<OpenDocument[]>([]);
   const [recAllocMode, setRecAllocMode] = useState<'auto' | 'manual'>('auto');
-  const [recAllocs, setRecAllocs] = useState<Record<number, string>>({});
+  /** Comprobantes elegidos, en orden. `typed` null = importe propuesto, que se recalcula solo. */
+  const [recPicks, setRecPicks] = useState<{ id: number; typed: string | null }[]>([]);
 
   useEffect(() => {
     if (!receiptModalOpen) return;
@@ -371,7 +372,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
     setRecNotes('');
     setRecOpenDocs([]);
     setRecAllocMode('auto');
-    setRecAllocs({});
+    setRecPicks([]);
     setReceiptModalOpen(true);
   };
 
@@ -445,8 +446,12 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
 
   /** Importe del recibo según los medios de pago cargados. */
   const receiptTotalCents = recLines.reduce((acc, l) => acc + (parseMoneyToCents(l.amountStr) ?? 0), 0);
-  /** Lo imputado a mano a comprobantes. */
-  const receiptAllocatedCents = Object.values(recAllocs).reduce((acc, str) => acc + (parseMoneyToCents(str) ?? 0), 0);
+  const receiptAllocs = receiptAllocations(
+    recPicks.map((p) => ({ commitmentId: p.id, typedCents: p.typed === null ? null : parseMoneyToCents(p.typed) ?? 0 })),
+    new Map(recOpenDocs.map((d) => [d.commitmentId, d.balanceCents])),
+    receiptTotalCents,
+  );
+  const receiptAllocatedCents = receiptAllocs.reduce((acc, a) => acc + a.amountCents, 0);
 
   const handleCreateReceipt = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -471,12 +476,8 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
     }
 
     const totalCents = parsedBreakdown.reduce((acc, b) => acc + b.amountCents, 0);
-    const allocations: { commitmentId: number; amountCents: number }[] = [];
-    if (recAllocMode === 'manual') {
-      for (const [id, str] of Object.entries(recAllocs)) {
-        const cents = parseMoneyToCents(str);
-        if (cents && cents > 0) allocations.push({ commitmentId: Number(id), amountCents: cents });
-      }
+    const allocations = recAllocMode === 'manual' ? receiptAllocs.filter((a) => a.amountCents > 0) : [];
+    if (allocations.length > 0) {
       const allocated = allocations.reduce((acc, a) => acc + a.amountCents, 0);
       if (allocated > totalCents) {
         alert(`Lo imputado a las facturas (${formatARS(allocated)}) supera el importe del recibo (${formatARS(totalCents)}). Bajá el importe al lado de cada factura elegida.`);
@@ -2100,25 +2101,17 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                   ) : (
                     <div className="space-y-1.5 max-h-48 overflow-y-auto">
                       {recOpenDocs.map((d) => {
-                        const selected = recAllocs[d.commitmentId] !== undefined;
+                        const pick = recPicks.find((p) => p.id === d.commitmentId);
+                        const proposed = receiptAllocs.find((a) => a.commitmentId === d.commitmentId)?.amountCents ?? 0;
                         return (
                           <div key={d.commitmentId} className="flex items-center gap-2">
                             <input
                               type="checkbox"
-                              checked={selected}
+                              checked={!!pick}
                               onChange={(e) =>
-                                setRecAllocs((prev) => {
-                                  const next = { ...prev };
-                                  if (e.target.checked) {
-                                    // Propone lo que queda del recibo sin imputar, sin pasarse del saldo de la factura.
-                                    const others = Object.entries(prev).reduce(
-                                      (acc, [id, str]) => acc + (Number(id) === d.commitmentId ? 0 : parseMoneyToCents(str) ?? 0),
-                                      0,
-                                    );
-                                    const left = receiptTotalCents > 0 ? Math.max(0, receiptTotalCents - others) : d.balanceCents;
-                                    next[d.commitmentId] = centsToInput(Math.min(d.balanceCents, left));
-                                  } else delete next[d.commitmentId];
-                                  return next;
+                                setRecPicks((prev) => {
+                                  const others = prev.filter((p) => p.id !== d.commitmentId);
+                                  return e.target.checked ? [...others, { id: d.commitmentId, typed: null }] : others;
                                 })
                               }
                               className="accent-amber-600"
@@ -2130,18 +2123,22 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                                 {d.invoiceNumber ? ` · Fact. ${d.invoiceNumber}` : ''} · saldo {formatARS(d.balanceCents)}
                               </span>
                             </span>
-                            {selected && (
+                            {pick && (
                               <input
                                 type="text"
-                                value={recAllocs[d.commitmentId]}
-                                onChange={(e) => setRecAllocs((prev) => ({ ...prev, [d.commitmentId]: e.target.value }))}
+                                aria-label={`Importe para ${d.movementNumber}`}
+                                value={pick.typed ?? centsToInput(proposed)}
+                                onChange={(e) => {
+                                  const typed = e.target.value;
+                                  setRecPicks((prev) => prev.map((p) => (p.id === d.commitmentId ? { ...p, typed } : p)));
+                                }}
                                 className="w-28 px-2 py-1 border border-slate-300 rounded bg-white font-mono text-right"
                               />
                             )}
                           </div>
                         );
                       })}
-                      {Object.keys(recAllocs).length > 0 && (
+                      {recPicks.length > 0 && receiptTotalCents > 0 && (
                         <p
                           className={`text-[11px] font-semibold ${
                             receiptAllocatedCents > receiptTotalCents ? 'text-rose-700' : 'text-slate-700'

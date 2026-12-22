@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { env } from 'cloudflare:workers';
-import { allocateLedger, agingBucketFor, arDateOf, type LedgerMovement } from '../src/shared/accountAging';
+import { allocateLedger, agingBucketFor, arDateOf, receiptAllocations, type LedgerMovement } from '../src/shared/accountAging';
 import { CurrentAccountsService } from '../src/worker/services/current-accounts.service';
 import { accountReceiptCreateSchema, accountCommitmentCreateSchema } from '../src/shared/current-accounts';
 
@@ -128,5 +128,23 @@ describe('Cuenta corriente: saldo por comprobante y antigüedad', () => {
       expect(row.aging.d0_30).toBe(100000);
       expect(report.totalOpenCents).toBeGreaterThanOrEqual(100000);
     });
+  });
+});
+
+describe('Imputación propuesta al elegir comprobantes en un recibo', () => {
+  const balances = new Map([[1, 3000000], [2, 1500000]]);
+  const amounts = (picks: [number, number | null][], total: number) =>
+    receiptAllocations(picks.map(([commitmentId, typedCents]) => ({ commitmentId, typedCents })), balances, total).map((a) => a.amountCents);
+
+  it('elegir la deuda antes de cargar un importe menor no la pasa del recibo', () => {
+    expect(amounts([[1, null]], 0)).toEqual([3000000]);
+    expect(amounts([[1, null]], 2000000)).toEqual([2000000]);
+    expect(amounts([[1, null]], 5000000)).toEqual([3000000]);
+  });
+
+  it('reparte en el orden elegido y respeta lo escrito a mano', () => {
+    expect(amounts([[2, null], [1, null]], 2000000)).toEqual([1500000, 500000]);
+    expect(amounts([[1, null], [2, 1000000]], 2000000)).toEqual([1000000, 1000000]);
+    expect(amounts([[1, 2500000], [2, null]], 2000000)).toEqual([2500000, 0]);
   });
 });

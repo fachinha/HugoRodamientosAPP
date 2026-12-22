@@ -81,6 +81,32 @@ export function emptyAging(): AgingTotals {
   return { not_due: 0, d0_30: 0, d31_60: 0, d61_90: 0, d90_plus: 0 };
 }
 
+/** Comprobante elegido en un recibo. `typedCents` null = importe propuesto por el sistema; si no, el que escribió la persona. */
+export interface ReceiptPick {
+  commitmentId: number;
+  typedCents: number | null;
+}
+
+/**
+ * Cuánto se imputa a cada comprobante elegido. Lo escrito a mano se respeta; el resto se reparte en el orden
+ * en que se eligió, sin pasarse del saldo ni del importe del recibo. Se recalcula con cada cambio, así da igual
+ * si primero se elige la deuda o se carga el importe. Sin importe cargado propone el saldo entero.
+ */
+export function receiptAllocations(
+  picks: ReceiptPick[],
+  balances: Map<number, number>,
+  receiptTotalCents: number,
+): { commitmentId: number; amountCents: number }[] {
+  const typed = picks.reduce((acc, p) => acc + (p.typedCents ?? 0), 0);
+  let left = receiptTotalCents > 0 ? Math.max(0, receiptTotalCents - typed) : Infinity;
+  return picks.map((p) => {
+    if (p.typedCents !== null) return { commitmentId: p.commitmentId, amountCents: p.typedCents };
+    const amountCents = Math.min(balances.get(p.commitmentId) ?? 0, left);
+    left -= amountCents;
+    return { commitmentId: p.commitmentId, amountCents };
+  });
+}
+
 /** Día argentino (UTC−3) de un timestamp ISO; si ya es AAAA-MM-DD lo devuelve igual. */
 export function arDateOf(value: string): string {
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
