@@ -274,7 +274,7 @@ export const AlertsPage: React.FC = () => {
               </div>
             ) : (
               <>
-                <div className="overflow-x-auto">
+                <div className="relative overflow-x-auto">
                   <table className="w-full text-left text-sm text-slate-700">
                     <thead className="bg-slate-50 text-xs font-medium text-slate-500 border-b border-slate-200">
                       <tr>

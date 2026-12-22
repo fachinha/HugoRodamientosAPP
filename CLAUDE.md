@@ -79,6 +79,7 @@ A confirmar: `package.json` también tiene `deploy:prod` (`--env production`), p
 - Facturas de proveedor: misma factura (número + CUIT o nombre) no se carga dos veces. Un costo 0 no pisa el costo guardado.
 - Stock de compras: entra **solo** al cargar la factura de compra (IA en Inventario). Recibir un pedido a proveedor registra la llegada y avisa las señas, sin tocar el stock. Recibir es atómico y un pedido recibido no vuelve a otro estado.
 - Costos y precios: costo = neto de la factura con los descuentos del proveedor que no figuran en ella (`discount_chain` general o `brand_discounts` por marca, y `payment_discount_chain`), en `src/shared/supplierPricing.ts`. Al cargar una factura con IA el descuento de cada renglón arranca en 0 y el configurado aparece como sugerencia ("Usar X %"); lo decide quien revisa. Precio sugerido = costo + `pricing_margin_pct` (48 %) + IVA. Sin flete.
+- Quién hizo qué: el historial de seguimientos de un presupuesto sale de `audit_log` (`quote.follow_up_update`, con la nota completa), sin tabla propia. En cuentas corrientes se muestra "Registró: X" con `movementRegisteredBy()`; lo importado de GestionFE dice "Traído de GestionFE", no el usuario que hizo la carga.
 - Fechas: "hoy" siempre con `arTodayIso()`; en SQL, día argentino con `date(created_at, '-3 hours')`.
 
 ## Próximos pasos (detalle en HANDOFF §7)

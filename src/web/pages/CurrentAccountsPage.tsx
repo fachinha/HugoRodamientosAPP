@@ -48,6 +48,7 @@ import {
   PAYMENT_FORMAT_LABELS,
   DEPOSIT_STATUS_LABELS,
   CHARGE_DEPOSIT_KEY,
+  movementRegisteredBy,
 } from '../../shared/current-accounts';
 import type { CustomerProfileDetail } from '../../shared/crm';
 import { CustomerEditorModal } from '../components/CustomerEditorModal';
@@ -767,7 +768,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                 </button>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="relative overflow-x-auto">
                 <table className="w-full text-sm text-left">
                   <thead className="bg-slate-50 text-xs text-slate-500 font-medium border-b border-slate-200">
                     <tr>
@@ -1093,7 +1094,8 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                       <tr key={m.id} className="hover:bg-slate-50/70">
                         <td className="px-4 py-3 whitespace-nowrap">
                           <span className="font-mono font-bold text-slate-900 block">{m.movementNumber}</span>
-                          <span className="text-[10px] text-slate-400">{formatDate(m.createdAt)}</span>
+                          <span className="text-[10px] text-slate-400 block">{formatDate(m.createdAt)}</span>
+                          <span className="text-[10px] text-slate-600">{movementRegisteredBy(m)}</span>
                         </td>
                         <td className="px-4 py-3 font-semibold text-slate-900">{m.customerName}</td>
                         <td className="px-4 py-3 max-w-md">
@@ -1184,7 +1186,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
             ) : deposits.length === 0 ? (
               <div className="p-10 text-center text-xs text-slate-500">No hay señas registradas con ese filtro.</div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="relative overflow-x-auto">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-50 text-slate-500 uppercase font-semibold border-b border-slate-200">
                     <tr>
@@ -1199,7 +1201,10 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                   <tbody className="divide-y divide-slate-100">
                     {deposits.map((d) => (
                       <tr key={d.id} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-3 font-mono font-bold text-orange-600">{d.depositNumber}</td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span className="font-mono font-bold text-orange-600 block">{d.depositNumber}</span>
+                          <span className="text-[10px] text-slate-600">Registró: {d.userName}</span>
+                        </td>
                         <td className="px-4 py-3">
                           <span className="font-bold text-slate-900 block">{d.customerName}</span>
                           {d.customerPhone && <span className="text-[10px] text-slate-500">{d.customerPhone}</span>}
@@ -1566,6 +1571,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                                       Fecha prometida de pago: {formatDate(m.promisedPaymentDate)}
                                     </p>
                                   )}
+                                  <p className="text-[11px] text-slate-500">{movementRegisteredBy(m)}</p>
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
                                   <span
@@ -1696,7 +1702,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                                     {d.quantity}x {d.productDescription}
                                   </p>
                                   <p className="text-[11px] text-slate-500">
-                                    Seña: {formatARS(d.depositAmountCents)} · Resta cobrar: {formatARS(d.remainingBalanceCents)}
+                                    Seña: {formatARS(d.depositAmountCents)} · Resta cobrar: {formatARS(d.remainingBalanceCents)} · Registró: {d.userName}
                                   </p>
                                 </div>
                                 <div className="flex items-center gap-2">

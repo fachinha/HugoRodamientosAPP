@@ -6,6 +6,7 @@ import {
   type QuoteCreateInput,
   type QuoteUpdateInput,
   type QuoteFollowUpUpdateInput,
+  type QuoteFollowUpEntry,
   type QuoteListQuery,
   type QuoteDetail,
   type QuoteItemDetail,
@@ -580,7 +581,7 @@ export class QuotesService {
       else if (input.followUpStatus === 'following' && existing.status === 'draft') nextStatus = 'sent';
     }
 
-    await this.ctx.db
+    const update = this.ctx.db
       .prepare(
         `UPDATE quotes SET
            seller_number = COALESCE(?, seller_number),
@@ -608,16 +609,66 @@ export class QuotesService {
         now,
         now,
         id,
-      )
-      .run();
+      );
 
-    await auditStmt(this.ctx, 'quote.follow_up_update', 'quotes', id, {
-      quoteNumber: existing.quoteNumber,
-      followUpStatus: input.followUpStatus,
-      lossReason: input.lossReason,
-    }).run();
+    // El historial de seguimientos se lee de acá: la nota va completa porque la del presupuesto se pisa.
+    await this.ctx.db.batch([
+      update,
+      auditStmt(this.ctx, 'quote.follow_up_update', 'quotes', id, {
+        quoteNumber: existing.quoteNumber,
+        followUpStatus: input.followUpStatus,
+        lossReason: input.lossReason?.trim() || null,
+        followUpNotes: input.followUpNotes?.trim() || null,
+      }),
+    ]);
 
     return (await this.getQuoteById(id))!;
+  }
+
+  /** Historial de seguimientos de un presupuesto: quién, cuándo, estado y nota (el más nuevo primero). */
+  async listFollowUps(id: number): Promise<QuoteFollowUpEntry[]> {
+    const quote = await this.ctx.db
+      .prepare('SELECT follow_up_notes FROM quotes WHERE id = ?')
+      .bind(id)
+      .first<{ follow_up_notes: string | null }>();
+    if (!quote) throw Errors.notFound(`La cotización id ${id}`);
+
+    const rows = await this.ctx.db
+      .prepare(
+        `SELECT a.id, a.action, a.details, a.created_at, u.display_name AS user_name
+         FROM audit_log a
+         LEFT JOIN users u ON u.id = a.user_id
+         WHERE a.entity = 'quotes' AND a.entity_id = ?
+           AND a.action IN ('quote.follow_up_update', 'quote.charged_at_register', 'quote.convert_to_sale')
+         ORDER BY a.id DESC
+         LIMIT 100`,
+      )
+      .bind(String(id))
+      .all<any>();
+
+    let latestFollowUpSeen = false;
+    return (rows.results || []).map((r) => {
+      let details: any = {};
+      try {
+        details = JSON.parse(r.details || '{}') ?? {};
+      } catch {
+        details = {};
+      }
+      const isFollowUp = r.action === 'quote.follow_up_update';
+      let notes: string | null = isFollowUp ? details.followUpNotes ?? null : null;
+      // Los seguimientos viejos no guardaban la nota: la que quedó en el presupuesto es del último.
+      if (isFollowUp && !latestFollowUpSeen && !('followUpNotes' in details)) notes = quote.follow_up_notes;
+      if (isFollowUp) latestFollowUpSeen = true;
+      return {
+        id: r.id,
+        at: r.created_at,
+        userName: r.user_name || 'Sin usuario',
+        kind: isFollowUp ? ('follow_up' as const) : ('charged' as const),
+        followUpStatus: isFollowUp ? details.followUpStatus ?? null : null,
+        lossReason: isFollowUp ? details.lossReason ?? null : null,
+        notes,
+      };
+    });
   }
 
   /**
@@ -769,6 +820,7 @@ export class QuotesService {
     // Cargar ítems para cada cotización de la página
     const quoteIds = (rows.results || []).map((r) => r.id);
     const itemsByQuote = new Map<number, QuoteItemDetail[]>();
+    const lastFollowUpByQuote = new Map<number, { userName: string; at: string }>();
 
     if (quoteIds.length > 0) {
       const isAdmin = this.ctx.user.role === 'admin';
@@ -806,6 +858,23 @@ export class QuotesService {
           sortOrder: r.sort_order,
         });
         itemsByQuote.set(r.quote_id, list);
+      }
+
+      const followUps = await this.ctx.db
+        .prepare(
+          `SELECT a.entity_id, a.created_at, u.display_name AS user_name
+           FROM audit_log a
+           LEFT JOIN users u ON u.id = a.user_id
+           WHERE a.id IN (
+             SELECT MAX(id) FROM audit_log
+             WHERE entity = 'quotes' AND action = 'quote.follow_up_update' AND entity_id IN (${placeholders})
+             GROUP BY entity_id
+           )`,
+        )
+        .bind(...quoteIds.map(String))
+        .all<any>();
+      for (const r of followUps.results || []) {
+        lastFollowUpByQuote.set(Number(r.entity_id), { userName: r.user_name || 'Sin usuario', at: r.created_at });
       }
     }
 
@@ -849,6 +918,7 @@ export class QuotesService {
       emailSentTo: q.email_sent_to ?? null,
       emailError: q.email_error ?? null,
       updatedAt: q.updated_at,
+      lastFollowUp: lastFollowUpByQuote.get(q.id) ?? null,
       items: itemsByQuote.get(q.id) || [],
     }));
 

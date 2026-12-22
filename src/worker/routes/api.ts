@@ -1022,6 +1022,11 @@ apiRoutes.patch('/quotes/:id/status', async (c) => {
   return c.json(quote);
 });
 
+apiRoutes.get('/quotes/:id/follow-ups', async (c) => {
+  const id = Number(c.req.param('id'));
+  return c.json({ items: await new QuotesService(createCtx(c)).listFollowUps(id) });
+});
+
 apiRoutes.patch('/quotes/:id/follow-up', async (c) => {
   const id = Number(c.req.param('id'));
   const body = parseOrThrow(quoteFollowUpUpdateSchema, await c.req.json());

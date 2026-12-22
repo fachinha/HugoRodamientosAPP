@@ -40,6 +40,8 @@ import {
   type QuoteDetail,
   type QuoteStatus,
   type FollowUpStatus,
+  type QuoteFollowUpEntry,
+  FOLLOW_UP_STATUS_LABELS,
   QUOTE_LOSS_REASONS,
   formatWhatsAppPhone,
   buildWhatsAppQuoteMessage,
@@ -112,6 +114,9 @@ export const QuotesPage: React.FC = () => {
   const [fuLossReason, setFuLossReason] = useState('');
   const [fuNotes, setFuNotes] = useState('');
   const [savingFollowUp, setSavingFollowUp] = useState(false);
+  const [followUpHistory, setFollowUpHistory] = useState<QuoteFollowUpEntry[] | null>(null);
+  const [followUpHistoryError, setFollowUpHistoryError] = useState(false);
+  const historySeq = useRef(0);
 
   // Modales
   const [editorOpen, setEditorOpen] = useState(false);
@@ -265,6 +270,12 @@ export const QuotesPage: React.FC = () => {
     setFuLossReason(q.lossReason || QUOTE_LOSS_REASONS[0]);
     setFuNotes(q.followUpNotes || q.notes || '');
     setFollowUpModalOpen(true);
+    setFollowUpHistory(null);
+    setFollowUpHistoryError(false);
+    const seq = ++historySeq.current;
+    apiFetch<{ items: QuoteFollowUpEntry[] }>(`/quotes/${q.id}/follow-ups`)
+      .then((res) => seq === historySeq.current && setFollowUpHistory(res.items))
+      .catch(() => seq === historySeq.current && setFollowUpHistoryError(true));
   };
 
   const handleSaveFollowUp = async (e: React.FormEvent) => {
@@ -581,7 +592,7 @@ export const QuotesPage: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             {registerMsg && (
               <div className="m-3 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center justify-between">
                 <span className="flex items-center gap-1.5">
@@ -778,6 +789,12 @@ export const QuotesPage: React.FC = () => {
                               Obs: {q.followUpNotes || q.notes}
                             </p>
                           )}
+                          {q.lastFollowUp && (
+                            <p className="text-[10px] text-slate-500">
+                              Último seguimiento: <strong className="font-semibold text-slate-700">{q.lastFollowUp.userName}</strong>,{' '}
+                              {formatDateTime(q.lastFollowUp.at)}
+                            </p>
+                          )}
                         </div>
                       </td>
 
@@ -904,7 +921,7 @@ export const QuotesPage: React.FC = () => {
       {/* Modal de Seguimiento Comercial (N° seguimiento, N° vendedor, viabilidad y observaciones) */}
       {followUpModalOpen && quoteToFollowUp && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-lg w-full p-6 space-y-4">
+          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-lg w-full max-h-[calc(100dvh-2rem)] overflow-y-auto p-6 space-y-4">
             <div className="flex items-start justify-between pb-3 border-b border-slate-200">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
@@ -1011,6 +1028,36 @@ export const QuotesPage: React.FC = () => {
                   placeholder="Ej: Se llamó el martes, confirmó que viene mañana con transferencia / Dijo que en otro lado estaba 10% menos..."
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
                 />
+              </div>
+
+              <div>
+                <h4 className="font-semibold text-slate-700 mb-1">Historial de seguimientos</h4>
+                {followUpHistoryError ? (
+                  <p className="text-slate-500">No se pudo cargar el historial. Igual podés guardar el seguimiento.</p>
+                ) : followUpHistory === null ? (
+                  <p className="flex items-center gap-1.5 text-slate-500">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Cargando historial...</span>
+                  </p>
+                ) : followUpHistory.length === 0 ? (
+                  <p className="text-slate-500">Todavía no se registró ningún seguimiento.</p>
+                ) : (
+                  <ul className="max-h-44 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+                    {followUpHistory.map((h) => (
+                      <li key={h.id} className="px-3 py-2">
+                        <p className="flex flex-wrap items-baseline justify-between gap-x-3">
+                          <strong className="text-slate-900">{h.userName}</strong>
+                          <span className="text-[11px] text-slate-500">{formatDateTime(h.at)}</span>
+                        </p>
+                        <p className="text-slate-700">
+                          {h.kind === 'charged' ? 'Cobró el presupuesto' : h.followUpStatus ? FOLLOW_UP_STATUS_LABELS[h.followUpStatus] : 'Seguimiento'}
+                          {h.lossReason ? `: ${h.lossReason}` : ''}
+                        </p>
+                        {h.notes && <p className="text-slate-500 whitespace-pre-wrap break-words">{h.notes}</p>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">

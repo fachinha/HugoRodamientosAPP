@@ -223,6 +223,25 @@ export const quoteFollowUpUpdateSchema = z.object({
 });
 export type QuoteFollowUpUpdateInput = z.infer<typeof quoteFollowUpUpdateSchema>;
 
+export const FOLLOW_UP_STATUS_LABELS: Record<FollowUpStatus, string> = {
+  pending: 'Pendiente de contactar',
+  following: 'En seguimiento activo',
+  accredited: 'Vendido / Acreditado',
+  not_viable: 'No viable / Perdido',
+};
+
+/** Una entrada del historial de seguimiento de un presupuesto. */
+export interface QuoteFollowUpEntry {
+  id: number;
+  at: string;
+  userName: string;
+  /** 'charged' = se cobró en la caja o se convirtió en venta. */
+  kind: 'follow_up' | 'charged';
+  followUpStatus: FollowUpStatus | null;
+  lossReason: string | null;
+  notes: string | null;
+}
+
 export const quoteListQuerySchema = z.object({
   q: z.string().trim().optional(),
   status: z.enum(['all', 'draft', 'sent', 'accepted', 'rejected', 'expired', 'converted']).default('all'),
@@ -285,6 +304,8 @@ export interface QuoteDetail {
   followUpStatus: FollowUpStatus;
   lossReason: string | null;
   followUpNotes: string | null;
+  /** Quién y cuándo registró el último seguimiento (solo en el listado). */
+  lastFollowUp?: { userName: string; at: string } | null;
   status: QuoteStatus;
   convertedSaleId: number | null;
   createdAt: string;

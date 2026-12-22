@@ -160,6 +160,25 @@ export interface AccountMovementDetail {
   createdAt: string;
 }
 
+/**
+ * Saldos y comprobantes traídos de GestionFE: figuran a nombre del usuario que hizo la carga,
+ * que no es quien anotó la deuda. Mismas marcas que usa la importación del corte.
+ */
+export function isMigratedMovement(m: { movementNumber: string; notes: string | null }): boolean {
+  if (/^GFE-/.test(m.movementNumber)) return true;
+  return [
+    'Migrado desde Gestión FE10',
+    'Saldo a favor / anticipo en cuenta corriente migrado',
+    'Ajuste de saldo al corte GestionFE10',
+    'Reemplazado por el corte por comprobante GestionFE10',
+  ].some((prefix) => (m.notes ?? '').startsWith(prefix));
+}
+
+/** Quién registró el movimiento, para mostrar en pantalla. */
+export function movementRegisteredBy(m: { movementNumber: string; notes: string | null; userName: string }): string {
+  return isMigratedMovement(m) ? 'Traído de GestionFE' : `Registró: ${m.userName}`;
+}
+
 export interface CustomerAccountBalanceItem {
   customerName: string;
   customerId: number | null;
