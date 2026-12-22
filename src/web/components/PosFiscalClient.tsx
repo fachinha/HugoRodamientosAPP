@@ -36,12 +36,14 @@ function useFiscalSuggestions() {
   const [field, setField] = useState<'doc' | 'name' | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seq = useRef(0);
+  const fieldRef = useRef<'doc' | 'name' | null>(null);
 
   useEffect(() => () => {
     if (timer.current) clearTimeout(timer.current);
   }, []);
 
   const search = (q: string, from: 'doc' | 'name') => {
+    fieldRef.current = from;
     setField(from);
     if (timer.current) clearTimeout(timer.current);
     const term = q.trim();
@@ -64,7 +66,10 @@ function useFiscalSuggestions() {
     }, 200);
   };
 
-  const close = () => {
+  /** Con `from`, cierra solo si la lista sigue siendo de ese campo (al salir de uno ya se puede estar buscando en el otro). */
+  const close = (from?: 'doc' | 'name') => {
+    if (from && fieldRef.current !== from) return;
+    fieldRef.current = null;
     seq.current++;
     setItems([]);
     setLoading(false);
@@ -90,7 +95,10 @@ export const PosFiscalClient: React.FC<{
   arcaAvailable: boolean;
   /** En una fila ancha (arriba del buscador del POS) en vez de apilado en una columna. */
   wide?: boolean;
-}> = ({ value, onChange, emitInvoice, onEmitInvoiceChange, arcaAvailable, wide = false }) => {
+  /** El cliente ya quedó elegido: el POS devuelve el cursor al buscador para escanear. */
+  onDone?: () => void;
+}> = ({ value, onChange, emitInvoice, onEmitInvoiceChange, arcaAvailable, wide = false, onDone }) => {
+  const docInputRef = useRef<HTMLInputElement>(null);
   const [identifyCf, setIdentifyCf] = useState(false);
   const letter = invoiceLetterForCondition(value.condicionIvaReceptorId);
   const isCf = value.condicionIvaReceptorId === 5;
@@ -104,6 +112,9 @@ export const PosFiscalClient: React.FC<{
       condicionIvaReceptorId: id,
       docTipo: cf ? (identifyCf && value.docNro ? value.docTipo : 99) : 80,
     });
+    // Consumidor Final no necesita más datos; las demás condiciones siguen con el CUIT (el campo recién aparece).
+    if (cf) onDone?.();
+    else setTimeout(() => docInputRef.current?.focus(), 0);
   };
 
   const lookup = async (raw: string) => {
@@ -141,6 +152,7 @@ export const PosFiscalClient: React.FC<{
       docTipo: hasCuit ? 80 : value.docTipo,
       condicionIvaReceptorId: condition,
     });
+    onDone?.();
   };
 
   const suggestionList =
@@ -254,6 +266,7 @@ export const PosFiscalClient: React.FC<{
             </select>
             <div className="col-span-3 relative">
               <input
+                ref={docInputRef}
                 value={value.docNro}
                 inputMode="numeric"
                 autoComplete="off"
@@ -270,7 +283,7 @@ export const PosFiscalClient: React.FC<{
                 onBlur={(e) => {
                   const v = e.target.value;
                   setTimeout(() => {
-                    sugg.close();
+                    sugg.close('doc');
                     lookup(v);
                   }, 150);
                 }}
@@ -288,7 +301,7 @@ export const PosFiscalClient: React.FC<{
                 onChange({ ...value, receptorNombre: e.target.value, customerId: null });
                 sugg.search(e.target.value, 'name');
               }}
-              onBlur={() => setTimeout(sugg.close, 150)}
+              onBlur={() => setTimeout(() => sugg.close('name'), 150)}
               className={inputCls}
             />
             {sugg.field === 'name' && suggestionList}

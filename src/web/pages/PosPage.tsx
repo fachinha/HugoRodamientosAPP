@@ -1184,6 +1184,19 @@ export const PosPage: React.FC = () => {
             </div>
           )}
 
+          {/* Cliente ante ARCA primero (pedido de Hugo). El cursor igual arranca en el buscador, para poder escanear al toque. */}
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs no-print">
+            <PosFiscalClient
+              wide
+              value={fiscal}
+              onChange={setFiscal}
+              emitInvoice={emitInvoice}
+              onEmitInvoiceChange={setEmitInvoice}
+              arcaAvailable={arcaAvailable}
+              onDone={() => document.getElementById('pos-description-input')?.focus()}
+            />
+          </div>
+
           {/* Barra superior de lectura rápida, búsqueda predictiva y carga manual */}
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs flex flex-col md:flex-row items-center gap-3 no-print">
         {/* Buscador predictivo en tiempo real con dropdown de ubicación y stock */}
@@ -1329,18 +1342,6 @@ export const PosPage: React.FC = () => {
           </button>
         </div>
       </div>
-
-          {/* Cliente ante ARCA: debajo del buscador, así lo primero es escanear */}
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs no-print">
-            <PosFiscalClient
-              wide
-              value={fiscal}
-              onChange={setFiscal}
-              emitInvoice={emitInvoice}
-              onEmitInvoiceChange={setEmitInvoice}
-              arcaAvailable={arcaAvailable}
-            />
-          </div>
 
       {/* Alerta de error si ocurrió */}
       {errorMessage && (
