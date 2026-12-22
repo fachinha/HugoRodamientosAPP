@@ -206,7 +206,7 @@ Los errores devuelven un código HTTP acorde y un cuerpo JSON estándar:
 - **Respuesta `200`**: Lista priorizada con cantidad sugerida de reposición y explicación de la regla aplicada.
 
 ### `GET /api/dashboard`
-- **Respuesta `200`**: Métricas calculadas en tiempo real a partir de operaciones reales (ventas del día según hora de Bariloche, importes, alertas y últimos movimientos).
+- **Respuesta `200`**: Datos del Inicio: qué comprar (lo vendido en 90 días que no alcanza), lo más vendido en 30 días con su stock y pendientes. Cada bloque llega solo si el usuario tiene el módulo (si no, `null`).
 
 ---
 

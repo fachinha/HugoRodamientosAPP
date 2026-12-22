@@ -14,7 +14,7 @@ import type {
 
 const DEFAULT_MARGIN_PCT = 48;
 /** Artículos genéricos de GestionFE: 1 "Varios" (texto libre) y 2 "Descuento". No entran en los rankings. */
-const GENERIC_SKUS = ['1', '2'];
+export const GENERIC_SKUS = ['1', '2'];
 
 const iso = (d: Date) => d.toISOString().slice(0, 10);
 function shift(day: string, months: number, days = 0): string {
@@ -45,7 +45,7 @@ export function resolveMetricsRange(range: MetricsRange, today = arTodayIso()) {
  * Todos los renglones vendidos en el rango: historial de GestionFE (las notas de crédito restan) y ventas del
  * sistema (sin anuladas y descontando lo devuelto). net = sin IVA; cost = costo unitario sin IVA si se conoce.
  */
-const LINES = `
+export const LINES = `
   SELECT day, product_id, customer_id, sg, qty, net, gross,
          -- Costos imposibles (más de 3 veces el neto vendido, p. ej. cargados x10.000) no cuentan.
          CASE WHEN rc > 0 AND qty > 0 AND rc * qty <= 3 * ABS(net) THEN rc END AS ucost, doc, descr

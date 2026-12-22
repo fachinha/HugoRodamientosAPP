@@ -76,7 +76,7 @@ export const QuotesPage: React.FC = () => {
 
   // Filtros
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>(() => (searchParams.get('estado') === 'en-caja' ? 'in_register' : 'all'));
   const [followUpFilter, setFollowUpFilter] = useState<string>('all');
   const searchTimeoutRef = useRef<any>(null);
 
@@ -236,6 +236,15 @@ export const QuotesPage: React.FC = () => {
           setSearchParams(next, { replace: true });
         });
     }
+  }, [searchParams]);
+
+  // Botón "Nuevo presupuesto" del Inicio.
+  useEffect(() => {
+    if (searchParams.get('nuevo') !== '1') return;
+    handleOpenNewQuote();
+    const next = new URLSearchParams(searchParams);
+    next.delete('nuevo');
+    setSearchParams(next, { replace: true });
   }, [searchParams]);
 
   // Búsqueda por la dirección (?q=..., desde Clientes o la búsqueda rápida Ctrl K): busca al toque con ese

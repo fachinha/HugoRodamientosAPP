@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router';
 import {
   Layers,
   PlusCircle,
@@ -42,7 +43,15 @@ export const InventoryPage: React.FC = () => {
   // Modales
   const [entryModalOpen, setEntryModalOpen] = useState(false);
   const [adjustModalOpen, setAdjustModalOpen] = useState(false);
-  const [invoiceUploaderOpen, setInvoiceUploaderOpen] = useState(false);
+  // El botón "Cargar factura" del Inicio abre el cargador directo.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [invoiceUploaderOpen, setInvoiceUploaderOpen] = useState(() => isAdmin && searchParams.get('cargar') === 'factura');
+  useEffect(() => {
+    if (!searchParams.has('cargar')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('cargar');
+    setSearchParams(next, { replace: true });
+  }, [searchParams]);
   const [invoiceReviewOpen, setInvoiceReviewOpen] = useState(false);
   const [parsedInvoiceData, setParsedInvoiceData] = useState<{
     invoice: InvoiceParsedHeader;

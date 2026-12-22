@@ -1,43 +1,65 @@
 import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import {
   ShoppingCart,
   ArrowRight,
-  ArrowUpRight,
-  ArrowDownRight,
   RefreshCw,
   FileText,
+  FilePlus2,
+  FileUp,
   Wallet,
+  Truck,
+  PackageCheck,
   PackageX,
-  PackageMinus,
-  ClipboardList,
-  PlusCircle,
+  HandCoins,
+  PhoneCall,
+  Check,
+  type LucideIcon,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
-import { formatDateTime } from '../../shared/time';
 import { useAuth } from '../context/AuthContext';
-import type { DashboardData } from '../../worker/services/dashboard.service';
-
-const DAY_NAMES = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+import type { DashboardData, PurchaseSuggestion } from '../../worker/services/dashboard.service';
 
 /** Pesos sin centavos para los números grandes del panel. */
 const formatPesos = (cents: number) => `$ ${Math.round(cents / 100).toLocaleString('es-AR')}`;
+const formatQty = (n: number) => n.toLocaleString('es-AR', { maximumFractionDigits: 2 });
+
+interface QuickAction {
+  module: string;
+  to: string;
+  label: string;
+  detail: string;
+  icon: LucideIcon;
+  /** Color del ícono cuando va como botón común. */
+  tone: string;
+}
+
+/**
+ * Accesos directos en orden de importancia: los dos primeros que el usuario puede usar van grandes y con
+ * color pleno (Caja y Cargar factura); el resto, más chicos y cada uno con su color.
+ */
+const QUICK_ACTIONS: QuickAction[] = [
+  { module: 'pos', to: '/pos?tab=caja', label: 'Caja', detail: 'Ventas del día, efectivo y cierre', icon: Wallet, tone: 'bg-orange-50 text-orange-600' },
+  { module: 'inventory', to: '/inventory?cargar=factura', label: 'Cargar factura', detail: 'Factura de compra: suma stock y costos', icon: FileUp, tone: 'bg-slate-100 text-slate-800' },
+  { module: 'pos', to: '/pos', label: 'Vender', detail: 'Cobrar en el mostrador', icon: ShoppingCart, tone: 'bg-emerald-50 text-emerald-700' },
+  { module: 'quotes', to: '/quotes?nuevo=1', label: 'Nuevo presupuesto', detail: 'Armar y mandar al cliente', icon: FilePlus2, tone: 'bg-sky-50 text-sky-700' },
+  { module: 'current-accounts', to: '/current-accounts?cobrar=1', label: 'Cobrar cuenta corriente', detail: 'Hacer un recibo', icon: HandCoins, tone: 'bg-violet-50 text-violet-700' },
+  { module: 'replenishment', to: '/replenishment', label: 'Pedir a proveedor', detail: 'Armar un pedido', icon: Truck, tone: 'bg-amber-50 text-amber-700' },
+];
+
+const BIG_STYLES = ['bg-orange-600 hover:bg-orange-700', 'bg-slate-900 hover:bg-slate-800'];
 
 export const DashboardPage: React.FC = () => {
   const { user } = useAuth();
   const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const loadData = async () => {
     try {
-      setLoading(true);
       setError(null);
       setData(await apiFetch<DashboardData>('/dashboard'));
     } catch (err: any) {
       setError(err?.message || 'No se pudo cargar el resumen.');
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -45,255 +67,288 @@ export const DashboardPage: React.FC = () => {
     loadData();
   }, []);
 
-  if (loading && !data) {
-    return (
-      <div className="flex items-center justify-center h-64 gap-2 text-sm text-slate-500">
-        <RefreshCw className="h-4 w-4 animate-spin text-orange-600" />
-        Cargando el resumen del día...
-      </div>
-    );
-  }
+  const can = (mod: string) => user?.role === 'admin' || !user?.allowedModules?.length || user.allowedModules.includes(mod);
+  const actions = QUICK_ACTIONS.filter((a) => can(a.module));
+  const big = actions.slice(0, 2);
+  const small = actions.slice(2);
 
-  if (error || !data) {
-    return (
-      <div className="max-w-xl mx-auto mt-10 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 flex items-center justify-between gap-4">
-        <span>{error}</span>
-        <button type="button" onClick={loadData} className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 active:scale-96">
-          Reintentar
-        </button>
-      </div>
-    );
-  }
-
-  const hour = Number(new Intl.DateTimeFormat('es-AR', { hour: 'numeric', hour12: false, timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date()));
+  const hour = Number(new Intl.DateTimeFormat('es-AR', { hour: 'numeric', hour12: false, timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date())) % 24;
   const greeting = hour < 13 ? 'Buen día' : hour < 20 ? 'Buenas tardes' : 'Buenas noches';
   const firstName = (user?.displayName || '').split(' ')[0];
 
-  const today = data.todaySalesTotalCents;
-  const yesterday = data.yesterdaySalesTotalCents;
-  const diffPct = yesterday > 0 ? Math.round(((today - yesterday) / yesterday) * 100) : null;
-  const avgTicket = data.todaySalesCount > 0 ? Math.round(today / data.todaySalesCount) : 0;
-  const maxDay = Math.max(1, ...data.salesSeries.map((d) => d.totalCents));
-  const weekTotal = data.salesSeries.slice(-7).reduce((a, d) => a + d.totalCents, 0);
-
-  const pending = [
-    {
-      show: data.quotesInRegisterCount > 0,
-      to: '/quotes?tab=list',
-      icon: FileText,
-      text: `${data.quotesInRegisterCount} presupuesto${data.quotesInRegisterCount === 1 ? '' : 's'} esperando en caja`,
-      action: 'Cobrar',
-    },
-    {
-      show: data.outOfStockCount > 0,
-      to: '/alerts?status=out',
-      icon: PackageX,
-      text: `${data.outOfStockCount.toLocaleString('es-AR')} producto${data.outOfStockCount === 1 ? '' : 's'} agotado${data.outOfStockCount === 1 ? '' : 's'}`,
-      action: 'Reponer',
-    },
-    {
-      show: data.lowStockCount > 0,
-      to: '/alerts',
-      icon: PackageMinus,
-      text: `${data.lowStockCount.toLocaleString('es-AR')} producto${data.lowStockCount === 1 ? '' : 's'} debajo del mínimo`,
-      action: 'Ver',
-    },
-    {
-      show: data.missingDataSummary.productsMissingPrice > 0,
-      to: '/alerts?tab=data-quality',
-      icon: ClipboardList,
-      text: `${data.missingDataSummary.productsMissingPrice.toLocaleString('es-AR')} productos sin precio`,
-      action: 'Completar',
-    },
-  ].filter((p) => p.show);
-
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            {greeting}
-            {firstName ? `, ${firstName}` : ''}
-          </h1>
-          <p className="mt-1 text-sm text-slate-500">Así viene el día en el local, {data.todayDayLabel}.</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Link
-            to="/inventory"
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 active:scale-96 transition"
-          >
-            <PlusCircle className="h-4 w-4 text-slate-400" />
-            Cargar factura de compra
-          </Link>
-          <Link
-            to="/pos"
-            className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-700 active:scale-96 transition"
-          >
-            <ShoppingCart className="h-4 w-4" />
-            Nueva venta
-          </Link>
-        </div>
-      </div>
+      <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+        {greeting}
+        {firstName ? `, ${firstName}` : ''}
+      </h1>
 
-      {/* Números del día */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-px overflow-hidden rounded-xl border border-slate-200 bg-slate-200">
-        <Stat label="Vendido hoy" value={formatPesos(today)}>
-          {diffPct !== null ? (
-            <span className={`inline-flex items-center gap-0.5 text-xs font-medium ${diffPct >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-              {diffPct >= 0 ? <ArrowUpRight className="h-3.5 w-3.5" /> : <ArrowDownRight className="h-3.5 w-3.5" />}
-              {Math.abs(diffPct)}% contra ayer
-            </span>
-          ) : (
-            <span className="text-xs text-slate-400">Ayer: sin ventas</span>
-          )}
-        </Stat>
-        <Stat label="Ventas" value={data.todaySalesCount.toLocaleString('es-AR')}>
-          <span className="text-xs text-slate-500">Ticket promedio {formatPesos(avgTicket)}</span>
-        </Stat>
-        <Stat label="Presupuestos activos" value={data.openQuotesCount.toLocaleString('es-AR')} to="/quotes?tab=list">
-          <span className="text-xs text-slate-500">
-            {data.quotesInRegisterCount > 0 ? `${data.quotesInRegisterCount} en caja` : 'Ninguno esperando en caja'}
-          </span>
-        </Stat>
-        <Stat label="A cobrar en cuenta corriente" value={formatPesos(data.receivableCents)} to="/current-accounts">
-          <span className="text-xs text-slate-500">Ver antigüedad de la deuda</span>
-        </Stat>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Gráfico de ventas */}
-        <section className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex items-baseline justify-between">
-            <h2 className="text-sm font-semibold text-slate-900">Ventas de las últimas dos semanas</h2>
-            <span className="text-xs text-slate-500 tabular">Últimos 7 días: {formatPesos(weekTotal)}</span>
-          </div>
-          <div className="mt-6 flex h-44 items-end gap-1.5">
-            {data.salesSeries.map((d, i) => {
-              const isToday = i === data.salesSeries.length - 1;
-              const h = d.totalCents > 0 ? Math.max(4, Math.round((d.totalCents / maxDay) * 100)) : 0;
-              const date = new Date(`${d.day}T12:00:00Z`);
-              return (
-                <div key={d.day} className="group relative flex h-full flex-1 flex-col items-center justify-end">
-                  <div className="pointer-events-none absolute bottom-full mb-1 hidden whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[11px] text-white group-hover:block">
-                    {formatPesos(d.totalCents)} · {d.count} venta{d.count === 1 ? '' : 's'}
-                  </div>
-                  <div
-                    className={`w-full rounded-t-[3px] transition-colors ${isToday ? 'bg-orange-500' : 'bg-slate-300 group-hover:bg-slate-400'}`}
-                    style={{ height: `${h}%` }}
-                  />
-                  {h === 0 && <div className="w-full h-px bg-slate-200" />}
-                  <span className={`mt-2 text-[10px] tabular ${isToday ? 'font-semibold text-orange-600' : 'text-slate-400'}`}>
-                    {isToday ? 'hoy' : `${DAY_NAMES[date.getUTCDay()]} ${date.getUTCDate()}`}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Pendientes */}
-        <section className="rounded-xl border border-slate-200 bg-white">
-          <h2 className="px-5 pt-5 pb-3 text-sm font-semibold text-slate-900">Para resolver</h2>
-          {pending.length === 0 ? (
-            <p className="px-5 pb-5 text-sm text-slate-500">Nada pendiente. Todo al día.</p>
-          ) : (
-            <ul className="divide-y divide-slate-100">
-              {pending.map((p) => (
-                <li key={p.text}>
-                  <Link to={p.to} className="group flex items-center gap-3 px-5 py-3 hover:bg-slate-50 transition-colors">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-orange-50 text-orange-600">
-                      <p.icon className="h-4 w-4" />
-                    </span>
-                    <span className="flex-1 text-sm text-slate-700">{p.text}</span>
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-orange-600 opacity-80 group-hover:opacity-100">
-                      {p.action}
-                      <ArrowRight className="h-3 w-3" />
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Lo más vendido */}
-        <section className="rounded-xl border border-slate-200 bg-white">
-          <h2 className="px-5 pt-5 pb-3 text-sm font-semibold text-slate-900">Lo más vendido esta semana</h2>
-          {data.topProducts.length === 0 ? (
-            <p className="px-5 pb-5 text-sm text-slate-500">Todavía no hay ventas esta semana.</p>
-          ) : (
-            <ol className="divide-y divide-slate-100">
-              {data.topProducts.map((p, i) => (
-                <li key={p.productId} className="flex items-center gap-3 px-5 py-2.5">
-                  <span className="w-4 text-xs font-semibold text-slate-400 tabular">{i + 1}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm text-slate-800">{p.name}</span>
-                    <span className="block font-mono text-[11px] text-slate-400">{p.sku}</span>
-                  </span>
-                  <span className="text-right">
-                    <span className="block text-sm font-semibold text-slate-900 tabular">{p.quantity} u.</span>
-                    <span className="block text-[11px] text-slate-400 tabular">{formatPesos(p.totalCents)}</span>
-                  </span>
-                </li>
-              ))}
-            </ol>
-          )}
-        </section>
-
-        {/* Movimientos recientes */}
-        <section className="lg:col-span-2 rounded-xl border border-slate-200 bg-white">
-          <div className="flex items-center justify-between px-5 pt-5 pb-3">
-            <h2 className="text-sm font-semibold text-slate-900">Últimos movimientos de stock</h2>
-            <Link to="/movements" className="text-xs font-medium text-orange-600 hover:underline">
-              Ver todos
+      {/* Los botones no dependen de los datos: se pueden usar mientras carga o si falla el resumen. */}
+      <nav aria-label="Accesos directos" className="space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {big.map((a, i) => (
+            <Link
+              key={a.to}
+              to={a.to}
+              className={`flex items-center gap-5 rounded-xl px-6 py-7 text-white transition active:scale-96 ${BIG_STYLES[i]}`}
+            >
+              <a.icon className="h-11 w-11 shrink-0" strokeWidth={1.75} />
+              <span className="min-w-0">
+                <span className="block text-2xl font-semibold tracking-tight">{a.label}</span>
+                <span className="mt-0.5 block text-sm text-white/85">{a.detail}</span>
+              </span>
             </Link>
+          ))}
+        </div>
+        {small.length > 0 && (
+          <div className="grid grid-cols-2 lg:grid-flow-col lg:auto-cols-fr lg:grid-cols-none gap-3">
+            {small.map((a) => (
+              <Link
+                key={a.to}
+                to={a.to}
+                className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 transition hover:border-slate-300 hover:bg-slate-50 active:scale-96"
+              >
+                <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-lg ${a.tone}`}>
+                  <a.icon className="h-6 w-6" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-semibold leading-tight text-slate-900">{a.label}</span>
+                  <span className="mt-0.5 hidden text-xs text-slate-500 sm:block">{a.detail}</span>
+                </span>
+              </Link>
+            ))}
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <tbody className="divide-y divide-slate-100">
-                {data.recentMovements.length === 0 && (
-                  <tr>
-                    <td className="px-5 py-6 text-center text-slate-500">Sin movimientos todavía.</td>
-                  </tr>
-                )}
-                {data.recentMovements.slice(0, 8).map((m) => (
-                  <tr key={m.id} className="hover:bg-slate-50">
-                    <td className="whitespace-nowrap px-5 py-2.5 text-xs text-slate-500 tabular">{formatDateTime(m.createdAt)}</td>
-                    <td className="max-w-[260px] px-2 py-2.5">
-                      <span className="block truncate text-slate-800">{m.productName}</span>
-                      <span className="block font-mono text-[11px] text-slate-400">{m.productSku}</span>
-                    </td>
-                    <td className="px-2 py-2.5 text-xs text-slate-500">{m.typeLabel}</td>
-                    <td className={`px-2 py-2.5 text-right font-semibold tabular ${m.quantity > 0 ? 'text-emerald-600' : 'text-slate-900'}`}>
-                      {m.quantity > 0 ? `+${m.quantity}` : m.quantity}
-                    </td>
-                    <td className="whitespace-nowrap px-5 py-2.5 text-right text-xs text-slate-400">{m.userDisplayName}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        )}
+      </nav>
+
+      {error ? (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800 flex items-center justify-between gap-4">
+          <span>{error}</span>
+          <button type="button" onClick={loadData} className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 active:scale-96">
+            Reintentar
+          </button>
+        </div>
+      ) : !data ? (
+        <div className="flex items-center justify-center h-40 gap-2 text-sm text-slate-500">
+          <RefreshCw className="h-4 w-4 animate-spin text-orange-600" />
+          Buscando qué hace falta...
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+          {data.purchase && (
+            <PurchaseList purchase={data.purchase} shortagesCount={data.shortagesCount} canOrder={can('replenishment')} />
+          )}
+          <div className={data.purchase ? 'space-y-6' : 'contents'}>
+            <PendingList pending={data.pending} />
+            <TopProducts items={data.topProducts} wide={!data.purchase} />
           </div>
-        </section>
-      </div>
+        </div>
+      )}
     </div>
   );
 };
 
-const Stat: React.FC<{ label: string; value: string; to?: string; children?: React.ReactNode }> = ({ label, value, to, children }) => {
-  const body = (
-    <>
-      <p className="text-xs font-medium text-slate-500">{label}</p>
-      <p className="mt-1.5 text-2xl font-semibold tracking-tight text-slate-900 tabular">{value}</p>
-      <div className="mt-1">{children}</div>
-    </>
-  );
-  return to ? (
-    <Link to={to} className="block bg-white p-5 hover:bg-slate-50 transition-colors">
-      {body}
-    </Link>
-  ) : (
-    <div className="bg-white p-5">{body}</div>
+/** Lo que se vende y no alcanza. Quien puede hacer pedidos elige renglones y los lleva al pedido ya cargados. */
+const PurchaseList: React.FC<{
+  purchase: NonNullable<DashboardData['purchase']>;
+  shortagesCount: number | null;
+  canOrder: boolean;
+}> = ({ purchase, shortagesCount, canOrder }) => {
+  const navigate = useNavigate();
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+
+  const toggle = (id: number) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
+  const goToOrder = () => {
+    const orderItems = purchase.items
+      .filter((i) => selected.has(i.productId))
+      .map((i) => ({ productId: i.productId, sku: i.sku, quantity: i.suggestedQty }));
+    navigate('/replenishment', { state: { orderItems } });
+  };
+
+  return (
+    <section className="lg:col-span-2 rounded-xl border border-slate-200 bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 pt-5 pb-3">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900">Qué comprar</h2>
+          <p className="mt-0.5 text-xs text-slate-500">Lo que se vendió en los últimos 90 días y no alcanza.</p>
+        </div>
+        {canOrder && purchase.items.length > 0 && (
+          <button
+            type="button"
+            onClick={goToOrder}
+            disabled={selected.size === 0}
+            className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-orange-700 active:scale-96 disabled:bg-slate-100 disabled:text-slate-500 disabled:active:scale-100 cursor-pointer disabled:cursor-default"
+          >
+            <Truck className="h-4 w-4" />
+            {selected.size === 0 ? 'Elegí qué pedir' : `Armar pedido (${selected.size})`}
+          </button>
+        )}
+      </div>
+
+      {purchase.items.length === 0 ? (
+        <p className="px-5 pb-5 text-sm text-slate-500">Lo que se vende tiene stock suficiente. No hace falta comprar nada.</p>
+      ) : (
+        <ul className="divide-y divide-slate-100 border-t border-slate-100">
+          {purchase.items.map((i) => (
+            <PurchaseRow key={i.productId} item={i} selectable={canOrder} checked={selected.has(i.productId)} onToggle={() => toggle(i.productId)} />
+          ))}
+        </ul>
+      )}
+
+      {(purchase.total > purchase.items.length || (shortagesCount ?? 0) > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
+          <span>
+            {purchase.total > purchase.items.length
+              ? `Se muestran los ${purchase.items.length} más urgentes de ${purchase.total.toLocaleString('es-AR')}.`
+              : ''}
+          </span>
+          {(shortagesCount ?? 0) > 0 && (
+            <Link to="/alerts" className="inline-flex items-center gap-1 font-semibold text-orange-600 hover:underline">
+              Ver todos los faltantes ({shortagesCount!.toLocaleString('es-AR')})
+              <ArrowRight className="h-3 w-3" />
+            </Link>
+          )}
+        </div>
+      )}
+    </section>
   );
 };
+
+const PurchaseRow: React.FC<{ item: PurchaseSuggestion; selectable: boolean; checked: boolean; onToggle: () => void }> = ({
+  item: i,
+  selectable,
+  checked,
+  onToggle,
+}) => {
+  const body = (
+    <>
+      {selectable && (
+        <span
+          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border ${checked ? 'border-orange-600 bg-orange-600 text-white' : 'border-slate-300 bg-white'}`}
+        >
+          {checked && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
+        </span>
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium text-slate-900">{i.name}</span>
+        <span className="block truncate text-xs text-slate-500">
+          <span className="font-mono">{i.sku}</span>
+          {i.supplierName ? ` · ${i.supplierName}` : ''}
+          {` · ${formatQty(i.soldQty)} u. en ${i.salesCount} venta${i.salesCount === 1 ? '' : 's'}`}
+        </span>
+      </span>
+      <span className="shrink-0 text-right">
+        <span className={`block text-sm font-semibold tabular ${i.stock <= 0 ? 'text-rose-700' : 'text-amber-700'}`}>
+          {i.stock <= 0 ? 'Agotado' : `Quedan ${formatQty(i.stock)}`}
+        </span>
+        <span className="block text-xs text-slate-500 tabular">
+          {i.incomingQty > 0 ? `${formatQty(i.incomingQty)} en camino · ` : ''}pedir {formatQty(i.suggestedQty)}
+        </span>
+      </span>
+    </>
+  );
+  return (
+    <li>
+      {selectable ? (
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={checked}
+          onClick={onToggle}
+          className={`flex w-full items-center gap-3 px-5 py-3 text-left transition-colors cursor-pointer ${checked ? 'bg-orange-50' : 'hover:bg-slate-50'}`}
+        >
+          {body}
+        </button>
+      ) : (
+        <div className="flex items-center gap-3 px-5 py-3">{body}</div>
+      )}
+    </li>
+  );
+};
+
+const PendingList: React.FC<{ pending: DashboardData['pending'] }> = ({ pending: p }) => {
+  const plural = (n: number, one: string, many: string) => `${n.toLocaleString('es-AR')} ${n === 1 ? one : many}`;
+  const rows: { to: string; icon: LucideIcon; text: string; action: string }[] = [];
+  if (p.quotesInRegister) {
+    rows.push({ to: '/quotes?estado=en-caja', icon: FileText, text: `${plural(p.quotesInRegister, 'presupuesto esperando', 'presupuestos esperando')} en caja`, action: 'Cobrar' });
+  }
+  if (p.depositsToOrder) {
+    rows.push({ to: '/replenishment', icon: PackageX, text: `${plural(p.depositsToOrder, 'seña sin pedir', 'señas sin pedir')} al proveedor`, action: 'Pedir' });
+  }
+  if (p.depositsArrived) {
+    rows.push({ to: '/current-accounts?tab=deposits', icon: PackageCheck, text: `${plural(p.depositsArrived, 'seña llegó', 'señas llegaron')} y falta retirar`, action: 'Avisar' });
+  }
+  if (p.quotesToFollowUp) {
+    rows.push({ to: '/current-accounts?tab=overdue', icon: PhoneCall, text: `${plural(p.quotesToFollowUp, 'presupuesto', 'presupuestos')} sin respuesta hace 3 días o más`, action: 'Seguir' });
+  }
+  if (p.overdueDebt && p.overdueDebt.customers > 0) {
+    rows.push({
+      to: '/current-accounts?tab=aging',
+      icon: HandCoins,
+      text: `${plural(p.overdueDebt.customers, 'cliente debe', 'clientes deben')} ${formatPesos(p.overdueDebt.cents)} vencidos`,
+      action: 'Reclamar',
+    });
+  }
+  return (
+    <section className="rounded-xl border border-slate-200 bg-white">
+      <h2 className="px-5 pt-5 pb-3 text-base font-semibold text-slate-900">Para resolver</h2>
+      {rows.length === 0 ? (
+        <p className="px-5 pb-5 text-sm text-slate-500">Nada pendiente. Todo al día.</p>
+      ) : (
+        <ul className="divide-y divide-slate-100 border-t border-slate-100">
+          {rows.map((r) => (
+            <li key={r.text}>
+              <Link to={r.to} className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-slate-50">
+                <r.icon className="h-5 w-5 shrink-0 text-slate-500" />
+                <span className="flex-1 text-sm text-slate-800">{r.text}</span>
+                <span className="inline-flex items-center gap-1 text-xs font-semibold text-orange-600">
+                  {r.action}
+                  <ArrowRight className="h-3 w-3" />
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+};
+
+const TopProducts: React.FC<{ items: DashboardData['topProducts']; wide: boolean }> = ({ items, wide }) => (
+  <section className={`rounded-xl border border-slate-200 bg-white ${wide ? 'lg:col-span-2' : ''}`}>
+    <div className="px-5 pt-5 pb-3">
+      <h2 className="text-base font-semibold text-slate-900">Lo más vendido del mes</h2>
+      <p className="mt-0.5 text-xs text-slate-500">Últimos 30 días.</p>
+    </div>
+    {items.length === 0 ? (
+      <p className="px-5 pb-5 text-sm text-slate-500">Todavía no hay ventas en los últimos 30 días.</p>
+    ) : (
+      <ol className="divide-y divide-slate-100 border-t border-slate-100">
+        {items.map((p, i) => (
+          <li key={p.productId} className="flex items-center gap-3 px-5 py-2.5">
+            <span className="w-4 shrink-0 text-sm font-semibold text-slate-500 tabular">{i + 1}</span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm text-slate-900">{p.name}</span>
+              <span className="block text-xs text-slate-500">
+                <span className="font-mono">{p.sku}</span>
+                {` · ${p.salesCount} venta${p.salesCount === 1 ? '' : 's'}`}
+              </span>
+            </span>
+            <span className="shrink-0 text-right">
+              <span className="block text-sm font-semibold text-slate-900 tabular">{formatQty(p.quantity)} u.</span>
+              <span className={`block text-xs tabular ${p.stock <= 0 ? 'font-semibold text-rose-700' : 'text-slate-500'}`}>
+                {p.stock <= 0 ? 'Agotado' : `Quedan ${formatQty(p.stock)}`}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ol>
+    )}
+  </section>
+);

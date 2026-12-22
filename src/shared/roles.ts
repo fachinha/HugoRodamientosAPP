@@ -36,7 +36,7 @@ export const ROLE_PRESETS: Record<RolePreset, RolePresetDef> = {
     role: 'seller',
     jobRole: 'vendedor',
     maxDiscountPct: 10,
-    modules: ['pos', 'quotes', 'current-accounts', 'catalogs', 'products'],
+    modules: ['dashboard', 'pos', 'quotes', 'current-accounts', 'catalogs', 'products'],
   },
   caja: {
     label: 'Caja',
@@ -44,7 +44,7 @@ export const ROLE_PRESETS: Record<RolePreset, RolePresetDef> = {
     role: 'seller',
     jobRole: 'vendedor',
     maxDiscountPct: 10,
-    modules: ['pos', 'current-accounts', 'quotes'],
+    modules: ['dashboard', 'pos', 'current-accounts', 'quotes'],
   },
   encargado: {
     label: 'Encargado',

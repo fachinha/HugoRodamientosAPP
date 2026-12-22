@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { MoreMenu } from '../components/ui/MoreMenu';
 import { SearchField, searchButtonClass } from '../components/SearchField';
-import { useSearchParams } from 'react-router';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import {
   Truck,
   PackagePlus,
@@ -273,6 +273,45 @@ export const ReplenishmentPage: React.FC = () => {
       }`,
     });
   };
+
+  // Artículos elegidos en "Qué comprar" del Inicio: entran al pedido ya tildados y con la cantidad sugerida.
+  const location = useLocation();
+  const navigate = useNavigate();
+  const homeItemsLoaded = useRef(false);
+  useEffect(() => {
+    const wanted = (location.state as { orderItems?: { productId: number; sku: string; quantity: number }[] } | null)?.orderItems;
+    if (!wanted?.length || suppliers.length === 0 || homeItemsLoaded.current) return;
+    homeItemsLoaded.current = true;
+    (async () => {
+      const found = await Promise.all(
+        wanted.map(async (w) => {
+          try {
+            const res = await apiFetch<{ items: ReplenishmentCandidateItem[] }>(`/replenishment/lookup?q=${encodeURIComponent(w.sku)}`);
+            const item = (res.items || []).find((i) => i.productId === w.productId);
+            return item ? { ...item, suggestedOrderQty: w.quantity } : null;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      const ok = found.filter((i): i is ReplenishmentCandidateItem => i !== null);
+      // De atrás para adelante: cada uno se agrega arriba y así queda el orden del Inicio.
+      [...ok].reverse().forEach((i) => addItemToOrderBuilder(i));
+      // Manda la cantidad del Inicio, aunque el tablero ya tuviera otra propuesta para el mismo artículo.
+      setSelectionMap((prev) => {
+        const next = { ...prev };
+        for (const i of ok) if (next[i.key]) next[i.key] = { ...next[i.key], quantity: i.suggestedOrderQty };
+        return next;
+      });
+      const missing = wanted.filter((w) => !ok.some((i) => i.productId === w.productId)).map((w) => w.sku);
+      setPosFeedback(
+        missing.length > 0
+          ? { type: 'warn', text: `No se pudieron agregar al pedido: ${missing.join(', ')}. Buscalos acá arriba.` }
+          : { type: 'ok', text: `${ok.length} artículo${ok.length === 1 ? '' : 's'} del Inicio agregado${ok.length === 1 ? '' : 's'} al pedido. Revisá cantidades y proveedor.` },
+      );
+      navigate('/replenishment', { replace: true, state: null });
+    })();
+  }, [location.state, suppliers]);
 
   // Escaneo con lectora de código de barras o Enter en el buscador POS
   const handlePosSubmit = async (e: React.FormEvent) => {

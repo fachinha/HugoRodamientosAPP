@@ -132,7 +132,10 @@ export const PosPage: React.FC = () => {
   const [notes, setNotes] = useState<string>('');
 
   // Pestaña activa en POS: 'pos' (Mostrador) | 'cash_register' (Caja del Día / Seguimiento Diario)
-  const [activePosTab, setActivePosTab] = useState<'pos' | 'cash_register' | 'clients'>('pos');
+  const [activePosTab, setActivePosTab] = useState<'pos' | 'cash_register' | 'clients'>(() =>
+    // Desde el botón Caja del Inicio se abre directo en Caja del día.
+    new URLSearchParams(window.location.search).get('tab') === 'caja' ? 'cash_register' : 'pos',
+  );
 
   // Estado de Caja del Día (Seguimiento diario de facturación)
   const todayIsoDate = arTodayIso();

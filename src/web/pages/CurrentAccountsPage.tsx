@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { SearchField, searchButtonClass } from '../components/SearchField';
-import { useNavigate } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import {
   Users,
   Wallet,
@@ -82,10 +82,14 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
     navigate('/pos');
   };
   const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [cutoffOpen, setCutoffOpen] = useState(false);
   const [cutoffDocsOpen, setCutoffDocsOpen] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'clients' | 'overdue' | 'aging' | 'movements' | 'deposits'>('clients');
+  const [activeTab, setActiveTab] = useState<'clients' | 'overdue' | 'aging' | 'movements' | 'deposits'>(() => {
+    const t = embedded ? null : searchParams.get('tab');
+    return t === 'overdue' || t === 'aging' || t === 'movements' || t === 'deposits' ? t : 'clients';
+  });
 
   // Directorio unificado de Clientes y Seguimientos Atrasados
   const [loadingDirectory, setLoadingDirectory] = useState(true);
@@ -369,6 +373,15 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
     setRecAllocs({});
     setReceiptModalOpen(true);
   };
+
+  // Botón "Cobrar cuenta corriente" del Inicio: abre el recibo directo.
+  useEffect(() => {
+    if (embedded || searchParams.get('cobrar') !== '1') return;
+    handleOpenReceiptFor();
+    const next = new URLSearchParams(searchParams);
+    next.delete('cobrar');
+    setSearchParams(next, { replace: true });
+  }, [searchParams]);
 
   const handleOpenDepositFor = (c?: { id?: number | null; name: string; phone?: string | null }) => {
     setDepCustomerId(c?.id ?? null);
