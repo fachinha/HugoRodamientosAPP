@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { SearchField } from '../components/SearchField';
-import { useLocation, useSearchParams } from 'react-router';
+import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { StatStrip } from '../components/ui/StatStrip';
 import { MoreMenu } from '../components/ui/MoreMenu';
 import {
@@ -32,6 +32,9 @@ import {
   Archive,
   ArchiveRestore,
   ClipboardEdit,
+  HandCoins,
+  PackageCheck,
+  Undo2,
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS } from '../../shared/money';
@@ -47,10 +50,14 @@ import {
   buildWhatsAppQuoteMessage,
   buildMailtoQuoteUrl,
   isQuoteExpired,
+  DELIVER_QUOTE_KEY,
 } from '../../shared/quotes';
 import { QuoteEditorModal } from '../components/QuoteEditorModal';
 import { QuotePrintModal } from '../components/QuotePrintModal';
-import { sendsToChargingTerminal } from '../../shared/registerOrders';
+import { QuotePrepayModal } from '../components/QuotePrepayModal';
+import { SaleReversalModal } from '../components/SaleReversalModal';
+import type { SaleDetail } from '../../worker/services/sales.service';
+import { CHARGING_TERMINAL, sendsToChargingTerminal } from '../../shared/registerOrders';
 import {
   SupplierQuoteCalculator,
   type PreloadedCalculatedItem,
@@ -157,6 +164,50 @@ export const QuotesPage: React.FC = () => {
     }
   };
 
+  const navigate = useNavigate();
+  /** Caja 2 y Caja 3 no cobran: el pago adelantado y la entrega van a la Caja 1. */
+  const sendsToRegister = sendsToChargingTerminal(getTerminalId());
+  const [prepayQuote, setPrepayQuote] = useState<QuoteDetail | null>(null);
+  /** Venta de un presupuesto ya vendido que el cliente devuelve. */
+  const [returnSale, setReturnSale] = useState<SaleDetail | null>(null);
+
+  const handlePrepay = async (q: QuoteDetail) => {
+    if (!sendsToRegister) return setPrepayQuote(q);
+    try {
+      await apiFetch(`/quotes/${q.id}/send-to-register`, { method: 'POST', body: JSON.stringify({ from: getTerminalId(), mode: 'prepay' }) });
+      setRegisterMsg(`${q.quoteNumber} mandado a la ${CHARGING_TERMINAL} para que el cliente lo deje pagado.`);
+      fetchQuotes();
+    } catch (err: any) {
+      alert(err.message || 'No se pudo mandar a caja.');
+    }
+  };
+
+  /** El cliente retira lo que dejó pagado: sale la venta (y la factura) descontando lo pagado. */
+  const handleDeliver = async (q: QuoteDetail) => {
+    try {
+      if (!q.sentToRegisterAt) {
+        await apiFetch(`/quotes/${q.id}/send-to-register`, { method: 'POST', body: JSON.stringify({ from: getTerminalId() }) });
+      }
+      if (sendsToRegister) {
+        setRegisterMsg(`${q.quoteNumber} mandado a la ${CHARGING_TERMINAL} para entregarlo.`);
+        fetchQuotes();
+        return;
+      }
+      sessionStorage.setItem(DELIVER_QUOTE_KEY, String(q.id));
+      navigate('/pos');
+    } catch (err: any) {
+      alert(err.message || 'No se pudo abrir la entrega.');
+    }
+  };
+
+  const handleReturn = async (q: QuoteDetail) => {
+    try {
+      setReturnSale(await apiFetch<SaleDetail>(`/sales/${q.convertedSaleId}`));
+    } catch (err: any) {
+      alert(err.message || 'No se pudo abrir la venta.');
+    }
+  };
+
   const [archivingId, setArchivingId] = useState<number | null>(null);
   /** Archivar a mano (o devolver a la lista). Los vendidos se archivan solos. */
   const handleToggleArchive = async (q: QuoteDetail) => {
@@ -243,6 +294,18 @@ export const QuotesPage: React.FC = () => {
           setSearchParams(next, { replace: true });
         });
     }
+  }, [searchParams]);
+
+  // "Modificar" desde la ficha del cliente (?editar=ID).
+  useEffect(() => {
+    const editId = Number(searchParams.get('editar'));
+    if (!editId) return;
+    apiFetch<QuoteDetail>(`/quotes/${editId}`)
+      .then(handleOpenEditQuote)
+      .catch((err: any) => alert(err.message || 'No se pudo abrir el presupuesto.'));
+    const next = new URLSearchParams(searchParams);
+    next.delete('editar');
+    setSearchParams(next, { replace: true });
   }, [searchParams]);
 
   // Botón "Nuevo presupuesto" del Inicio.
@@ -635,6 +698,13 @@ export const QuotesPage: React.FC = () => {
                         <Check className="h-3 w-3" /> Venta #{q.convertedSaleId}
                       </span>
                     );
+                  } else if (q.prepaidCents) {
+                    statusBadge = (
+                      <span className="bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full font-bold text-[10px] inline-flex items-center gap-1">
+                        <HandCoins className="h-3 w-3" />
+                        {q.prepaidCents >= q.totalCents ? 'Pagado, falta entregar' : `Pagó ${formatARS(q.prepaidCents)}, falta entregar`}
+                      </span>
+                    );
                   } else if (expired) {
                     statusBadge = (
                       <span className="bg-rose-100 text-rose-800 px-2 py-0.5 rounded-full font-bold text-[10px] inline-flex items-center gap-1">
@@ -668,11 +738,11 @@ export const QuotesPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => handleOpenPrintQuote(q)}
-                          className="font-mono font-bold text-orange-600 hover:text-orange-700 hover:underline cursor-pointer block"
+                          className="font-mono font-bold text-orange-600 hover:text-orange-700 hover:underline cursor-pointer block whitespace-nowrap"
                         >
                           {q.quoteNumber}
                         </button>
-                        <span className="inline-block font-mono text-[10px] font-bold px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 mt-0.5">
+                        <span className="inline-block font-mono text-[10px] font-bold px-1.5 py-0.2 rounded bg-slate-100 text-slate-700 mt-0.5 whitespace-nowrap">
                           {q.trackingNumber || `SEG-${String(q.id).padStart(5, '0')}`}
                         </span>
                         <span className="block text-[10px] text-slate-400 mt-0.5">
@@ -805,7 +875,17 @@ export const QuotesPage: React.FC = () => {
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1">
                           {/* Lo que más se usa queda a la vista; el resto en el menú de la fila */}
-                          {q.status !== 'converted' && (
+                          {q.status !== 'converted' && !!q.prepaidCents && (!q.sentToRegisterAt || !sendsToRegister) ? (
+                            <button
+                              type="button"
+                              onClick={() => handleDeliver(q)}
+                              className="mr-1 inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer active:scale-96"
+                              title="El cliente vino a retirar lo que dejó pagado"
+                            >
+                              <PackageCheck className="h-3.5 w-3.5" />
+                              Entregar
+                            </button>
+                          ) : q.status !== 'converted' && (
                             <button
                               type="button"
                               onClick={() => handleSendToRegister(q)}
@@ -819,6 +899,17 @@ export const QuotesPage: React.FC = () => {
                             >
                               {sendingToRegister === q.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
                               {q.sentToRegisterAt ? 'En caja' : 'Mandar a caja'}
+                            </button>
+                          )}
+                          {q.status !== 'converted' && !q.prepaidCents && (
+                            <button
+                              type="button"
+                              onClick={() => handlePrepay(q)}
+                              className="rounded-lg p-1.5 text-slate-500 hover:bg-emerald-50 hover:text-emerald-700 cursor-pointer active:scale-96"
+                              title="Lo dejó pagado: paga ahora y retira cuando llega"
+                              aria-label="Lo dejó pagado"
+                            >
+                              <HandCoins className="h-4 w-4" />
                             </button>
                           )}
                           <button
@@ -843,8 +934,16 @@ export const QuotesPage: React.FC = () => {
                             items={[
                               { label: 'Registrar seguimiento', icon: ClipboardEdit, hint: 'Si se vendió, sigue o por qué no', onClick: () => handleOpenFollowUp(q) },
                               { label: 'Mandar por mail', icon: Mail, onClick: () => handleMailClick(q) },
-                              { label: 'Editar', icon: Edit2, onClick: () => handleOpenEditQuote(q), hidden: q.status === 'converted' },
-                              { label: 'Cobrar acá (pasar a venta)', icon: ShoppingCart, hint: 'Lo carga en el carrito de esta PC', onClick: () => handleStartConvert(q), hidden: q.status === 'converted' || sendsToChargingTerminal(getTerminalId()) },
+                              {
+                                label: 'Lo dejó pagado',
+                                icon: HandCoins,
+                                hint: sendsToRegister ? `Lo cobra la ${CHARGING_TERMINAL}; retira cuando llega` : 'Paga ahora y retira cuando llega',
+                                onClick: () => handlePrepay(q),
+                                hidden: q.status === 'converted' || !!q.prepaidCents,
+                              },
+                              { label: 'Editar', icon: Edit2, onClick: () => handleOpenEditQuote(q), hidden: q.status === 'converted' || !!q.prepaidCents },
+                              { label: 'Devolver artículos', icon: Undo2, hint: 'El cliente devuelve algo de lo que se llevó', onClick: () => handleReturn(q), hidden: q.status !== 'converted' || !q.convertedSaleId },
+                              { label: 'Cobrar acá (pasar a venta)', icon: ShoppingCart, hint: 'Lo carga en el carrito de esta PC', onClick: () => handleStartConvert(q), hidden: q.status === 'converted' || !!q.prepaidCents || sendsToRegister },
                               {
                                 label: q.archivedAt ? 'Devolver a la lista' : 'Archivar',
                                 icon: q.archivedAt ? ArchiveRestore : Archive,
@@ -913,6 +1012,31 @@ export const QuotesPage: React.FC = () => {
           setPrintOpen(true);
         }}
       />
+
+      {prepayQuote && (
+        <QuotePrepayModal
+          quote={prepayQuote}
+          onClose={() => setPrepayQuote(null)}
+          onDone={(q) => {
+            setPrepayQuote(null);
+            setRegisterMsg(`${q.quoteNumber} quedó pagado. Cuando venga a retirar, tocá "Entregar".`);
+            fetchQuotes(page);
+          }}
+        />
+      )}
+      {returnSale && (
+        <SaleReversalModal
+          sale={returnSale}
+          onClose={() => setReturnSale(null)}
+          onDone={(updated) => {
+            setReturnSale(null);
+            setRegisterMsg(
+              `Devolución de ${updated.saleNumber} registrada: ${formatARS(updated.refundedCents)}. Si tenía factura, emití la nota de crédito desde el ticket en Caja del día.`,
+            );
+            fetchQuotes(page);
+          }}
+        />
+      )}
 
       {/* Modal de Impresión / Comprobante Interno */}
       <QuotePrintModal

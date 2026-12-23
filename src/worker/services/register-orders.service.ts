@@ -12,6 +12,7 @@ import {
   type RegisterQueueItem,
 } from '../../shared/registerOrders';
 import { SalesService, type CreateSaleOptions } from './sales.service';
+import { AuthCodesService, type Authorization } from './auth-codes.service';
 
 interface StoredItem {
   productId: number | null;
@@ -36,19 +37,23 @@ export class RegisterOrdersService {
     const wanted = new Map<number, number>();
     for (const it of input.items) if (it.productId) wanted.set(it.productId, (wanted.get(it.productId) ?? 0) + it.quantity);
     const ids = [...wanted.keys()];
-    const products = new Map<number, { id: number; name: string; price_cents: number; stock: number; active: number }>();
+    const priceChanges: { productId: number; sku: string; name: string; listCents: number; usedCents: number }[] = [];
+    const products = new Map<number, { id: number; sku: string; name: string; price_cents: number; stock: number; active: number }>();
     if (ids.length > 0) {
       const rows = await db
-        .prepare(`SELECT id, name, price_cents, stock, active FROM products WHERE id IN (${ids.map(() => '?').join(',')})`)
+        .prepare(`SELECT id, sku, name, price_cents, stock, active FROM products WHERE id IN (${ids.map(() => '?').join(',')})`)
         .bind(...ids)
-        .all<{ id: number; name: string; price_cents: number; stock: number; active: number }>();
+        .all<{ id: number; sku: string; name: string; price_cents: number; stock: number; active: number }>();
       for (const p of rows.results ?? []) products.set(p.id, p);
     }
     for (const it of input.items) {
       if (!it.productId) continue;
       const p = products.get(it.productId);
       if (!p || p.active !== 1) throw Errors.badRequest(`"${it.name}" ya no está disponible en el catálogo.`);
-      if (p.price_cents !== it.unitPriceCents) {
+      if (p.price_cents !== it.unitPriceCents && it.priceOverride) {
+        if (it.unitPriceCents <= 0) throw Errors.badRequest(`Ingresá un precio mayor a $ 0 para "${p.name}".`);
+        priceChanges.push({ productId: p.id, sku: p.sku, name: p.name, listCents: p.price_cents, usedCents: it.unitPriceCents });
+      } else if (p.price_cents !== it.unitPriceCents) {
         throw Errors.conflict('PRICE_CHANGED', `El precio de "${p.name}" cambió. Sacalo del carrito y volvé a agregarlo.`, {
           productId: p.id,
           oldPriceCents: it.unitPriceCents,
@@ -69,6 +74,10 @@ export class RegisterOrdersService {
     if (input.discountCents > subtotalCents) throw Errors.badRequest('El descuento no puede superar el subtotal.');
     // El descuento se autoriza acá, con el tope de quien vende; la caja después lo respeta.
     const approval = await new SalesService(this.ctx).checkDiscount(input.discountCents, subtotalCents, input.discountApprovalToken);
+
+    const authCodes = new AuthCodesService(this.ctx);
+    let priceAuth: Authorization | null = null;
+    if (priceChanges.length > 0) priceAuth = await authCodes.authorize(input.authToken, 'cambiar un precio');
 
     const items: StoredItem[] = input.items.map((it) => ({
       productId: it.productId ?? null,
@@ -123,6 +132,22 @@ export class RegisterOrdersService {
     ];
     // La autorización del supervisor vale una sola vez: ya se usó en este pedido.
     if (approval) after.push(db.prepare('UPDATE discount_approvals SET expires_at = ? WHERE token_hash = ?').bind(now, approval.tokenHash));
+    if (priceAuth) {
+      after.push(
+        ...authCodes.recordStmts(
+          priceAuth,
+          priceChanges.map((p) => ({
+            kind: 'price' as const,
+            summary: `Pedido ${orderNumber} · ${p.name} (${p.sku})`,
+            productId: p.productId,
+            listPriceCents: p.listCents,
+            newPriceCents: p.usedCents,
+            refType: 'register_order' as const,
+            refId: id,
+          })),
+        ),
+      );
+    }
     await db.batch(after);
     return { id, orderNumber };
   }
@@ -144,7 +169,7 @@ export class RegisterOrdersService {
     for (let i = 0; i < ids.length; i += 90) {
       const chunk = ids.slice(i, i + 90);
       const res = await this.ctx.db
-        .prepare(`SELECT id, sku, name, brand, unit, stock, location, dimensions FROM products WHERE id IN (${chunk.map(() => '?').join(',')})`)
+        .prepare(`SELECT id, sku, name, brand, unit, stock, location, dimensions, supplier_name FROM products WHERE id IN (${chunk.map(() => '?').join(',')})`)
         .bind(...chunk)
         .all<any>();
       for (const p of res.results ?? []) products.set(p.id, p);
@@ -163,6 +188,8 @@ export class RegisterOrdersService {
         surchargeCents: 0,
         totalCents: r.subtotal_cents - r.discount_cents,
         isExpired: false,
+        prepaidCents: 0,
+        awaitingPrepay: false,
         sentAt: r.created_at,
         sentBy: [r.from_terminal, r.user_name].filter(Boolean).join(' · '),
         fiscal,
@@ -178,6 +205,7 @@ export class RegisterOrdersService {
             unitPriceCents: i.unitPriceCents,
             quantity: i.quantity,
             stock: p?.stock ?? 0,
+            supplierName: p?.supplier_name ?? null,
             location: p?.location ?? null,
             dimensions: p?.dimensions ?? null,
             manualReason: i.manualReason,

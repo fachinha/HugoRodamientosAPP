@@ -59,7 +59,11 @@ export class CurrentAccountsService {
 
   private async getNextMovementNumber(prefix: 'CMP' | 'REC'): Promise<string> {
     const row = await this.ctx.db
-      .prepare('SELECT MAX(id) as max_id FROM customer_account_movements')
+      // Los anulados también cuentan: su número no se vuelve a usar.
+      .prepare(
+        `SELECT MAX(COALESCE((SELECT MAX(id) FROM customer_account_movements), 0),
+                    COALESCE((SELECT MAX(movement_id) FROM account_movement_voids), 0)) AS max_id`,
+      )
       .first<{ max_id: number | null }>();
     const nextId = (row?.max_id || 0) + 1;
     return `${prefix}-${String(nextId).padStart(5, '0')}`;
@@ -358,7 +362,8 @@ export class CurrentAccountsService {
   async getMovementById(id: number): Promise<AccountMovementDetail | null> {
     const r = await this.ctx.db
       .prepare(
-        `SELECT m.*, u.display_name AS user_name
+        `SELECT m.*, u.display_name AS user_name,
+                (SELECT e.display_name FROM users e WHERE e.id = m.edited_by_user_id) AS edited_by_name
          FROM customer_account_movements m
          JOIN users u ON u.id = m.user_id
          WHERE m.id = ?`,
@@ -403,6 +408,9 @@ export class CurrentAccountsService {
       userId: r.user_id,
       userName: r.user_name || 'Mostrador',
       createdAt: r.created_at,
+      editedAt: r.edited_at ?? null,
+      editedByName: r.edited_by_name ?? null,
+      returnOfId: r.return_of_id ?? null,
     };
   }
 
@@ -423,7 +431,8 @@ export class CurrentAccountsService {
     const targetCustomer = query.customerName?.trim().toLowerCase() || null;
     const allRows = await this.ctx.db
       .prepare(
-        `SELECT m.*, u.display_name AS user_name
+        `SELECT m.*, u.display_name AS user_name,
+                (SELECT e.display_name FROM users e WHERE e.id = m.edited_by_user_id) AS edited_by_name
          FROM customer_account_movements m
          JOIN users u ON u.id = m.user_id
          ${targetCustomer ? 'WHERE lower(trim(m.customer_name)) = ?' : ''}
@@ -693,7 +702,13 @@ export class CurrentAccountsService {
              AND NOT EXISTS (SELECT 1 FROM customer_account_movements r WHERE r.movement_number = 'ANU-' || m.movement_number)`,
         )
         .all<any>(),
-      this.ctx.db.prepare(`SELECT movement_number FROM customer_account_movements WHERE movement_number LIKE 'GFE-%'`).all<any>(),
+      // Un comprobante que se anuló en el sistema no vuelve a entrar al repetir el corte.
+      this.ctx.db
+        .prepare(
+          `SELECT movement_number FROM customer_account_movements WHERE movement_number LIKE 'GFE-%'
+           UNION SELECT movement_number FROM account_movement_voids WHERE movement_number LIKE 'GFE-%'`,
+        )
+        .all<any>(),
     ]);
     const balances = new Map<string, number>((balRes.results || []).map((r) => [r.k, Number(r.b || 0)]));
     const migratedByKey = new Map<string, any[]>();
@@ -1031,7 +1046,8 @@ export class CurrentAccountsService {
   async getDepositById(id: number): Promise<CustomerDepositDetail | null> {
     const r = await this.ctx.db
       .prepare(
-        `SELECT d.*, u.display_name AS user_name
+        `SELECT d.*, u.display_name AS user_name,
+                (SELECT q.quote_number FROM quotes q WHERE q.id = d.quote_id) AS quote_number
          FROM customer_deposits d
          JOIN users u ON u.id = d.user_id
          WHERE d.id = ?`,
@@ -1070,6 +1086,8 @@ export class CurrentAccountsService {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       saleId: r.sale_id ?? null,
+      quoteId: r.quote_id ?? null,
+      quoteNumber: r.quote_number ?? null,
     };
   }
 
@@ -1084,6 +1102,9 @@ export class CurrentAccountsService {
     if (deposit.status === 'cancelled') throw Errors.badRequest(`La seña ${deposit.depositNumber} está anulada.`);
     if (deposit.status === 'delivered_and_settled') {
       throw Errors.badRequest(`La seña ${deposit.depositNumber} ya figura como entregada y saldada.`);
+    }
+    if (deposit.quoteId) {
+      throw Errors.badRequest(`La seña ${deposit.depositNumber} es del presupuesto ${deposit.quoteNumber}: entregalo desde Presupuestos.`);
     }
     const quotePrices = new Map<number, number>();
     if (deposit.productId && deposit.estimatedUnitPriceCents > 0) quotePrices.set(deposit.productId, deposit.estimatedUnitPriceCents);
@@ -1119,7 +1140,8 @@ export class CurrentAccountsService {
   }> {
     const rows = await this.ctx.db
       .prepare(
-        `SELECT d.*, u.display_name AS user_name
+        `SELECT d.*, u.display_name AS user_name,
+                (SELECT q.quote_number FROM quotes q WHERE q.id = d.quote_id) AS quote_number
          FROM customer_deposits d
          JOIN users u ON u.id = d.user_id
          ORDER BY d.created_at DESC, d.id DESC
@@ -1182,6 +1204,9 @@ export class CurrentAccountsService {
   async updateDepositStatus(id: number, input: DepositStatusUpdateInput): Promise<CustomerDepositDetail> {
     const existing = await this.getDepositById(id);
     if (!existing) throw Errors.notFound(`La seña #${id}`);
+    if (existing.quoteId && !existing.saleId && input.status === 'delivered_and_settled') {
+      throw Errors.badRequest(`Es del presupuesto ${existing.quoteNumber}: tocá "Entregar" en Presupuestos para que salga la venta y la factura.`);
+    }
 
     const now = nowIso();
     const newRemaining =
@@ -1247,6 +1272,8 @@ export class CurrentAccountsService {
       this.ctx.db
         .prepare(
           `SELECT q.*,
+                  (SELECT COALESCE(SUM(d.deposit_amount_cents), 0) FROM customer_deposits d
+                    WHERE d.quote_id = q.id AND d.sale_id IS NULL AND d.status NOT IN ('cancelled', 'delivered_and_settled')) AS prepaid_cents,
                   (SELECT GROUP_CONCAT(qi.quantity || 'x ' || qi.description, ', ') FROM quote_items qi WHERE qi.quote_id = q.id) AS items_summary
            FROM quotes q
            ORDER BY q.created_at DESC, q.id DESC`,
@@ -1340,7 +1367,7 @@ export class CurrentAccountsService {
         q.follow_up_status === 'not_viable';
 
       const isExpiredDate = Boolean(q.valid_until && q.valid_until < todayIso);
-      const isOverdueQuote = !isClosed && (daysElapsed >= 3 || isExpiredDate);
+      const isOverdueQuote = !isClosed && !q.prepaid_cents && (daysElapsed >= 3 || isExpiredDate);
 
       if (!isClosed) openQuotesTotal += 1;
 
@@ -1527,14 +1554,22 @@ export class CurrentAccountsService {
     const todayIso = arTodayIso();
     const nowMs = Date.now();
 
-    const [vehRes, movRes, quoteRes, depRes, salesRes] = await Promise.all([
+    const [voidRes, vehRes, movRes, quoteRes, depRes, salesRes] = await Promise.all([
+      this.ctx.db
+        .prepare(
+          `SELECT v.*, u.display_name AS user_name FROM account_movement_voids v JOIN users u ON u.id = v.user_id
+            WHERE v.customer_id = ? OR lower(trim(v.customer_name)) = lower(trim(?)) ORDER BY v.id DESC LIMIT 50`,
+        )
+        .bind(customerId, cust.name)
+        .all<any>(),
       this.ctx.db
         .prepare('SELECT id, brand, model, year, engine, plate FROM customer_vehicles WHERE customer_id = ? ORDER BY id DESC')
         .bind(customerId)
         .all<any>(),
       this.ctx.db
         .prepare(
-          `SELECT m.*, u.display_name AS user_name
+          `SELECT m.*, u.display_name AS user_name,
+                (SELECT e.display_name FROM users e WHERE e.id = m.edited_by_user_id) AS edited_by_name
            FROM customer_account_movements m
            JOIN users u ON u.id = m.user_id
            WHERE m.customer_id = ? OR lower(trim(m.customer_name)) = lower(trim(?))
@@ -1545,6 +1580,8 @@ export class CurrentAccountsService {
       this.ctx.db
         .prepare(
           `SELECT q.*,
+                  (SELECT COALESCE(SUM(d.deposit_amount_cents), 0) FROM customer_deposits d
+                    WHERE d.quote_id = q.id AND d.sale_id IS NULL AND d.status NOT IN ('cancelled', 'delivered_and_settled')) AS prepaid_cents,
                   (SELECT GROUP_CONCAT(qi.quantity || 'x ' || qi.description, ', ') FROM quote_items qi WHERE qi.quote_id = q.id) AS items_summary
            FROM quotes q
            WHERE q.customer_id = ? OR lower(trim(q.customer_name)) = lower(trim(?))
@@ -1554,7 +1591,8 @@ export class CurrentAccountsService {
         .all<any>(),
       this.ctx.db
         .prepare(
-          `SELECT d.*, u.display_name AS user_name
+          `SELECT d.*, u.display_name AS user_name,
+                (SELECT q.quote_number FROM quotes q WHERE q.id = d.quote_id) AS quote_number
            FROM customer_deposits d
            JOIN users u ON u.id = d.user_id
            WHERE d.customer_id = ? OR lower(trim(d.customer_name)) = lower(trim(?))
@@ -1608,7 +1646,8 @@ export class CurrentAccountsService {
         q.follow_up_status === 'accredited' ||
         q.follow_up_status === 'not_viable';
       const isExpired = Boolean(q.valid_until && q.valid_until < todayIso);
-      const isOverdueFollowUp = !isClosed && (daysElapsed >= 3 || isExpired);
+      // Lo que ya está pagado no hay que perseguirlo: se avisa cuando llega.
+      const isOverdueFollowUp = !isClosed && !q.prepaid_cents && (daysElapsed >= 3 || isExpired);
       if (isOverdueFollowUp) {
         overdueReasons.push(`Presupuesto ${q.quote_number} hace ${daysElapsed} día(s) sin confirmar retiro`);
       }
@@ -1625,6 +1664,8 @@ export class CurrentAccountsService {
         daysElapsed,
         isPendingPickup: !isClosed,
         isOverdueFollowUp,
+        prepaidCents: Number(q.prepaid_cents || 0),
+        convertedSaleId: q.converted_sale_id ?? null,
         vehicleSummary: vehParts.length > 0 ? vehParts.join(' · ') : null,
         itemsSummary: q.items_summary || 'Repuestos cotizados',
       };
@@ -1665,6 +1706,16 @@ export class CurrentAccountsService {
         plate: v.plate ?? null,
       })),
       accountMovements,
+      voidedMovements: (voidRes.results || []).map((v) => ({
+        id: v.id,
+        movementNumber: v.movement_number,
+        movementType: v.movement_type,
+        amountCents: v.amount_cents,
+        date: v.movement_date,
+        reason: v.reason,
+        userName: v.user_name,
+        voidedAt: v.created_at,
+      })),
       openDocuments: ledger.openDocuments,
       aging: ledger.aging,
       unappliedCents: ledger.unappliedCents,

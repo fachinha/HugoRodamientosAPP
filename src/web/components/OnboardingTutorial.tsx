@@ -17,6 +17,7 @@ import {
   UserCheck,
   GraduationCap,
   Link2,
+  KeyRound,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -35,8 +36,9 @@ const SLIDES: Slide[] = [
   { module: 'pos', icon: Link2, title: 'Artículos relacionados', body: 'Al agregar un repuesto, el sistema te sugiere lo que suele ir junto (por ejemplo, correa de distribución y kit, o pistón y aros) para que no se te pase ofrecerlo.' },
   { module: 'pos', icon: WifiOff, title: 'Si se corta internet', body: 'Seguís vendiendo: la venta se guarda en la PC y se sube sola cuando vuelve la conexión. Lo único que no se puede es vender en cuenta corriente.' },
   { module: 'pos', icon: Lock, title: 'Cierre de caja', body: 'Al terminar el turno entrá a Caja del Día, cargá el fondo inicial, los retiros y el efectivo contado, y tocá Cerrar caja. El sistema calcula la diferencia. El cierre queda pendiente hasta que el dueño o el encargado le dan el OK.' },
-  { module: 'quotes', icon: FileText, title: 'Presupuestos', body: 'Armá la cotización con los repuestos y el vehículo. Si cargás el mail del cliente, se le envía solo desde el mail del negocio al guardar.' },
-  { module: 'current-accounts', icon: Users, title: 'Clientes y cuentas corrientes', body: 'Ficha de cada cliente con su saldo, retiros a cuenta, recibos y señas de repuestos encargados.' },
+  { module: 'quotes', icon: FileText, title: 'Presupuestos', body: 'Armá la cotización con los repuestos y el vehículo. Si cargás el mail del cliente, se le envía solo desde el mail del negocio al guardar. Si el cliente paga antes de que llegue el repuesto, tocá "Lo dejó pagado"; cuando retira, "Entregar".' },
+  { module: 'pos', icon: KeyRound, title: 'Cambiar un precio', body: 'Si un precio está mal, tocá el lápiz al lado. Te pide un código que saca el encargado o el dueño desde Códigos. El mismo código sirve para corregir cuentas corrientes y registrar devoluciones.' },
+  { module: 'current-accounts', icon: Users, title: 'Clientes y cuentas corrientes', body: 'Ficha de cada cliente con su saldo, retiros a cuenta, recibos y señas de repuestos encargados. En los tres puntos de cada movimiento podés modificarlo, anularlo o registrar una devolución.' },
   { module: 'catalogs', icon: BookOpen, title: 'Catálogos técnicos', body: 'Buscá equivalencias y medidas en los catálogos de las marcas aunque el repuesto no esté cargado en el stock.' },
   { module: 'inventory', icon: Layers, title: 'Inventario y facturas de compra', body: 'Subí la factura del proveedor en PDF o foto: la IA lee los renglones, vos revisás y confirmás, y el stock y los costos se actualizan.' },
   { module: 'replenishment', icon: Truck, title: 'Pedidos a proveedores', body: 'Lista de faltantes y de lo vendido, comparador de proveedores con flete y demora, y actualización de precios con IA.' },

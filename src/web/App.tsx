@@ -19,6 +19,8 @@ import { InventoryPage } from './pages/InventoryPage';
 import { AlertsPage } from './pages/AlertsPage';
 import { MovementsPage } from './pages/MovementsPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { AuthCodesPage } from './pages/AuthCodesPage';
+import { canAuthorize } from '../shared/authCodes';
 import { LoginPage } from './pages/LoginPage';
 import { SetupPage } from './pages/SetupPage';
 import { apiFetch } from './api/client';
@@ -121,6 +123,7 @@ export const AppContent: React.FC = () => {
         <Route path="inventory" element={<ModuleGuard moduleKey="inventory"><InventoryPage /></ModuleGuard>} />
         <Route path="alerts" element={<ModuleGuard moduleKey="alerts"><AlertsPage /></ModuleGuard>} />
         <Route path="movements" element={<ModuleGuard moduleKey="movements"><MovementsPage /></ModuleGuard>} />
+        <Route path="codes" element={canAuthorize(user) ? <AuthCodesPage /> : <Navigate to="/" replace />} />
         <Route path="settings" element={<ModuleGuard moduleKey="settings"><SettingsPage /></ModuleGuard>} />
       </Route>
 

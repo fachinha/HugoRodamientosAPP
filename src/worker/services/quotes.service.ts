@@ -22,6 +22,25 @@ import {
 import { sendGmail, type GmailConfig } from '../lib/gmail';
 import { SalesService } from './sales.service';
 import type { SaleCreateInput } from '../../shared/schemas';
+import { AuthCodesService, type Authorization, type ChangeRecord } from './auth-codes.service';
+import { quoteUnitNetCents, sameNetPrice } from '../../shared/authCodes';
+import { appliedPrepaidCents, type QuotePrepayInput } from '../../shared/quotes';
+import { CHARGING_TERMINAL, sendsToChargingTerminal } from '../../shared/registerOrders';
+import { formatARS } from '../../shared/money';
+
+/** Precio que paga el cliente: a lo cotizado "+ IVA" se le suma el IVA del artículo. */
+function finalUnitCents(unitPriceCents: number, vatRate: number | null, includesTax: boolean): number {
+  return includesTax ? unitPriceCents : Math.round(unitPriceCents * (1 + (vatRate ?? 21) / 100));
+}
+
+/** Descuento sobre precios con IVA; sin descuento en el presupuesto, la diferencia es solo redondeo. */
+function grossDiscount(lineTotals: number[], totalCents: number, discountCents: number): number {
+  return discountCents > 0 ? Math.max(0, lineTotals.reduce((a, n) => a + n, 0) - totalCents) : 0;
+}
+
+/** Lo que el cliente dejó pagado de un presupuesto y todavía no retiró. */
+const PREPAID_SQL = `(SELECT COALESCE(SUM(d.deposit_amount_cents), 0) FROM customer_deposits d
+   WHERE d.quote_id = q.id AND d.sale_id IS NULL AND d.status NOT IN ('cancelled', 'delivered_and_settled'))`;
 import { arTodayIso } from '../../shared/time';
 
 export class QuotesService {
@@ -187,8 +206,56 @@ export class QuotesService {
   /**
    * Crea una nueva cotización / presupuesto.
    */
+  /**
+   * Artículos del catálogo con un precio distinto al de lista. Se compara sin IVA, así da igual si se cotizó
+   * con IVA incluido, "+ IVA" o sin IVA. Al editar, el precio que el presupuesto ya tenía no pide código de nuevo.
+   */
+  private async priceChanges(input: QuoteCreateInput, existing: QuoteDetail | null) {
+    const ids = [...new Set(input.items.map((i) => i.productId).filter((x): x is number => !!x))];
+    if (ids.length === 0) return [];
+    const products = new Map<number, { sku: string; name: string; price_cents: number; cost_cents: number | null; vat_rate: number }>();
+    for (let i = 0; i < ids.length; i += 90) {
+      const chunk = ids.slice(i, i + 90);
+      const rows = await this.ctx.db
+        .prepare(`SELECT id, sku, name, price_cents, cost_cents, vat_rate FROM products WHERE id IN (${chunk.map(() => '?').join(',')})`)
+        .bind(...chunk)
+        .all<any>();
+      for (const p of rows.results ?? []) products.set(p.id, p);
+    }
+    const out: { productId: number; sku: string; name: string; listCents: number; usedCents: number }[] = [];
+    for (const it of input.items) {
+      const p = it.productId ? products.get(it.productId) : undefined;
+      if (!it.productId || !p) continue;
+      const net = quoteUnitNetCents(it.unitPriceCents, it.vatRate ?? 21, input.includesTax);
+      if (sameNetPrice(net, quoteUnitNetCents(p.price_cents, p.vat_rate ?? 21, true))) continue;
+      if (it.fromComparator && net >= (p.cost_cents ?? 0)) continue;
+      const already = existing?.items.some(
+        (e) => e.productId === it.productId && sameNetPrice(net, quoteUnitNetCents(e.unitPriceCents, e.vatRate, existing.includesTax)),
+      );
+      if (already) continue;
+      // Se guarda como precio final para compararlo con la lista.
+      out.push({ productId: it.productId, sku: p.sku, name: p.name, listCents: p.price_cents, usedCents: Math.round(net * (1 + (p.vat_rate ?? 21) / 100)) });
+    }
+    return out;
+  }
+
+  private priceRecords(quoteId: number, quoteNumber: string, changes: Awaited<ReturnType<QuotesService['priceChanges']>>): ChangeRecord[] {
+    return changes.map((p) => ({
+      kind: 'price',
+      summary: `Presupuesto ${quoteNumber} · ${p.name} (${p.sku})`,
+      productId: p.productId,
+      listPriceCents: p.listCents,
+      newPriceCents: p.usedCents,
+      refType: 'quote',
+      refId: quoteId,
+    }));
+  }
+
   async createQuote(input: QuoteCreateInput): Promise<QuoteDetail> {
     this.enforceUserDiscountLimit(input.items);
+    const authCodes = new AuthCodesService(this.ctx);
+    const changes = await this.priceChanges(input, null);
+    const priceAuth: Authorization | null = changes.length > 0 ? await authCodes.authorize(input.authToken, 'cambiar un precio') : null;
     const now = nowIso();
     const quoteNumber = await this.getNextQuoteNumber();
     const resolvedCustomerId = await this.resolveOrCreateCustomer(input, now);
@@ -293,6 +360,7 @@ export class QuotesService {
         totalCents,
       }),
     );
+    if (priceAuth) itemStmts.push(...authCodes.recordStmts(priceAuth, this.priceRecords(quoteId, quoteNumber, changes)));
 
     await this.ctx.db.batch(itemStmts);
 
@@ -312,7 +380,16 @@ export class QuotesService {
       throw Errors.badRequest('No se puede modificar una cotización que ya fue convertida a venta.');
     }
 
+    if (existing.prepaidCents) {
+      throw Errors.badRequest(
+        `El cliente ya dejó ${formatARS(existing.prepaidCents)} por ${existing.quoteNumber}: no se puede modificar. Si hay que cambiarlo, anulá las señas en Clientes y hacelo de nuevo.`,
+      );
+    }
+
     this.enforceUserDiscountLimit(input.items);
+    const authCodes = new AuthCodesService(this.ctx);
+    const changes = await this.priceChanges(input, existing);
+    const priceAuth: Authorization | null = changes.length > 0 ? await authCodes.authorize(input.authToken, 'cambiar un precio') : null;
 
     const now = nowIso();
     const resolvedCustomerId = await this.resolveOrCreateCustomer(input, now);
@@ -414,6 +491,7 @@ export class QuotesService {
         status: newStatus,
       }),
     );
+    if (priceAuth) stmts.push(...authCodes.recordStmts(priceAuth, this.priceRecords(id, existing.quoteNumber, changes)));
 
     await this.ctx.db.batch(stmts);
 
@@ -476,7 +554,7 @@ export class QuotesService {
   async getQuoteById(id: number): Promise<QuoteDetail | null> {
     const q = await this.ctx.db
       .prepare(
-        `SELECT q.*, u.display_name as user_name
+        `SELECT q.*, u.display_name as user_name, ${PREPAID_SQL} AS prepaid_cents
          FROM quotes q
          JOIN users u ON u.id = q.user_id
          WHERE q.id = ?
@@ -557,6 +635,8 @@ export class QuotesService {
       createdAt: q.created_at,
       emailSentAt: q.email_sent_at ?? null,
       sentToRegisterAt: q.sent_to_register_at ?? null,
+      registerMode: q.register_mode ?? null,
+      prepaidCents: q.prepaid_cents ?? 0,
       archivedAt: q.archived_at ?? null,
       emailSentTo: q.email_sent_to ?? null,
       emailError: q.email_error ?? null,
@@ -808,7 +888,7 @@ export class QuotesService {
     // Registros de la página
     const rows = await this.ctx.db
       .prepare(
-        `SELECT q.*, u.display_name as user_name
+        `SELECT q.*, u.display_name as user_name, ${PREPAID_SQL} AS prepaid_cents
          FROM quotes q
          JOIN users u ON u.id = q.user_id
          WHERE ${whereSql}
@@ -915,6 +995,8 @@ export class QuotesService {
       createdAt: q.created_at,
       emailSentAt: q.email_sent_at ?? null,
       sentToRegisterAt: q.sent_to_register_at ?? null,
+      registerMode: q.register_mode ?? null,
+      prepaidCents: q.prepaid_cents ?? 0,
       archivedAt: q.archived_at ?? null,
       emailSentTo: q.email_sent_to ?? null,
       emailError: q.email_error ?? null,
@@ -946,17 +1028,18 @@ export class QuotesService {
    * Convierte una cotización aceptada en una venta de mostrador con descuento de stock.
    */
   /** "Mandar a caja": el presupuesto aparece arriba del POS de la caja para cobrarlo. */
-  async sendToRegister(id: number, from: string | null) {
+  async sendToRegister(id: number, from: string | null, mode: 'charge' | 'prepay' = 'charge') {
     const quote = await this.getQuoteById(id);
     if (!quote) throw Errors.notFound('El presupuesto');
     if (quote.status === 'converted') throw Errors.badRequest(`El presupuesto ${quote.quoteNumber} ya se cobró.`);
     if (quote.items.length === 0) throw Errors.badRequest('El presupuesto no tiene artículos.');
+    if (mode === 'prepay' && quote.prepaidCents) throw Errors.badRequest(`El cliente ya dejó pagado ${quote.quoteNumber}.`);
     const by = [this.ctx.user.displayName, from].filter(Boolean).join(' · ').slice(0, 80);
     await this.ctx.db.batch([
       this.ctx.db
-        .prepare('UPDATE quotes SET sent_to_register_at = ?, sent_to_register_by = ?, updated_at = ? WHERE id = ?')
-        .bind(nowIso(), by || null, nowIso(), id),
-      auditStmt(this.ctx, 'quote.send_to_register', 'quotes', id, { quoteNumber: quote.quoteNumber, from }),
+        .prepare('UPDATE quotes SET sent_to_register_at = ?, sent_to_register_by = ?, register_mode = ?, updated_at = ? WHERE id = ?')
+        .bind(nowIso(), by || null, mode === 'prepay' ? 'prepay' : null, nowIso(), id),
+      auditStmt(this.ctx, 'quote.send_to_register', 'quotes', id, { quoteNumber: quote.quoteNumber, from, mode }),
     ]);
     return { ok: true, quoteNumber: quote.quoteNumber };
   }
@@ -976,7 +1059,7 @@ export class QuotesService {
 
   async removeFromRegister(id: number) {
     await this.ctx.db.batch([
-      this.ctx.db.prepare('UPDATE quotes SET sent_to_register_at = NULL, sent_to_register_by = NULL WHERE id = ?').bind(id),
+      this.ctx.db.prepare('UPDATE quotes SET sent_to_register_at = NULL, sent_to_register_by = NULL, register_mode = NULL WHERE id = ?').bind(id),
       auditStmt(this.ctx, 'quote.remove_from_register', 'quotes', id, null),
     ]);
     return { ok: true };
@@ -990,7 +1073,8 @@ export class QuotesService {
           .prepare(
             `SELECT q.id, q.quote_number, q.customer_name, q.customer_id, q.customer_cuit, q.vehicle_plate,
                     q.discount_cents, q.tax_cents, q.total_cents, q.includes_tax, q.valid_until, q.status,
-                    q.sent_to_register_at, q.sent_to_register_by, u.display_name AS user_name
+                    q.sent_to_register_at, q.sent_to_register_by, q.register_mode, u.display_name AS user_name,
+                    ${PREPAID_SQL} AS prepaid_cents
                FROM quotes q JOIN users u ON u.id = q.user_id
               WHERE q.sent_to_register_at IS NOT NULL AND q.status <> 'converted'
               ORDER BY q.sent_to_register_at ASC
@@ -1005,7 +1089,7 @@ export class QuotesService {
         await this.ctx.db
           .prepare(
             `SELECT qi.quote_id, qi.product_id, qi.sku, qi.description, qi.brand, qi.unit_price_cents, qi.quantity,
-                    p.unit, p.stock, p.location, p.dimensions, p.name AS product_name, p.sku AS product_sku
+                    qi.vat_rate, p.unit, p.stock, p.location, p.dimensions, p.supplier_name, p.name AS product_name, p.sku AS product_sku
                FROM quote_items qi LEFT JOIN products p ON p.id = qi.product_id
               WHERE qi.quote_id IN (${ids.map(() => '?').join(',')})
               ORDER BY qi.sort_order ASC, qi.id ASC`,
@@ -1024,11 +1108,16 @@ export class QuotesService {
         customerId: (r.customer_id as number | null) ?? null,
         customerCuit: (r.customer_cuit as string | null) ?? null,
         vehiclePlate: (r.vehicle_plate as string | null) ?? null,
-        discountCents: r.discount_cents as number,
-        // Cotizado "+ IVA": el IVA se cobra como recargo, igual que al convertir el presupuesto.
-        surchargeCents: r.includes_tax ? 0 : (r.tax_cents as number),
+        // Cotizado "+ IVA": los precios van con el IVA sumado, así se cobra el total del presupuesto.
+        discountCents: r.includes_tax
+          ? (r.discount_cents as number)
+          : grossDiscount(items.filter((i) => i.quote_id === r.id).map((i) => finalUnitCents(i.unit_price_cents, i.vat_rate, false) * i.quantity), r.total_cents, r.discount_cents),
+        surchargeCents: 0,
         totalCents: r.total_cents as number,
-        isExpired: isQuoteExpired(r.valid_until),
+        // Lo que ya está pagado se entrega al precio que se pagó, aunque el presupuesto haya vencido.
+        isExpired: !r.prepaid_cents && isQuoteExpired(r.valid_until),
+        prepaidCents: r.prepaid_cents as number,
+        awaitingPrepay: r.register_mode === 'prepay' && !r.prepaid_cents,
         sentAt: r.sent_to_register_at as string,
         sentBy: (r.sent_to_register_by as string | null) ?? (r.user_name as string),
         lines: items
@@ -1039,7 +1128,8 @@ export class QuotesService {
             name: (i.product_name ?? i.description) as string,
             brand: (i.brand as string | null) ?? null,
             unit: (i.unit as string | null) ?? 'unidad',
-            unitPriceCents: i.unit_price_cents as number,
+            unitPriceCents: finalUnitCents(i.unit_price_cents, i.vat_rate, !!r.includes_tax),
+            supplierName: (i.supplier_name as string | null) ?? null,
             quantity: i.quantity as number,
             stock: (i.stock as number | null) ?? 0,
             location: (i.location as string | null) ?? null,
@@ -1058,12 +1148,133 @@ export class QuotesService {
     if (!quote) throw Errors.notFound('El presupuesto');
     if (quote.status === 'converted') return { quote, alreadySaleId: quote.convertedSaleId, options: {} };
     const quotePrices = new Map<number, number>();
-    if (!quote.isExpired) for (const it of quote.items) if (it.productId) quotePrices.set(it.productId, it.unitPriceCents);
+    const honor = !quote.isExpired || !!quote.prepaidCents;
+    if (honor) for (const it of quote.items) if (it.productId) quotePrices.set(it.productId, finalUnitCents(it.unitPriceCents, it.vatRate, quote.includesTax));
+    const quoteDiscountCents = quote.includesTax
+      ? quote.discountCents
+      : grossDiscount(quote.items.map((i) => finalUnitCents(i.unitPriceCents, i.vatRate, false) * i.quantity), quote.totalCents, quote.discountCents);
     return {
       quote,
       alreadySaleId: null as number | null,
-      options: quote.isExpired ? {} : { quotePrices, quoteDiscountCents: quote.discountCents },
+      options: honor ? { quotePrices, quoteDiscountCents } : {},
     };
+  }
+
+  /**
+   * "Lo dejó pagado": la plata entra hoy y la mercadería se entrega cuando llega. Cada renglón queda como seña
+   * (así aparece para pedir al proveedor y suma en la caja de hoy); lo que ya está en el local no se vuelve a pedir.
+   */
+  async prepay(id: number, input: QuotePrepayInput): Promise<QuoteDetail> {
+    if (sendsToChargingTerminal(input.terminalId)) {
+      throw Errors.badRequest(`Los pagos se cobran en la ${CHARGING_TERMINAL}: mandá el presupuesto a la caja.`, 'SEND_TO_CHARGING_TERMINAL');
+    }
+    const quote = await this.getQuoteById(id);
+    if (!quote) throw Errors.notFound('El presupuesto');
+    if (quote.status === 'converted') throw Errors.badRequest(`El presupuesto ${quote.quoteNumber} ya se cobró.`);
+    if (quote.prepaidCents) throw Errors.badRequest(`El cliente ya dejó ${formatARS(quote.prepaidCents)} por ${quote.quoteNumber}.`);
+    if (input.amountCents > quote.totalCents) {
+      throw Errors.badRequest(`El presupuesto es de ${formatARS(quote.totalCents)}: no se puede cargar un pago mayor.`);
+    }
+
+    // Total de cada renglón como lo paga el cliente (con el IVA, si se cotizó aparte).
+    const lines = quote.items
+      .map((it) => ({ it, total: quote.includesTax ? it.lineTotalCents : Math.round(it.lineTotalCents * (1 + it.vatRate / 100)) }))
+      .filter((l) => l.total > 0);
+    const sum = lines.reduce((a, l) => a + l.total, 0);
+    if (sum <= 0) throw Errors.badRequest('El presupuesto no tiene precios: completalos antes de cobrarlo.');
+
+    const ids = [...new Set(lines.map((l) => l.it.productId).filter((x): x is number => !!x))];
+    const products = new Map<number, { stock: number; supplier_name: string | null }>();
+    for (let i = 0; i < ids.length; i += 90) {
+      const chunk = ids.slice(i, i + 90);
+      const rows = await this.ctx.db
+        .prepare(`SELECT id, stock, supplier_name FROM products WHERE id IN (${chunk.map(() => '?').join(',')})`)
+        .bind(...chunk)
+        .all<any>();
+      for (const p of rows.results ?? []) products.set(p.id, p);
+    }
+    const last = await this.ctx.db.prepare('SELECT MAX(id) AS n FROM customer_deposits').first<{ n: number | null }>();
+    const now = nowIso();
+    const stmts: D1PreparedStatement[] = [];
+    let cumulative = 0;
+    let assigned = 0;
+    lines.forEach(({ it, total }) => {
+      // Reparto proporcional acumulado: la suma de las partes da exacto lo que pagó.
+      cumulative += total;
+      const upTo = Math.round((input.amountCents * cumulative) / sum);
+      const paid = upTo - assigned;
+      assigned = upTo;
+      if (paid <= 0) return;
+      const p = it.productId ? products.get(it.productId) : undefined;
+      stmts.push(
+        this.ctx.db
+          .prepare(
+            `INSERT INTO customer_deposits (
+              deposit_number, customer_id, customer_name, customer_phone, product_id, product_sku, product_description, brand,
+              supplier_name, quantity, estimated_unit_price_cents, estimated_total_cents, deposit_amount_cents, remaining_balance_cents,
+              payment_format, payment_reference, estimated_arrival_date, status, notes, user_id, created_at, updated_at, quote_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            `SEN-${String((last?.n ?? 0) + stmts.length + 1).padStart(5, '0')}`,
+            quote.customerId ?? null,
+            quote.customerName,
+            quote.customerPhone,
+            it.productId,
+            it.sku,
+            it.description,
+            it.brand,
+            p?.supplier_name?.slice(0, 120) ?? null,
+            it.quantity,
+            Math.round(total / it.quantity),
+            total,
+            paid,
+            Math.max(0, total - paid),
+            input.paymentFormat,
+            input.paymentReference || null,
+            input.estimatedArrivalDate || null,
+            p && p.stock >= it.quantity ? 'arrived_in_store' : 'pending_order',
+            `Presupuesto ${quote.quoteNumber}`,
+            this.ctx.user.id,
+            now,
+            now,
+            id,
+          ),
+      );
+    });
+    stmts.push(
+      this.ctx.db
+        .prepare(
+          `UPDATE quotes SET status = 'accepted', follow_up_status = 'following', archived_at = NULL,
+                  sent_to_register_at = NULL, sent_to_register_by = NULL, register_mode = NULL, updated_at = ? WHERE id = ?`,
+        )
+        .bind(now, id),
+      auditStmt(this.ctx, 'quote.prepaid', 'quotes', id, {
+        quoteNumber: quote.quoteNumber,
+        amountCents: input.amountCents,
+        totalCents: quote.totalCents,
+        paymentFormat: input.paymentFormat,
+      }),
+    );
+    await this.ctx.db.batch(stmts);
+    return (await this.getQuoteById(id))!;
+  }
+
+  /** Entrega de un presupuesto pagado: las señas quedan entregadas con esa venta y se descuenta lo pagado. */
+  async markPrepaidDelivered(id: number, saleId: number, saleTotalCents: number, prepaidCents: number): Promise<number> {
+    const applied = appliedPrepaidCents(prepaidCents, saleTotalCents);
+    const now = nowIso();
+    await this.ctx.db.batch([
+      this.ctx.db
+        .prepare(
+          `UPDATE customer_deposits SET status = 'delivered_and_settled', sale_id = ?, remaining_balance_cents = 0, updated_at = ?
+            WHERE quote_id = ? AND sale_id IS NULL AND status <> 'cancelled'`,
+        )
+        .bind(saleId, now, id),
+      this.ctx.db.prepare('UPDATE sales SET deposit_applied_cents = ? WHERE id = ?').bind(applied, saleId),
+      auditStmt(this.ctx, 'quote.prepaid_delivered', 'quotes', id, { saleId, appliedCents: applied }),
+    ]);
+    return applied;
   }
 
   /** Marca el presupuesto como cobrado en caja con esa venta. */
@@ -1089,6 +1300,9 @@ export class QuotesService {
 
     if (quote.status === 'converted') {
       throw Errors.badRequest(`Esta cotización ya fue convertida a la venta #${quote.convertedSaleId}.`);
+    }
+    if (quote.prepaidCents) {
+      throw Errors.badRequest(`${quote.quoteNumber} ya está pagado: usá "Entregar" para no cobrarlo de nuevo.`);
     }
 
     const now = nowIso();

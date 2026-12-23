@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, Loader2, Undo2 } from 'lucide-react';
 import { apiFetch } from '../api/client';
+import { useAuthCode } from '../lib/authCode';
 import { formatARS } from '../../shared/money';
 import type { SaleDetail } from '../../worker/services/sales.service';
 
@@ -18,6 +19,7 @@ export const SaleReversalModal: React.FC<{
   const [reason, setReason] = useState('');
   const [qty, setQty] = useState<Record<number, number>>({});
   const [restock, setRestock] = useState<Record<number, boolean>>({});
+  const auth = useAuthCode();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Clave fija por apertura del modal: un doble clic no registra dos veces.
@@ -41,20 +43,18 @@ export const SaleReversalModal: React.FC<{
     }
     setBusy(true);
     try {
-      const updated =
-        mode === 'void'
-          ? await apiFetch<SaleDetail>(`/sales/${sale.id}/void`, {
-              method: 'POST',
-              body: JSON.stringify({ idempotencyKey: opKey, reason: reason.trim() }),
-            })
-          : await apiFetch<SaleDetail>(`/sales/${sale.id}/returns`, {
-              method: 'POST',
-              body: JSON.stringify({
-                idempotencyKey: opKey,
-                reason: reason.trim(),
-                items: selected.map((x) => ({ saleItemId: x.it.id, quantity: x.q, restock: restock[x.it.id] ?? true })),
-              }),
-            });
+      const body = {
+        idempotencyKey: opKey,
+        reason: reason.trim(),
+        items: mode === 'void' ? undefined : selected.map((x) => ({ saleItemId: x.it.id, quantity: x.q, restock: restock[x.it.id] ?? true })),
+      };
+      const updated = await auth.run('anular o devolver una venta', (authToken) =>
+        apiFetch<SaleDetail>(`/sales/${sale.id}/${mode === 'void' ? 'void' : 'returns'}`, {
+          method: 'POST',
+          body: JSON.stringify({ ...body, authToken }),
+        }),
+      );
+      auth.spend();
       onDone(updated);
     } catch (err: any) {
       setError(err?.message || 'No se pudo registrar.');
@@ -164,6 +164,7 @@ export const SaleReversalModal: React.FC<{
           </button>
         </div>
       </form>
+      {auth.dialog}
     </div>
   );
 };

@@ -2,6 +2,7 @@
  * Esquemas de validación compartidos (cliente y servidor). El servidor es la autoridad final.
  */
 import { z } from 'zod';
+import { authTokenField } from './authCodes';
 import { CODE_PATTERN } from './barcode';
 
 const MAX_MONEY_CENTS = 1_000_000_000_00; // $ 1.000.000.000,00
@@ -296,6 +297,8 @@ export const saleCreateSchema = z
     supervisorAuthorizedBy: optionalText(80, 'Supervisor que autoriza'),
     /** Autorización de descuento emitida por POST /sales/discount-approval. */
     discountApprovalToken: z.string().trim().min(10).max(120).nullish(),
+    /** Permiso para cambiar precios, dado con un código del encargado o del dueño. */
+    authToken: authTokenField,
     notes: optionalText(500, 'La nota'),
     /** PC de cobro ("Caja 1", "PC-3A7F"...). */
     terminalId: z.string().trim().min(1).max(40).nullish(),
@@ -317,6 +320,8 @@ export const saleCreateSchema = z
           manualReason: optionalText(300, 'El motivo de carga manual'),
           quantity: qty('La cantidad', 1),
           expectedUnitPriceCents: cents('El precio'),
+          /** El precio se cambió a mano (necesita autorización); sin esto, una diferencia es un precio viejo. */
+          priceOverride: z.boolean().optional(),
         }),
       )
       .min(1, 'La venta no tiene artículos')
@@ -402,6 +407,7 @@ export const saleReturnSchema = z.object({
     )
     .min(1, 'Indicá al menos un artículo a devolver')
     .max(100),
+  authToken: authTokenField,
 });
 
 export const saleAddItemsSchema = z.object({
@@ -414,6 +420,7 @@ export const saleAddItemsSchema = z.object({
 export const saleVoidSchema = z.object({
   idempotencyKey: idempotencyKeySchema,
   reason: trimmed(3, 500, 'El motivo'),
+  authToken: authTokenField,
 });
 
 export const saleListQuerySchema = z.object({

@@ -4,7 +4,7 @@ import type { AppEnv, ServiceContext } from '../env';
 import { requireAuth, requireAdmin, requireModule, getClientIp } from '../middleware/auth';
 import { ProductsService } from '../services/products.service';
 import { StockService } from '../services/stock.service';
-import { SalesService } from '../services/sales.service';
+import { SalesService, isCurrentAccountMethod, type SaleDetail } from '../services/sales.service';
 import { AlertsService } from '../services/alerts.service';
 import { DashboardService } from '../services/dashboard.service';
 import { SettingsService } from '../services/settings.service';
@@ -14,6 +14,12 @@ import { costSheetImportSchema } from '../../shared/costSheetImport';
 import { LegacyHistoryService } from '../services/legacy-history.service';
 import { legacyHistoryImportSchema } from '../../shared/legacyHistoryImport';
 import { InvoicesService } from '../services/invoices.service';
+import { AuthCodesService } from '../services/auth-codes.service';
+import { AccountEditsService } from '../services/account-edits.service';
+import { authCodeCreateSchema, authCodeRedeemSchema } from '../../shared/authCodes';
+import { accountMovementReturnSchema, accountMovementUpdateSchema, accountMovementVoidSchema } from '../../shared/accountEdits';
+import { quotePrepaySchema } from '../../shared/quotes';
+import { canUseModule } from '../../shared/roles';
 import { AppError, Errors, parseOrThrow } from '../lib/errors';
 import { invalidateReadCache, invalidatePersistentCache } from '../lib/cache';
 import { resolveOpenAiConfig, maskApiKey } from '../lib/openai';
@@ -408,11 +414,22 @@ apiRoutes.post('/sales', async (c) => {
     if (existing && existing.idempotencyKey === body.idempotencyKey) return c.json(existing, 201);
     throw Errors.badRequest(`El presupuesto ${charge.quote.quoteNumber} ya se cobró en la venta ${existing?.saleNumber ?? ''}.`);
   }
+  const prepaidCents = charge.quote.prepaidCents ?? 0;
+  if (prepaidCents > 0) {
+    const pm = await ctx.db.prepare('SELECT name FROM payment_methods WHERE id = ?').bind(body.paymentMethodId).first<{ name: string }>();
+    if (isCurrentAccountMethod(pm?.name)) {
+      throw Errors.badRequest('Lo que resta de un presupuesto ya pagado no se carga en Cuenta Corriente: cobralo con otro medio de pago.');
+    }
+  }
   const sale = await service.createSale(
     { ...body, notes: [body.notes, `Presupuesto ${charge.quote.quoteNumber}`].filter(Boolean).join(' · ') },
     charge.options,
   );
   await quotes.markChargedAtRegister(body.quoteId, sale.id);
+  if (prepaidCents > 0) {
+    const applied = await quotes.markPrepaidDelivered(body.quoteId, sale.id, sale.totalCents, prepaidCents);
+    return c.json({ ...sale, depositAppliedCents: applied }, 201);
+  }
   return c.json(sale, 201);
 });
 
@@ -531,7 +548,8 @@ apiRoutes.post('/sales/:id/arca/invoice', async (c) => {
   return c.json(await createArca(c).emitInvoice(id, body), 201);
 });
 
-apiRoutes.post('/sales/:id/arca/credit-note', requireModule('inventory'), async (c) => {
+// Solo acredita lo que ya se anuló o devolvió (con su permiso), así que no necesita otro.
+apiRoutes.post('/sales/:id/arca/credit-note', async (c) => {
   const id = Number(c.req.param('id'));
   return c.json(await createArca(c).emitCreditNote(id), 201);
 });
@@ -542,12 +560,23 @@ apiRoutes.post('/sales/discount-approval', async (c) => {
   return c.json(await service.approveDiscount(body));
 });
 
-apiRoutes.post('/sales/:id/void', requireModule('inventory'), async (c) => {
+/** Anular o devolver una venta: quien maneja inventario lo hace directo; el resto, con un código. */
+async function reverseSale(ctx: ServiceContext, saleId: number, reason: string, token: string | null | undefined, run: (s: SalesService) => Promise<SaleDetail>) {
+  const codes = new AuthCodesService(ctx);
+  const auth = canUseModule(ctx.user, 'inventory') ? null : await codes.authorize(token, 'anular o devolver una venta');
+  const sale = await run(new SalesService(ctx));
+  if (auth) {
+    await ctx.db.batch(
+      codes.recordStmts(auth, [{ kind: 'sale_reversal', summary: `Venta ${sale.saleNumber}: ${reason}`, refType: 'sale', refId: saleId }]),
+    );
+  }
+  return sale;
+}
+
+apiRoutes.post('/sales/:id/void', async (c) => {
   const id = Number(c.req.param('id'));
   const body = parseOrThrow(saleVoidSchema, await c.req.json());
-  const service = new SalesService(createCtx(c));
-  const sale = await service.voidSale(id, body.idempotencyKey, body.reason);
-  return c.json(sale);
+  return c.json(await reverseSale(createCtx(c), id, body.reason, body.authToken, (s) => s.voidSale(id, body.idempotencyKey, body.reason)));
 });
 
 apiRoutes.post('/sales/:id/add-items', requireModule('inventory'), async (c) => {
@@ -558,12 +587,12 @@ apiRoutes.post('/sales/:id/add-items', requireModule('inventory'), async (c) => 
   return c.json(sale, 201);
 });
 
-apiRoutes.post('/sales/:id/returns', requireModule('inventory'), async (c) => {
+apiRoutes.post('/sales/:id/returns', async (c) => {
   const id = Number(c.req.param('id'));
   const body = parseOrThrow(saleReturnSchema, await c.req.json());
-  const service = new SalesService(createCtx(c));
-  const sale = await service.returnItems(id, body.idempotencyKey, body.reason, body.items);
-  return c.json(sale);
+  return c.json(
+    await reverseSale(createCtx(c), id, body.reason, body.authToken, (s) => s.returnItems(id, body.idempotencyKey, body.reason, body.items)),
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -1082,9 +1111,15 @@ apiRoutes.patch('/quotes/:id/follow-up', async (c) => {
 
 apiRoutes.post('/quotes/:id/send-to-register', async (c) => {
   const id = Number(c.req.param('id'));
-  const body = (await c.req.json().catch(() => ({}))) as { from?: unknown };
+  const body = (await c.req.json().catch(() => ({}))) as { from?: unknown; mode?: unknown };
   const from = typeof body.from === 'string' ? body.from.trim().slice(0, 40) || null : null;
-  return c.json(await new QuotesService(createCtx(c)).sendToRegister(id, from));
+  return c.json(await new QuotesService(createCtx(c)).sendToRegister(id, from, body.mode === 'prepay' ? 'prepay' : 'charge'));
+});
+
+/** "Lo dejó pagado": paga hoy y retira cuando llega el pedido. */
+apiRoutes.post('/quotes/:id/prepay', async (c) => {
+  const body = parseOrThrow(quotePrepaySchema, await c.req.json());
+  return c.json(await new QuotesService(createCtx(c)).prepay(Number(c.req.param('id')), body), 201);
 });
 
 apiRoutes.patch('/quotes/:id/archive', async (c) => {
@@ -1459,6 +1494,56 @@ apiRoutes.post('/current-accounts/receipts', async (c) => {
   const service = new CurrentAccountsService(createCtx(c));
   const created = await service.createReceipt(body);
   return c.json(created, 201);
+});
+
+/** Corregir, anular o registrar la devolución de un movimiento (el servicio pide el código cuando hace falta). */
+const movementId = (raw: string) => {
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id <= 0) throw Errors.badRequest('Movimiento inválido.');
+  return id;
+};
+
+apiRoutes.put('/current-accounts/movements/:id', async (c) => {
+  const body = parseOrThrow(accountMovementUpdateSchema, await c.req.json());
+  return c.json(await new AccountEditsService(createCtx(c)).update(movementId(c.req.param('id')), body));
+});
+
+apiRoutes.post('/current-accounts/movements/:id/void', async (c) => {
+  const body = parseOrThrow(accountMovementVoidSchema, await c.req.json());
+  return c.json(await new AccountEditsService(createCtx(c)).void(movementId(c.req.param('id')), body.reason, body.authToken));
+});
+
+apiRoutes.get('/current-accounts/movements/:id/return', async (c) => {
+  return c.json(await new AccountEditsService(createCtx(c)).returnInfo(movementId(c.req.param('id'))));
+});
+
+apiRoutes.post('/current-accounts/movements/:id/return', async (c) => {
+  const body = parseOrThrow(accountMovementReturnSchema, await c.req.json());
+  return c.json(await new AccountEditsService(createCtx(c)).registerReturn(movementId(c.req.param('id')), body), 201);
+});
+
+// ---------------------------------------------------------------------------
+// Códigos de autorización: los dan el encargado, el dueño y los administradores
+// ---------------------------------------------------------------------------
+apiRoutes.get('/auth-codes', async (c) => {
+  const service = new AuthCodesService(createCtx(c));
+  const [active, history] = await Promise.all([service.active(), service.history()]);
+  return c.json({ active, history });
+});
+
+apiRoutes.post('/auth-codes', async (c) => {
+  const body = parseOrThrow(authCodeCreateSchema, await c.req.json());
+  return c.json(await new AuthCodesService(createCtx(c)).create(body.mode), 201);
+});
+
+apiRoutes.delete('/auth-codes/:id', async (c) => {
+  return c.json(await new AuthCodesService(createCtx(c)).revoke(Number(c.req.param('id'))));
+});
+
+/** Lo usa quien vende: carga el código y recibe el permiso. */
+apiRoutes.post('/auth-codes/redeem', async (c) => {
+  const body = parseOrThrow(authCodeRedeemSchema, await c.req.json());
+  return c.json(await new AuthCodesService(createCtx(c)).redeem(body.code));
 });
 
 apiRoutes.get('/deposits', async (c) => {

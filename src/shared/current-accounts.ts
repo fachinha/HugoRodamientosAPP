@@ -1,3 +1,4 @@
+import type { VoidedAccountMovement } from './accountEdits';
 import { z } from 'zod';
 import type { AgingTotals, OpenDocument } from './accountAging';
 
@@ -158,6 +159,11 @@ export interface AccountMovementDetail {
   userId: number;
   userName: string;
   createdAt: string;
+  /** Última corrección hecha sobre el movimiento. */
+  editedAt?: string | null;
+  editedByName?: string | null;
+  /** Comprobante al que corresponde, si es una devolución de mercadería. */
+  returnOfId?: number | null;
 }
 
 /**
@@ -219,6 +225,9 @@ export interface CustomerDepositDetail {
   updatedAt: string;
   /** Venta con la que se cobró el retiro en la caja (y se facturó). */
   saleId?: number | null;
+  /** Presupuesto que el cliente dejó pagado: se entrega desde Presupuestos. */
+  quoteId?: number | null;
+  quoteNumber?: string | null;
 }
 
 export interface ClientDirectoryItem {
@@ -273,6 +282,9 @@ export interface ClientQuoteSummaryItem {
   daysElapsed: number;
   isPendingPickup: boolean;
   isOverdueFollowUp: boolean;
+  /** Lo que ya dejó pagado y todavía no retiró. */
+  prepaidCents: number;
+  convertedSaleId: number | null;
   vehicleSummary: string | null;
   itemsSummary: string;
 }
@@ -301,6 +313,7 @@ export interface Client360Profile {
     plate: string | null;
   }[];
   accountMovements: AccountMovementDetail[];
+  voidedMovements: VoidedAccountMovement[];
   /** Comprobantes con saldo, del más viejo al más nuevo. */
   openDocuments: OpenDocument[];
   aging: AgingTotals;

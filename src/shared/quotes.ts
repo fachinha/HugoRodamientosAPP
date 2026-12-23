@@ -1,5 +1,6 @@
 import { arTodayIso } from './time';
 import { z } from 'zod';
+import { authTokenField } from './authCodes';
 import { formatARS } from './money';
 import { ROLE_PRESETS } from './roles';
 
@@ -125,6 +126,8 @@ export function hasQuoteVehicle(
 }
 
 export const quoteItemSchema = z.object({
+  /** Precio que salió de "Comparar proveedores": no pide código mientras no baje del costo. */
+  fromComparator: z.boolean().optional(),
   id: z.number().int().positive().optional(),
   productId: z.number().int().positive().nullish(),
   sku: z.string().trim().max(64).nullish(),
@@ -169,6 +172,8 @@ export const quoteCreateSchema = z.object({
   followUpNotes: z.string().trim().max(1000).nullish(),
 
   items: z.array(quoteItemSchema).min(1, 'Debés agregar al menos un repuesto al presupuesto'),
+  /** Permiso para cambiar precios, dado con un código del encargado o del dueño. */
+  authToken: authTokenField,
 });
 export type QuoteCreateInput = z.infer<typeof quoteCreateSchema>;
 
@@ -256,6 +261,25 @@ export const quoteListQuerySchema = z.object({
 });
 export type QuoteListQuery = z.infer<typeof quoteListQuerySchema>;
 
+/** "Lo dejó pagado": el cliente paga ahora (todo o una parte) y retira cuando llega el pedido. */
+export const quotePrepaySchema = z.object({
+  amountCents: z.number().int().min(1, 'Ingresá cuánto dejó pagado'),
+  paymentFormat: z.enum(['efectivo', 'transferencia', 'cheque', 'mercado_libre', 'tarjeta']),
+  paymentReference: z.string().trim().max(120).nullish(),
+  estimatedArrivalDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+  /** PC que cobra ("Caja 1"): Caja 2 y Caja 3 lo mandan a la caja. */
+  terminalId: z.string().trim().max(40).nullish(),
+});
+export type QuotePrepayInput = z.infer<typeof quotePrepaySchema>;
+
+/** Lo pagado por adelantado que se descuenta al entregar (menos de $ 1 de diferencia es redondeo del IVA). */
+export function appliedPrepaidCents(prepaidCents: number, totalCents: number): number {
+  return Math.abs(prepaidCents - totalCents) < 100 ? totalCents : Math.max(0, Math.min(prepaidCents, totalCents));
+}
+
+/** Presupuesto pagado elegido para entregar: el POS lo abre cargado (sessionStorage). */
+export const DELIVER_QUOTE_KEY = 'rh_pos_deliver_quote';
+
 export interface QuoteItemDetail {
   id: number;
   quoteId: number;
@@ -314,6 +338,10 @@ export interface QuoteDetail {
   emailSentAt?: string | null;
   /** Mandado a caja y todavía sin cobrar. */
   sentToRegisterAt?: string | null;
+  /** 'prepay' = está en la caja para que lo deje pagado, sin retirar. */
+  registerMode?: 'prepay' | null;
+  /** Lo que ya dejó pagado y todavía no retiró. */
+  prepaidCents?: number;
   /** Archivado (los vendidos se archivan solos). */
   archivedAt?: string | null;
   emailSentTo?: string | null;

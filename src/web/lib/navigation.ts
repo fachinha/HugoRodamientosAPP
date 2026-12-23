@@ -12,8 +12,10 @@ import {
   Users,
   Truck,
   Landmark,
+  KeyRound,
   type LucideIcon,
 } from 'lucide-react';
+import { canAuthorize } from '../../shared/authCodes';
 
 export interface NavItem {
   /** Clave del módulo (coincide con los módulos de cada rol en shared/roles.ts). */
@@ -23,6 +25,8 @@ export interface NavItem {
   icon: LucideIcon;
   /** Palabras extra para encontrarlo desde la búsqueda rápida (Ctrl+K). */
   keywords?: string;
+  /** Solo para quien da códigos (encargado, dueño y administradores), sin importar sus módulos. */
+  authorizersOnly?: boolean;
 }
 
 export interface NavGroup {
@@ -65,15 +69,17 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { key: 'finance', to: '/finance', label: 'Caja y finanzas', icon: Landmark, keywords: 'cash flow payway padron cobros' },
       { key: 'crm', to: '/crm', label: 'Métricas', icon: TrendingUp, keywords: 'rentabilidad ventas ranking reportes' },
+      { key: 'codes', to: '/codes', label: 'Códigos', icon: KeyRound, keywords: 'autorizar permiso precio clave', authorizersOnly: true },
       { key: 'settings', to: '/settings', label: 'Configuración', icon: Settings, keywords: 'usuarios importar ajustes gmail arca' },
     ],
   },
 ];
 
 /** Grupos visibles para el usuario (admin ve todo; los roles, sus módulos). */
-export function visibleNavGroups(user: { role?: string; allowedModules?: string[] | null } | null): NavGroup[] {
+export function visibleNavGroups(user: { role: string; rolePreset?: string | null; allowedModules?: string[] | null } | null): NavGroup[] {
   const allowed = user?.role !== 'admin' && user?.allowedModules && user.allowedModules.length > 0 ? new Set(user.allowedModules) : null;
-  return NAV_GROUPS.map((g) => ({ ...g, items: allowed ? g.items.filter((i) => allowed.has(i.key)) : g.items })).filter((g) => g.items.length > 0);
+  const visible = (i: NavItem) => (i.authorizersOnly ? canAuthorize(user) : !allowed || allowed.has(i.key));
+  return NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter(visible) })).filter((g) => g.items.length > 0);
 }
 
 /** Título de la pantalla actual para la barra superior. */

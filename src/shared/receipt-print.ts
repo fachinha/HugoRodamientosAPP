@@ -47,6 +47,25 @@ function paymentLabel(s: InternalReceiptSale): string {
   return t;
 }
 
+const TICKET_CSS = `@page { size: 80mm auto; margin: 2mm; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: #fff; }
+body { font-family: Arial, Helvetica, sans-serif; color: #000; font-size: 12px; line-height: 1.3;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.doc { width: 76mm; }
+.c { text-align: center; } .r { text-align: right; white-space: nowrap; }
+.small { font-size: 10.5px; }
+.brand { font-size: 20px; font-weight: 900; letter-spacing: 1px; }
+.num { font-size: 14px; font-weight: bold; border: 1.5px solid #000; display: inline-block; padding: 2px 8px; margin-top: 4px; }
+table { width: 100%; border-collapse: collapse; }
+td { padding: 1.5px 0; vertical-align: top; }
+.items td { padding: 2px 0; }
+.hr { border-top: 1px dashed #000; margin: 5px 0; }
+tr.total td { font-size: 16px; font-weight: bold; border-top: 1.5px solid #000; padding-top: 3px; }
+tr.bold td { font-weight: bold; }
+.meta td.r { white-space: normal; padding-left: 6px; }
+`;
+
 export function renderInternalReceiptHtml(sale: InternalReceiptSale, opts: InternalReceiptOptions = {}): string {
   const row = (label: string, value: string, cls = '') =>
     `<tr class="${cls}"><td>${esc(label)}</td><td class="r">${esc(value)}</td></tr>`;
@@ -78,24 +97,7 @@ export function renderInternalReceiptHtml(sale: InternalReceiptSale, opts: Inter
 
   return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Ticket ${esc(sale.saleNumber)}</title>
 <style>
-@page { size: 80mm auto; margin: 2mm; }
-* { box-sizing: border-box; }
-html, body { margin: 0; padding: 0; background: #fff; }
-body { font-family: Arial, Helvetica, sans-serif; color: #000; font-size: 12px; line-height: 1.3;
-  -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-.doc { width: 76mm; }
-.c { text-align: center; } .r { text-align: right; white-space: nowrap; }
-.small { font-size: 10.5px; }
-.brand { font-size: 20px; font-weight: 900; letter-spacing: 1px; }
-.num { font-size: 14px; font-weight: bold; border: 1.5px solid #000; display: inline-block; padding: 2px 8px; margin-top: 4px; }
-table { width: 100%; border-collapse: collapse; }
-td { padding: 1.5px 0; vertical-align: top; }
-.items td { padding: 2px 0; }
-.hr { border-top: 1px dashed #000; margin: 5px 0; }
-tr.total td { font-size: 16px; font-weight: bold; border-top: 1.5px solid #000; padding-top: 3px; }
-tr.bold td { font-weight: bold; }
-.meta td.r { white-space: normal; padding-left: 6px; }
-</style></head><body><div class="doc">
+${TICKET_CSS}</style></head><body><div class="doc">
 <div class="c">
   <div class="brand">HUGO REPUESTOS</div>
   <div>Bariloche · Río Negro</div>
@@ -117,5 +119,50 @@ ${sale.notes ? `<div class="small">Nota: ${esc(sale.notes)}</div>` : ''}
 <table>${totals}</table>
 <div class="hr"></div>
 <div class="c small">${footer}</div>
+</div></body></html>`;
+}
+
+export interface PrepaidVoucher {
+  quoteNumber: string;
+  customerName: string;
+  paidAt: string;
+  paidCents: number;
+  totalCents: number;
+  paymentLabel: string;
+  estimatedArrivalDate: string | null;
+  items: { description: string; sku: string | null; quantity: number }[];
+}
+
+/** Comprobante de "lo dejó pagado": lo que el cliente muestra cuando viene a retirar. */
+export function renderPrepaidVoucherHtml(v: PrepaidVoucher): string {
+  const row = (label: string, value: string, cls = '') =>
+    `<tr class="${cls}"><td>${esc(label)}</td><td class="r">${esc(value)}</td></tr>`;
+  const rest = Math.max(0, v.totalCents - v.paidCents);
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>Pago ${esc(v.quoteNumber)}</title>
+<style>
+${TICKET_CSS}</style></head><body><div class="doc">
+<div class="c">
+  <div class="brand">HUGO REPUESTOS</div>
+  <div>Bariloche · Río Negro</div>
+  <div><b>${rest > 0 ? 'SEÑA RECIBIDA' : 'PAGADO, FALTA RETIRAR'}</b></div>
+  <div class="num">${esc(v.quoteNumber)}</div>
+</div>
+<div class="hr"></div>
+<table class="meta">
+  ${row('Fecha', formatDateTime(v.paidAt))}
+  ${row('Cliente', v.customerName)}
+  ${row('Pago', v.paymentLabel)}
+  ${v.estimatedArrivalDate ? row('Llega aprox.', v.estimatedArrivalDate.split('-').reverse().join('/')) : ''}
+</table>
+<div class="hr"></div>
+<table class="items">${v.items.map((it) => `<tr><td>${it.quantity} x <b>${esc(it.description)}</b>${it.sku ? `<br><span class="small">${esc(it.sku)}</span>` : ''}</td></tr>`).join('')}</table>
+<div class="hr"></div>
+<table>
+  ${row('Total', formatARS(v.totalCents))}
+  ${row('PAGÓ', formatARS(v.paidCents), 'total')}
+  ${rest > 0 ? row('Resta al retirar', formatARS(rest), 'bold') : ''}
+</table>
+<div class="hr"></div>
+<div class="c small">Comprobante interno sin validez fiscal.<br>La factura se entrega al retirar. Traé este papel.</div>
 </div></body></html>`;
 }

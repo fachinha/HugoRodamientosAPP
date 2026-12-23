@@ -14,10 +14,12 @@ import {
   Sparkles,
   DollarSign,
   PackageCheck,
+  Pencil,
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS, parseMoneyToCents, centsToInput } from '../../shared/money';
 import { useAuth } from '../context/AuthContext';
+import { useAuthCode } from '../lib/authCode';
 import { MAX_VALID_DAYS, VAT_RATES, describeQuoteIssues, formatVatRate, quoteCreateSchema, quoteVatBreakdown } from '../../shared/quotes';
 import { SearchField } from './SearchField';
 import { normalizeCode } from '../../shared/barcode';
@@ -47,6 +49,9 @@ interface EditableQuoteItem {
   vatRate: number;
   /** Alícuota que tenía antes de pasar el presupuesto a "Sin IVA" (para volver atrás). */
   restoreVatRate?: number;
+  supplierName?: string | null;
+  /** Precio calculado en "Comparar proveedores" (no se tocó a mano). */
+  fromComparator?: boolean;
 }
 
 /**
@@ -108,6 +113,13 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
   const isRestrictedSeller = !isAdmin;
+  // Los precios del catálogo se cambian con un código; encargado, dueño y admin, directo.
+  const auth = useAuthCode();
+  const [pricesUnlocked, setPricesUnlocked] = useState(false);
+  const canEditPrices = auth.self || pricesUnlocked;
+  const unlockPrices = async () => {
+    if (await auth.ensure('cambiar un precio')) setPricesUnlocked(true);
+  };
   const maxAllowedDiscountPct = isAdmin ? 100 : (user?.maxDiscountPct ?? 10);
   // Cliente
   const [customerId, setCustomerId] = useState<number | null>(null);
@@ -166,6 +178,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
     if (!isOpen) return;
 
     setErrorMessage(null);
+    setPricesUnlocked(false);
     setProductQuery('');
     setProductSearchResults([]);
     setCustomerSearchQ('');
@@ -256,6 +269,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
             unitCostCents: it.unitCostCents ?? null,
             discountPct: Math.min(maxAllowedDiscountPct, Math.max(0, it.discountPct || 0)),
             vatRate: (it as { vatRate?: number }).vatRate ?? 21,
+            fromComparator: true,
           })),
         );
       } else {
@@ -393,6 +407,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
       discountPct: 0,
       vatRate: noVat ? 0 : productVat,
       restoreVatRate: productVat,
+      supplierName: prod.supplierName ? `${prod.supplierName}${prod.supplierLegacyCode ? ` (${prod.supplierLegacyCode})` : ''}` : null,
     };
 
     // Si la primera fila está vacía y sin datos, la reemplazamos
@@ -613,6 +628,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
         discountPct: Math.max(0, Math.min(maxAllowedDiscountPct, Number(it.discountPct) || 0)),
         availability: it.availability,
         vatRate: it.vatRate ?? 21,
+        fromComparator: it.fromComparator || undefined,
       });
     }
 
@@ -645,17 +661,13 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
     setIsSubmitting(true);
     try {
       let savedQuote: QuoteDetail;
-      if (quoteToEdit) {
-        savedQuote = await apiFetch<QuoteDetail>(`/quotes/${quoteToEdit.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        });
-      } else {
-        savedQuote = await apiFetch<QuoteDetail>('/quotes', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-      }
+      savedQuote = await auth.run('cambiar un precio', (authToken) =>
+        apiFetch<QuoteDetail>(quoteToEdit ? `/quotes/${quoteToEdit.id}` : '/quotes', {
+          method: quoteToEdit ? 'PUT' : 'POST',
+          body: JSON.stringify({ ...payload, authToken }),
+        }),
+      );
+      if (pricesUnlocked) auth.spend();
 
       // Envío automático por mail desde la cuenta del negocio (si hay mail y está configurado).
       const emailTo = customerEmail.trim();
@@ -1027,10 +1039,16 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                           <p className="text-[10px] text-slate-500 font-mono">
                             SKU: {prod.sku} {prod.brand ? `· ${prod.brand}` : ''} · Stock: {prod.stock} {prod.unit}
                           </p>
+                          {prod.supplierName && (
+                            <p className="text-[11px] font-semibold text-slate-600">
+                              Proveedor: {prod.supplierName}
+                              {prod.supplierLegacyCode ? ` (${prod.supplierLegacyCode})` : ''}
+                            </p>
+                          )}
                         </div>
                         <div className="text-right shrink-0 ml-3">
                           <span className="font-mono font-bold text-slate-800">
-                            {formatARS(prod.price_cents || 0)}
+                            {formatARS(prod.priceCents ?? prod.price_cents ?? 0)}
                           </span>
                           <span className="block text-[9px] text-orange-600 font-semibold">
                             + Agregar
@@ -1091,6 +1109,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                             }
                             className="w-full px-2 py-1 bg-white border border-slate-200 rounded text-xs font-medium focus:ring-1 focus:ring-orange-500"
                           />
+                          {item.supplierName && <span className="block px-2 pt-0.5 text-[11px] text-slate-600">Proveedor: {item.supplierName}</span>}
                         </td>
                         <td className="px-2 py-1.5">
                           <input
@@ -1136,17 +1155,13 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                             type="text"
                             placeholder="0,00"
                             value={item.unitPriceStr}
-                            readOnly={isRestrictedSeller && Boolean(item.productId)}
-                            title={
-                              isRestrictedSeller && item.productId
-                                ? 'Tu perfil no permite modificar la rentabilidad del artículo; aplicá hasta 10% en la columna Dto %'
-                                : undefined
-                            }
+                            readOnly={!canEditPrices && Boolean(item.productId)}
+                            title={!canEditPrices && item.productId ? 'Tocá "Cambiar precios" para modificarlo' : undefined}
                             onChange={(e) =>
-                              handleUpdateItem(idx, { unitPriceStr: e.target.value })
+                              handleUpdateItem(idx, { unitPriceStr: e.target.value, fromComparator: false })
                             }
                             className={`w-full px-2 py-1 border rounded text-xs text-right font-mono ${
-                              isRestrictedSeller && item.productId
+                              !canEditPrices && item.productId
                                 ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
                                 : 'bg-white border-slate-200'
                             }`}
@@ -1178,9 +1193,9 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                         <td className="px-2 py-1.5">
                           <select
                             value={String(item.vatRate ?? 21)}
-                            disabled={isRestrictedSeller && !!item.productId}
+                            disabled={!canEditPrices && !!item.productId}
                             title={
-                              isRestrictedSeller && item.productId
+                              !canEditPrices && item.productId
                                 ? 'El IVA de un artículo del catálogo lo cambia un encargado'
                                 : 'Alícuota de IVA de este renglón'
                             }
@@ -1223,6 +1238,16 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
                 <Plus className="h-4 w-4" />
                 <span>Agregar otra línea de repuesto libre</span>
               </button>
+              {!canEditPrices && items.some((it) => it.productId) && (
+                <button
+                  type="button"
+                  onClick={unlockPrices}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-orange-300 hover:text-orange-700 cursor-pointer active:scale-96"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Cambiar precios
+                </button>
+              )}
             </div>
           </div>
 
@@ -1427,6 +1452,7 @@ export const QuoteEditorModal: React.FC<QuoteEditorModalProps> = ({
           </div>
         </form>
       </div>
+      {auth.dialog}
     </div>
   );
 };

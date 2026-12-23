@@ -2,6 +2,7 @@
  * Pedidos de mostrador: Caja 2, Caja 3... arman la venta y la mandan a la Caja 1, la única que cobra.
  */
 import { z } from 'zod';
+import { authTokenField } from './authCodes';
 
 /** PC que cobra todas las ventas del local. */
 export const CHARGING_TERMINAL = 'Caja 1';
@@ -33,6 +34,8 @@ export const registerOrderCreateSchema = z.object({
   fiscal: registerOrderFiscalSchema,
   discountCents: z.number().int().min(0).default(0),
   discountApprovalToken: z.string().trim().min(10).max(120).nullish(),
+  /** Permiso para cambiar precios, dado con un código del encargado o del dueño. */
+  authToken: authTokenField,
   notes: z.string().trim().max(500).nullish(),
   items: z
     .array(
@@ -44,6 +47,7 @@ export const registerOrderCreateSchema = z.object({
           manualReason: z.string().trim().max(300).nullish(),
           quantity: z.number().int().min(1, 'La cantidad tiene que ser 1 o más').max(100000),
           unitPriceCents: z.number().int().min(0),
+          priceOverride: z.boolean().optional(),
         })
         .refine((i) => !!i.productId || (i.manualReason ?? '').length >= 3, {
           message: 'Es obligatorio indicar el motivo de la carga manual',
@@ -70,6 +74,10 @@ export interface RegisterQueueItem {
   surchargeCents: number;
   totalCents: number;
   isExpired: boolean;
+  /** Presupuesto que el cliente ya dejó pagado (todo o una parte): falta entregarlo. */
+  prepaidCents: number;
+  /** Lo mandaron para que el cliente lo deje pagado ahora y lo retire después. */
+  awaitingPrepay: boolean;
   sentAt: string;
   sentBy: string;
   /** Solo en los pedidos de mostrador: el cliente ante ARCA que eligió quien vendió. */
@@ -82,6 +90,7 @@ export interface RegisterQueueItem {
     brand: string | null;
     unit: string;
     unitPriceCents: number;
+    supplierName?: string | null;
     quantity: number;
     stock: number;
     location: string | null;

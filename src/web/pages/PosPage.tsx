@@ -44,6 +44,10 @@ import { getTerminalId, setTerminalId, cacheJson } from '../offline/terminal';
 import { arTodayIso } from '../../shared/time';
 import { Logo } from '../components/Logo';
 import { ArcaInvoicePanel } from '../components/ArcaInvoicePanel';
+import { PriceEditDialog } from '../components/PriceEditDialog';
+import { QuotePrepayModal } from '../components/QuotePrepayModal';
+import { useAuthCode } from '../lib/authCode';
+import { appliedPrepaidCents, DELIVER_QUOTE_KEY } from '../../shared/quotes';
 import { SaleReversalModal } from '../components/SaleReversalModal';
 import { SaleEditModal } from '../components/SaleEditModal';
 import { canUseModule } from '../../shared/roles';
@@ -88,13 +92,26 @@ interface CartItem {
   dimensions?: string | null;
   isManual?: boolean;
   manualReason?: string | null;
+  /** Proveedor del artículo ("Icepar (018)"): los vendedores lo miran para saber a cuánto se vende. */
+  supplierName?: string | null;
+  /** Precio de lista al agregarlo, y si después se cambió a mano. */
+  listPriceCents?: number;
+  priceOverride?: boolean;
 }
+
+const supplierLabel = (p: { supplierName?: string | null; supplierLegacyCode?: string | null }): string | null =>
+  p.supplierName ? `${p.supplierName}${p.supplierLegacyCode ? ` (${p.supplierLegacyCode})` : ''}` : null;
 
 export const PosPage: React.FC = () => {
   const { user } = useAuth();
   const { isOnline } = useNetworkStatus();
   const offlineSync = useOfflineSync();
   const terminalId = getTerminalId();
+  const auth = useAuthCode();
+  /** Artículo al que se le está cambiando el precio. */
+  const [priceEdit, setPriceEdit] = useState<CartItem | null>(null);
+  /** Presupuesto que el cliente viene a dejar pagado (mandado desde otra PC). */
+  const [prepayOrder, setPrepayOrder] = useState<RegisterOrder | null>(null);
 
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
@@ -165,7 +182,7 @@ export const PosPage: React.FC = () => {
   /** Pedidos mandados a caja desde otras PCs y el que está cargado en el carrito. */
   const [registerOrders, setRegisterOrders] = useState<RegisterOrder[]>([]);
   // Pedido de caja y seña se guardan con el carrito: si se recarga la página, el cobro sigue vinculado.
-  const [activeOrder, setActiveOrder] = useState<{ kind?: 'quote' | 'order'; id: number; quoteNumber: string; maxDiscountPct: number } | null>(() =>
+  const [activeOrder, setActiveOrder] = useState<{ kind?: 'quote' | 'order'; id: number; quoteNumber: string; maxDiscountPct: number; prepaidCents?: number } | null>(() =>
     readSession('rh_pos_active_order'),
   );
   /** Seña que el cliente retira: la venta va por el total y se descuenta lo ya pagado. */
@@ -468,6 +485,8 @@ export const PosPage: React.FC = () => {
           availableStock: product.stock,
           location: product.location || null,
           dimensions: product.dimensions || null,
+          supplierName: supplierLabel(product),
+          listPriceCents: product.priceCents,
         },
       ];
     });
@@ -490,6 +509,20 @@ export const PosPage: React.FC = () => {
         return item;
       })
     );
+  };
+
+  const startPriceEdit = async (item: CartItem) => {
+    if (await auth.ensure('cambiar un precio')) setPriceEdit(item);
+  };
+  const applyPrice = (item: CartItem, cents: number) => {
+    setCart((prev) =>
+      prev.map((i) =>
+        i.productId === item.productId
+          ? { ...i, unitPriceCents: cents, priceOverride: !i.isManual && cents !== (i.listPriceCents ?? item.unitPriceCents) }
+          : i,
+      ),
+    );
+    setPriceEdit(null);
   };
 
   const removeItem = (productId: number) => {
@@ -639,11 +672,16 @@ export const PosPage: React.FC = () => {
   const discountCents = Math.round((subtotalCents * discountPct) / 100);
   const taxableBase = Math.max(0, subtotalCents - discountCents);
   // Con una seña, el recargo de tarjeta va solo sobre lo que se cobra hoy.
-  const depositBaseCents = activeDeposit ? Math.min(activeDeposit.amountCents, taxableBase) : 0;
+  const alreadyPaid = activeDeposit
+    ? { cents: activeDeposit.amountCents, label: `Seña ${activeDeposit.depositNumber}` }
+    : activeOrder?.prepaidCents
+      ? { cents: activeOrder.prepaidCents, label: `Pagado (${activeOrder.quoteNumber})` }
+      : null;
+  const depositBaseCents = alreadyPaid ? appliedPrepaidCents(alreadyPaid.cents, taxableBase) : 0;
   const surchargeCents = isCard ? Math.round(((taxableBase - depositBaseCents) * surchargePct) / 100) : 0;
   const totalCents = Math.max(0, taxableBase + surchargeCents);
   /** Lo que ya pagó de seña y lo que resta cobrar hoy. */
-  const depositAppliedCents = activeDeposit ? Math.min(activeDeposit.amountCents, totalCents) : 0;
+  const depositAppliedCents = alreadyPaid ? appliedPrepaidCents(alreadyPaid.cents, totalCents) : 0;
   const amountDueCents = totalCents - depositAppliedCents;
 
   // Validación de descuento (Vendedor hasta 5% o autorizado por Supervisor)
@@ -693,10 +731,14 @@ export const PosPage: React.FC = () => {
         manualReason: i.isManual ? i.manualReason || 'Carga manual en mostrador' : null,
         quantity: i.quantity,
         unitPriceCents: i.unitPriceCents,
+        priceOverride: i.priceOverride || undefined,
       })),
     };
     try {
-      const res = await apiFetch<{ id: number; orderNumber: string }>('/sales/register-orders', { method: 'POST', body: JSON.stringify(body) });
+      const res = await auth.run('cambiar un precio', (authToken) =>
+        apiFetch<{ id: number; orderNumber: string }>('/sales/register-orders', { method: 'POST', body: JSON.stringify({ ...body, authToken }) }),
+      );
+      if (cart.some((i) => i.priceOverride)) auth.spend();
       setSentNotice(`${res.orderNumber} enviado a la ${CHARGING_TERMINAL}: ${formatARS(totalCents)}. Ya se puede cobrar allá.`);
       clearCart();
       setFiscal(DEFAULT_FISCAL);
@@ -715,7 +757,7 @@ export const PosPage: React.FC = () => {
       setErrorMessage(`El descuento supera el máximo autorizado para vendedores (${maxSellerDiscount}%). Pedile autorización al Supervisor.`);
       return;
     }
-    if (isCurrentAccountSale && activeDeposit) {
+    if (isCurrentAccountSale && alreadyPaid) {
       setErrorMessage('El saldo de una seña no se carga en Cuenta Corriente: cobralo con otro medio de pago.');
       return;
     }
@@ -766,13 +808,14 @@ export const PosPage: React.FC = () => {
               productId: i.productId,
               quantity: i.quantity,
               expectedUnitPriceCents: i.unitPriceCents,
+              priceOverride: i.priceOverride || undefined,
             },
       ),
     };
 
     /** Sin conexión: la venta queda en la cola de esta PC y se sube sola al volver internet. */
     const saveOffline = async () => {
-      if (payload.depositId) {
+      if (payload.depositId || alreadyPaid) {
         setErrorMessage('Sin conexión no se puede cobrar una seña: la seña se controla en el servidor. Esperá a que vuelva internet.');
         return;
       }
@@ -865,10 +908,10 @@ export const PosPage: React.FC = () => {
           /* no frena la venta: el cliente se puede cargar después */
         }
       }
-      const sale = await apiFetch<SaleDetail>('/sales', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      const sale = await auth.run('cambiar un precio', (authToken) =>
+        apiFetch<SaleDetail>('/sales', { method: 'POST', body: JSON.stringify({ ...payload, authToken }) }),
+      );
+      if (cart.some((i) => i.priceOverride)) auth.spend();
 
       // Factura electrónica en el mismo paso, con la condición elegida al empezar.
       let invoiced = false;
@@ -941,6 +984,13 @@ export const PosPage: React.FC = () => {
     try {
       const r = await apiFetch<{ items: RegisterOrder[] }>('/sales/register-queue');
       setRegisterOrders(r.items);
+      // "Entregar" desde Presupuestos: el pedido pagado se abre solo.
+      const deliverId = Number(sessionStorage.getItem(DELIVER_QUOTE_KEY));
+      if (deliverId) {
+        sessionStorage.removeItem(DELIVER_QUOTE_KEY);
+        const order = r.items.find((o) => o.kind === 'quote' && o.id === deliverId);
+        if (order && !sendsToRegister) loadOrderIntoCart(order);
+      }
     } catch {
       /* sin conexión o sin permiso: no se muestran */
     }
@@ -969,6 +1019,8 @@ export const PosPage: React.FC = () => {
             availableStock: l.stock,
             location: l.location,
             dimensions: l.dimensions,
+            supplierName: l.supplierName ?? null,
+            listPriceCents: l.unitPriceCents,
           }
         : {
             productId: -(Date.now() % 1000000) - i,
@@ -990,7 +1042,7 @@ export const PosPage: React.FC = () => {
     // Porcentaje redondeado para abajo: el descuento en pesos nunca pasa el del presupuesto.
     const pct = sub > 0 && o.discountCents > 0 ? Math.floor(((o.discountCents / sub) * 100) * 10000) / 10000 : 0;
     setDiscountPct(pct);
-    setActiveOrder({ kind: o.kind, id: o.id, quoteNumber: o.quoteNumber, maxDiscountPct: pct });
+    setActiveOrder({ kind: o.kind, id: o.id, quoteNumber: o.quoteNumber, maxDiscountPct: pct, prepaidCents: o.prepaidCents });
     // El pedido de mostrador ya trae el cliente ante ARCA y la nota que cargó quien vendió.
     if (o.fiscal) setFiscal(o.fiscal);
     setNotes((o.kind === 'order' ? (o.notes ?? '') : `${o.customerName}${o.vehiclePlate ? ` - ${o.vehiclePlate}` : ''}`).slice(0, 500));
@@ -1218,18 +1270,23 @@ export const PosPage: React.FC = () => {
                       <p className="text-slate-600 truncate max-w-[220px]">
                         {o.customerName} · {o.lines.length} art. · {o.sentBy}
                       </p>
+                      {o.prepaidCents > 0 && (
+                        <p className="text-[11px] font-semibold text-emerald-700">
+                          {o.prepaidCents >= o.totalCents ? 'Ya está pagado: falta entregarlo' : `Ya pagó ${formatARS(o.prepaidCents)}`}
+                        </p>
+                      )}
+                      {o.awaitingPrepay && <p className="text-[11px] font-semibold text-sky-800">Lo deja pagado y retira después</p>}
                       {o.isExpired && <p className="text-[11px] text-rose-700">Vencido: se cobra a precio de hoy</p>}
-                      {o.surchargeCents > 0 && <p className="text-[11px] text-amber-800">Cotizado + IVA: sumá el IVA al cobrar</p>}
                     </div>
                     {sendsToRegister ? null : isActiveOrder(o) ? (
                       <span className="px-2.5 py-1.5 rounded-md bg-orange-100 text-orange-800 font-bold">En el carrito</span>
                     ) : (
                       <button
                         type="button"
-                        onClick={() => loadOrderIntoCart(o)}
+                        onClick={() => (o.awaitingPrepay ? setPrepayOrder(o) : loadOrderIntoCart(o))}
                         className="px-2.5 py-1.5 rounded-md bg-orange-600 hover:bg-orange-700 text-white font-bold cursor-pointer active:scale-96"
                       >
-                        Cobrar
+                        {o.awaitingPrepay ? 'Cobrar adelantado' : o.prepaidCents > 0 ? 'Entregar' : 'Cobrar'}
                       </button>
                     )}
                     <button
@@ -1344,6 +1401,7 @@ export const PosPage: React.FC = () => {
                       </div>
                       <div className="flex items-center gap-2 text-[11px] text-slate-500 font-mono">
                         <span>SKU: {prod.sku}</span>
+                        {supplierLabel(prod) && <span className="font-sans font-semibold text-slate-700">Proveedor: {supplierLabel(prod)}</span>}
                         {prod.dimensions && (
                           <span className="flex items-center gap-0.5 text-blue-700 font-semibold bg-blue-50 px-1.5 py-0.2 rounded">
                             <Ruler className="h-2.5 w-2.5" />
@@ -1473,6 +1531,7 @@ export const PosPage: React.FC = () => {
                         <p className="font-medium text-slate-800">{item.name}</p>
                         <div className="flex items-center flex-wrap gap-2 text-[10px] text-slate-400 mt-0.5">
                           {item.brand && <span>{item.brand}</span>}
+                          {item.supplierName && <span className="text-[11px] font-semibold text-slate-600">Proveedor: {item.supplierName}</span>}
                           {item.dimensions && (
                             <span className="font-mono text-blue-700 bg-blue-50 px-1 rounded font-semibold">
                               {item.dimensions}
@@ -1496,7 +1555,22 @@ export const PosPage: React.FC = () => {
                         )}
                       </td>
                       <td className="px-4 py-3 text-right whitespace-nowrap font-medium text-slate-900">
-                        {formatARS(item.unitPriceCents)}
+                        {isOnline && !alreadyPaid ? (
+                          <button
+                            type="button"
+                            onClick={() => startPriceEdit(item)}
+                            title="Cambiar el precio en esta venta"
+                            className="-mr-1.5 inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-orange-50 hover:text-orange-700 cursor-pointer active:scale-96"
+                          >
+                            {formatARS(item.unitPriceCents)}
+                            <Pencil className="h-3 w-3 text-slate-400" />
+                          </button>
+                        ) : (
+                          formatARS(item.unitPriceCents)
+                        )}
+                        {item.priceOverride && (
+                          <span className="block text-[11px] font-normal text-amber-800">Lista: {formatARS(item.listPriceCents ?? 0)}</span>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-center whitespace-nowrap">
                         <div className="inline-flex items-center border border-slate-200 rounded-lg overflow-hidden bg-slate-50">
@@ -1854,20 +1928,20 @@ export const PosPage: React.FC = () => {
 
           {/* Total Destacado */}
           <div className="p-4 bg-slate-900 text-white rounded-xl shadow-xs space-y-1">
-            {activeDeposit && (
+            {alreadyPaid && (
               <div className="space-y-0.5 pb-2 mb-1 border-b border-slate-700 text-xs">
                 <div className="flex justify-between text-slate-300">
                   <span>Total factura</span>
                   <span className="font-mono">{formatARS(totalCents)}</span>
                 </div>
                 <div className="flex justify-between text-emerald-300">
-                  <span>Seña {activeDeposit.depositNumber}</span>
+                  <span>{alreadyPaid.label}</span>
                   <span className="font-mono">− {formatARS(depositAppliedCents)}</span>
                 </div>
               </div>
             )}
             <div className="flex items-center justify-between">
-              <p className="text-xs uppercase tracking-wider text-slate-400 font-medium">{activeDeposit ? 'Resta cobrar' : 'Total a cobrar'}</p>
+              <p className="text-xs uppercase tracking-wider text-slate-400 font-medium">{alreadyPaid ? 'Resta cobrar' : 'Total a cobrar'}</p>
               {isCard && cardType === 'credito' && installments > 1 && (
                 <span className="text-[11px] font-mono text-amber-300 font-bold">
                   {installments}x de {formatARS(Math.round(amountDueCents / installments))}
@@ -1915,6 +1989,13 @@ export const PosPage: React.FC = () => {
             </div>
           </div>
 
+          )}
+
+          {/* El aviso de arriba queda fuera de la vista cuando se toca el botón de cobro. */}
+          {errorMessage && (
+            <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
+              {errorMessage}
+            </p>
           )}
 
           {/* Confirmar la venta o, en Caja 2 y Caja 3, mandarla a la Caja 1 */}
@@ -2128,7 +2209,7 @@ export const PosPage: React.FC = () => {
                             )}
                           </td>
                           <td className="px-4 py-3 text-right whitespace-nowrap">
-                            {canReverseSales && s.status !== 'voided' && s.status !== 'returned' && (
+                            {s.status !== 'voided' && s.status !== 'returned' && (
                               <button
                                 type="button"
                                 onClick={() => setReversalSale(s)}
@@ -2286,7 +2367,7 @@ export const PosPage: React.FC = () => {
               <ArcaInvoicePanel
                 key={lastSale.id}
                 sale={lastSale}
-                isAdmin={canReverseSales}
+                isAdmin={canReverseSales || lastSale.status === 'voided' || lastSale.refundedCents > 0}
                 onAuthorizedChange={setReceiptArcaInvoice}
                 prefill={
                   receiptFiscal
@@ -2507,6 +2588,26 @@ export const PosPage: React.FC = () => {
           }}
         />
       )}
+
+      {priceEdit && (
+        <PriceEditDialog
+          item={{ ...priceEdit, listPriceCents: priceEdit.listPriceCents ?? priceEdit.unitPriceCents }}
+          onClose={() => setPriceEdit(null)}
+          onSave={(cents) => applyPrice(priceEdit, cents)}
+        />
+      )}
+      {prepayOrder && (
+        <QuotePrepayModal
+          quote={prepayOrder}
+          onClose={() => setPrepayOrder(null)}
+          onDone={(q) => {
+            setPrepayOrder(null);
+            setSentNotice(`${q.quoteNumber} quedó pagado (${formatARS(q.prepaidCents ?? 0)}). Falta entregarlo: cuando venga a retirar, buscalo en Presupuestos y tocá "Entregar".`);
+            loadRegisterOrders();
+          }}
+        />
+      )}
+      {auth.dialog}
 
       {reversalSale && (
         <SaleReversalModal

@@ -6,6 +6,7 @@ import { subtotal, refundAmount, formatSaleNumber } from '../../shared/sales';
 import { arDayRangeUtc } from '../../shared/time';
 import { sha256Hex, verifyPassword, randomToken, DUMMY_PASSWORD_HASH } from '../lib/crypto';
 import type { DiscountApprovalInput } from '../../shared/schemas';
+import { AuthCodesService, type Authorization } from './auth-codes.service';
 
 /** Opciones internas (no vienen del cliente). */
 export interface CreateSaleOptions {
@@ -139,6 +140,8 @@ export class SalesService {
     // Venta hecha sin conexión en una PC y sincronizada después: ya ocurrió en el mostrador,
     // así que no se rechaza por precio o stock; las diferencias quedan para revisar.
     const isOfflineSync = Boolean(offlineCreatedAt);
+    /** Precios de lista cambiados a mano en esta venta. */
+    const priceChanges: { productId: number; sku: string; name: string; listCents: number; usedCents: number }[] = [];
     const syncIssues: { productId: number | null; kind: 'price_changed' | 'stock_short' | 'discount_over_limit' | 'inactive_product'; detail: string }[] = [];
 
     // 1. Idempotencia: si ya existe la venta con esa clave, la devolvemos inmediatamente
@@ -267,6 +270,9 @@ export class SalesService {
           // Precio pactado (presupuesto): se respeta aunque la lista haya cambiado.
         } else if (quotedPrice !== undefined && quotedPrice === item.expectedUnitPriceCents) {
           // Presupuesto mandado a caja: precio pactado.
+        } else if (item.priceOverride && !isOfflineSync && prod.price_cents !== item.expectedUnitPriceCents) {
+          if (item.expectedUnitPriceCents <= 0) throw Errors.badRequest(`Ingresá un precio mayor a $ 0 para "${prod.name}".`);
+          priceChanges.push({ productId: prod.id, sku: prod.sku, name: prod.name, listCents: prod.price_cents, usedCents: item.expectedUnitPriceCents });
         } else if (isOfflineSync && prod.price_cents !== item.expectedUnitPriceCents) {
           syncIssues.push({
             productId: prod.id,
@@ -295,7 +301,7 @@ export class SalesService {
         }
 
         const soldPrice =
-          honorPrices || (quotedPrice !== undefined && quotedPrice === item.expectedUnitPriceCents)
+          honorPrices || item.priceOverride || (quotedPrice !== undefined && quotedPrice === item.expectedUnitPriceCents)
             ? item.expectedUnitPriceCents
             : prod.price_cents;
         pricedLines.push({
@@ -337,6 +343,10 @@ export class SalesService {
         throw this.discountForbidden(check);
       }
     }
+
+    const authCodes = new AuthCodesService(this.ctx);
+    let priceAuth: Authorization | null = null;
+    if (priceChanges.length > 0) priceAuth = await authCodes.authorize(input.authToken, 'cambiar un precio');
 
     // Recién ahora se crean los productos de carga manual.
     for (const m of pendingManual) {
@@ -486,6 +496,23 @@ export class SalesService {
         this.ctx.db
           .prepare('UPDATE discount_approvals SET used_sale_id = ? WHERE token_hash = ? AND used_sale_id IS NULL')
           .bind(saleId, approval.tokenHash),
+      );
+    }
+
+    if (priceAuth) {
+      batch.push(
+        ...authCodes.recordStmts(
+          priceAuth,
+          priceChanges.map((p) => ({
+            kind: 'price' as const,
+            summary: `Venta ${formatSaleNumber(saleId)} · ${p.name} (${p.sku})`,
+            productId: p.productId,
+            listPriceCents: p.listCents,
+            newPriceCents: p.usedCents,
+            refType: 'sale' as const,
+            refId: saleId,
+          })),
+        ),
       );
     }
 
@@ -808,8 +835,17 @@ export class SalesService {
     const caVoid = await this.currentAccountCreditStmt(saleId, refundCents, `Anulación de venta ${sale.saleNumber}: ${reason}`);
     if (caVoid) batch.push(caVoid);
 
-    // Si la venta cobraba una seña, la seña vuelve a quedar en el local esperando el retiro.
+    // Si la venta cobraba una seña, la seña vuelve a quedar en el local esperando el retiro
+    // (y el presupuesto que estaba pagado, pendiente de entrega).
     if ((sale.depositAppliedCents ?? 0) > 0) {
+      batch.push(
+        this.ctx.db
+          .prepare(
+            `UPDATE quotes SET status = 'accepted', follow_up_status = 'following', converted_sale_id = NULL, archived_at = NULL, updated_at = ?
+              WHERE converted_sale_id = ? AND id IN (SELECT quote_id FROM customer_deposits WHERE sale_id = ? AND quote_id IS NOT NULL)`,
+          )
+          .bind(now, saleId, saleId),
+      );
       batch.push(
         this.ctx.db
           .prepare(

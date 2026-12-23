@@ -30,6 +30,8 @@ import {
   Scale,
   Hourglass,
   FileStack,
+  Undo2,
+  Ban,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { CustomerNameAutocomplete } from '../components/CustomerNameAutocomplete';
@@ -59,6 +61,10 @@ import { CutoffDocumentsModal } from '../components/CutoffDocumentsModal';
 import { useAuth } from '../context/AuthContext';
 import { AccountsAgingPanel } from '../components/AccountsAgingPanel';
 import { MoreMenu } from '../components/ui/MoreMenu';
+import { AccountMovementModal, type MovementAction } from '../components/AccountMovementModal';
+import { SaleReversalModal } from '../components/SaleReversalModal';
+import { isCutoffReversal, movementLockReason } from '../../shared/accountEdits';
+import type { SaleDetail } from '../../worker/services/sales.service';
 import { StatStrip } from '../components/ui/StatStrip';
 import { AGING_BUCKETS, AGING_BUCKET_LABELS, formatYmd, receiptAllocations, type OpenDocument } from '../../shared/accountAging';
 
@@ -72,7 +78,7 @@ interface CurrentAccountsPageProps {
 export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedded = false, onChargeDeposit }) => {
   const navigate = useNavigate();
   /** Las señas se entregan cobrando en la caja: así sale la venta y la factura de ARCA. */
-  const canChargeDeposit = (d: CustomerDepositDetail) => !d.saleId && d.status !== 'delivered_and_settled' && d.status !== 'cancelled';
+  const canChargeDeposit = (d: CustomerDepositDetail) => !d.saleId && !d.quoteId && d.status !== 'delivered_and_settled' && d.status !== 'cancelled';
   const chargeDeposit = (d: CustomerDepositDetail) => {
     setSelectedProfile(null);
     if (onChargeDeposit) {
@@ -82,6 +88,42 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
     sessionStorage.setItem(CHARGE_DEPOSIT_KEY, JSON.stringify(d));
     navigate('/pos');
   };
+  /** Movimiento que se está corrigiendo, anulando o devolviendo. */
+  const [movementAction, setMovementAction] = useState<{ movement: AccountMovementDetail; action: MovementAction } | null>(null);
+  const [returnSale, setReturnSale] = useState<SaleDetail | null>(null);
+  const [accountNotice, setAccountNotice] = useState<string | null>(null);
+
+  /** Lo que salió de una venta del sistema se devuelve desde la venta: vuelve el stock y baja la deuda. */
+  const startSaleReturn = async (saleId: number) => {
+    try {
+      setReturnSale(await apiFetch<SaleDetail>(`/sales/${saleId}`));
+    } catch (err: any) {
+      alert(err.message || 'No se pudo abrir la venta.');
+    }
+  };
+
+  const movementMenu = (m: AccountMovementDetail) => {
+    const lock = movementLockReason(m);
+    return (
+      <MoreMenu
+        compact
+        label="Corregir este movimiento"
+        items={[
+          { label: 'Imprimir comprobante', icon: Printer, onClick: () => setPrintMovement(m) },
+          { label: 'Modificar', icon: Edit2, hidden: isCutoffReversal(m), onClick: () => setMovementAction({ movement: m, action: 'edit' }) },
+          {
+            label: 'Devolver mercadería',
+            icon: Undo2,
+            hint: 'Baja la deuda del cliente',
+            hidden: m.movementType !== 'commitment' || isCutoffReversal(m),
+            onClick: () => (m.saleId ? startSaleReturn(m.saleId) : setMovementAction({ movement: m, action: 'return' })),
+          },
+          { label: 'Anular', icon: Ban, hint: 'Si se cargó mal', hidden: !!lock, onClick: () => setMovementAction({ movement: m, action: 'void' }) },
+        ]}
+      />
+    );
+  };
+
   const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [cutoffOpen, setCutoffOpen] = useState(false);
@@ -1087,7 +1129,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                       <th className="px-4 py-3">Cliente</th>
                       <th className="px-4 py-3">Tipo y Detalle</th>
                       <th className="px-4 py-3 text-right">Importe</th>
-                      <th className="px-4 py-3 text-right">Comprobante</th>
+                      <th className="px-4 py-3 text-right">Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1105,12 +1147,17 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                               <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">
                                 Retiro / Compromiso
                               </span>
+                              {(m.invoiceNumber || m.remitoNumber) && (
+                                <span className="ml-1.5 font-mono text-[11px] text-slate-600">
+                                  {m.invoiceNumber ? `Fact. ${m.invoiceNumber}` : `Remito ${m.remitoNumber}`}
+                                </span>
+                              )}
                               <p className="text-slate-700 mt-0.5 truncate">{m.itemsSummary}</p>
                             </div>
                           ) : (
                             <div>
                               <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-bold text-[10px]">
-                                Recibo ({m.paymentFormat ? PAYMENT_FORMAT_LABELS[m.paymentFormat] : 'Pago'})
+                                {m.returnOfId ? 'Devolución' : `Recibo (${m.paymentFormat ? PAYMENT_FORMAT_LABELS[m.paymentFormat] : 'Pago'})`}
                               </span>
                               {m.notes && <p className="text-slate-600 mt-0.5 truncate">{m.notes}</p>}
                             </div>
@@ -1122,14 +1169,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                           </span>
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setPrintMovement(m)}
-                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
-                            title="Imprimir comprobante"
-                          >
-                            <Printer className="h-4 w-4" />
-                          </button>
+                          {movementMenu(m)}
                         </td>
                       </tr>
                     ))}
@@ -1217,6 +1257,15 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                           <span className="text-[10px] text-slate-500">
                             {d.supplierName || 'Sin proveedor'} {d.brand ? `· ${d.brand}` : ''}
                           </span>
+                          {d.quoteNumber && !d.saleId && d.status !== 'cancelled' && (
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/quotes?q=${encodeURIComponent(d.quoteNumber!)}`)}
+                              className="block text-[11px] font-semibold text-orange-700 hover:underline cursor-pointer"
+                            >
+                              Se entrega desde {d.quoteNumber}
+                            </button>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-right font-mono whitespace-nowrap">
                           <span className="font-bold text-emerald-700 block">
@@ -1560,7 +1609,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                                           : 'bg-emerald-100 text-emerald-900'
                                       }`}
                                     >
-                                      {m.movementType === 'commitment' ? 'Retiro mercadería' : 'Recibo de pago'}
+                                      {m.movementType === 'commitment' ? 'Retiro mercadería' : m.returnOfId ? 'Devolución' : 'Recibo de pago'}
                                     </span>
                                     <span className="text-[11px] text-slate-400">{formatDate(m.createdAt)}</span>
                                   </div>
@@ -1572,7 +1621,10 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                                       Fecha prometida de pago: {formatDate(m.promisedPaymentDate)}
                                     </p>
                                   )}
-                                  <p className="text-[11px] text-slate-500">{movementRegisteredBy(m)}</p>
+                                  <p className="text-[11px] text-slate-500">
+                                    {movementRegisteredBy(m)}
+                                    {m.editedAt && ` · Corregido por ${m.editedByName ?? 'otro usuario'} el ${formatDate(m.editedAt)}`}
+                                  </p>
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
                                   <span
@@ -1582,18 +1634,26 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                                   >
                                     {m.movementType === 'commitment' ? '+' : '-'} {formatARS(m.amountCents)}
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPrintMovement(m)}
-                                    className="p-1.5 text-slate-400 hover:text-slate-900 rounded cursor-pointer"
-                                    title="Imprimir comprobante"
-                                  >
-                                    <Printer className="h-4 w-4" />
-                                  </button>
+                                  {movementMenu(m)}
                                 </div>
                               </div>
                             ))}
                           </div>
+                        )}
+                        {selectedProfile.voidedMovements.length > 0 && (
+                          <details className="rounded-xl border border-slate-200 px-3 py-2">
+                            <summary className="cursor-pointer text-sm font-medium text-slate-700">
+                              Movimientos anulados ({selectedProfile.voidedMovements.length})
+                            </summary>
+                            <ul className="mt-2 space-y-1.5 text-slate-600">
+                              {selectedProfile.voidedMovements.map((v) => (
+                                <li key={v.id}>
+                                  <span className="font-mono font-semibold text-slate-800">{v.movementNumber}</span> del {formatDate(v.date)} por{' '}
+                                  {formatARS(v.amountCents)}. Lo anuló {v.userName} el {formatDate(v.voidedAt)}: {v.reason}
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
                         )}
                       </div>
                     )}
@@ -1630,6 +1690,10 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                                       <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">
                                         Retirado / Vendido
                                       </span>
+                                    ) : q.prepaidCents > 0 ? (
+                                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">
+                                        {q.prepaidCents >= q.totalCents ? 'Pagado, falta entregar' : `Pagó ${formatARS(q.prepaidCents)}, falta entregar`}
+                                      </span>
                                     ) : q.isOverdueFollowUp ? (
                                       <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-bold text-[10px]">
                                         Atrasado: sin confirmar retiro
@@ -1663,6 +1727,26 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                                     <Mail className="h-3.5 w-3.5" />
                                     <span>Comprobante</span>
                                   </button>
+                                  {q.status !== 'converted' && !q.prepaidCents && (
+                                    <button
+                                      type="button"
+                                      onClick={() => navigate(`/quotes?editar=${q.id}`)}
+                                      className="px-2.5 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg font-semibold cursor-pointer active:scale-96 flex items-center gap-1"
+                                    >
+                                      <Edit2 className="h-3.5 w-3.5" />
+                                      <span>Modificar</span>
+                                    </button>
+                                  )}
+                                  {q.status === 'converted' && q.convertedSaleId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => startSaleReturn(q.convertedSaleId!)}
+                                      className="px-2.5 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg font-semibold cursor-pointer active:scale-96 flex items-center gap-1"
+                                    >
+                                      <Undo2 className="h-3.5 w-3.5" />
+                                      <span>Devolver</span>
+                                    </button>
+                                  )}
                                   {q.isPendingPickup && (
                                     <button
                                       type="button"
@@ -2429,6 +2513,43 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
         </div>,
         document.body,
         )
+      )}
+      {movementAction && (
+        <AccountMovementModal
+          key={`${movementAction.action}-${movementAction.movement.id}`}
+          movement={movementAction.movement}
+          action={movementAction.action}
+          onClose={() => setMovementAction(null)}
+          onDone={(msg) => {
+            setMovementAction(null);
+            setAccountNotice(msg);
+            refreshAll();
+          }}
+        />
+      )}
+      {returnSale && (
+        <div className="relative z-[60]">
+          <SaleReversalModal
+            sale={returnSale}
+            onClose={() => setReturnSale(null)}
+            onDone={(updated) => {
+              setReturnSale(null);
+              setAccountNotice(
+                `Devolución de ${updated.saleNumber} registrada. Si tenía factura, emití la nota de crédito desde el ticket en Caja del día.`,
+              );
+              refreshAll();
+            }}
+          />
+        </div>
+      )}
+      {accountNotice && (
+        <div role="status" className="fixed bottom-4 left-1/2 z-[70] flex w-[min(92vw,34rem)] -translate-x-1/2 items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900 shadow-lg no-print">
+          <Check className="h-5 w-5 shrink-0 text-emerald-600" />
+          <span className="flex-1">{accountNotice}</span>
+          <button type="button" aria-label="Cerrar aviso" onClick={() => setAccountNotice(null)} className="text-emerald-700 cursor-pointer active:scale-96">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       )}
     </div>
   );
