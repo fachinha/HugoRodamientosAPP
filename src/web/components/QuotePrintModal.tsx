@@ -6,6 +6,7 @@ import {
   MessageCircle,
   Copy,
   Check,
+  CheckCircle2,
   User,
   Car,
   Phone,
@@ -29,6 +30,8 @@ interface QuotePrintModalProps {
   isOpen: boolean;
   onClose: () => void;
   onQuoteSent?: () => void;
+  /** Recién guardado desde el editor: muestra la confirmación y el botón Aceptar. */
+  justSaved?: 'created' | 'updated' | null;
 }
 
 export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
@@ -36,6 +39,7 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
   isOpen,
   onClose,
   onQuoteSent,
+  justSaved = null,
 }) => {
   const [copied, setCopied] = useState(false);
   const [copiedMailVoucher, setCopiedMailVoucher] = useState(false);
@@ -525,6 +529,29 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Confirmación de que el presupuesto quedó guardado (fuera de la hoja: no se imprime ni se envía) */}
+        {justSaved && (
+          <div className="no-print shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3">
+            <p role="status" className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+              <span>
+                {justSaved === 'updated'
+                  ? `Los cambios de ${quote.quoteNumber} quedaron guardados.`
+                  : `Listo, el presupuesto ${quote.quoteNumber} quedó guardado.`}
+              </span>
+            </p>
+            <button
+              type="button"
+              autoFocus
+              onClick={onClose}
+              className="inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-orange-600 hover:bg-orange-700 text-white text-sm font-bold rounded-lg transition-all active:scale-96 cursor-pointer w-full sm:w-auto"
+            >
+              <Check className="h-4 w-4" />
+              <span>Aceptar</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

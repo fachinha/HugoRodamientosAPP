@@ -52,7 +52,7 @@ A confirmar: `package.json` también tiene `deploy:prod` (`--env production`), p
 - Config por secretos `ARCA_ENV`, `ARCA_CUIT`, `ARCA_PTO_VTA`, `ARCA_CERT`, `ARCA_PRIVATE_KEY`. Puesta en marcha: `docs/arca-facturacion.md`.
 - No tocar el orden de elementos de `FECAEDetRequest` (lo exige el XSD) ni sacar `CondicionIVAReceptorId`.
 - Datos fiscales del emisor y certificado existente (rescatados de GestionFE10): ver tabla en `docs/arca-facturacion.md` §0. Pto. vta. WS en uso: 5.
-- Estado: código y tests listos; falta probar contra la homologación real de ARCA (pendiente del certificado) y el formato de factura impresa.
+- Estado: habilitada en producción el 23/12/2026 (certificado propio, pto. vta. 6; GestionFE sigue con el suyo y el 5). El POS viene con "Emitir factura electrónica" tildado: una venta de prueba es una factura REAL. Falta verificar la primera factura en "Mis Comprobantes".
 
 ## POS offline, caja y corte de sistema
 - Offline: `src/web/offline/` (IndexedDB, catálogo incremental desde `GET /api/offline/catalog`, cola de ventas con idempotencia), `public/sw.js` (app abre sin internet). Recién publicada una versión, Cloudflare puede devolver HTML en lugar de los archivos por unos segundos: `sw.js` no guarda esa respuesta y reintenta, y el script de `index.html` recarga solo (hasta 10 veces). Ventas sincronizadas llevan `offlineCreatedAt` y `terminalId`; el servidor no las rechaza por precio/stock y registra `sale_sync_issues`.
@@ -80,6 +80,7 @@ A confirmar: `package.json` también tiene `deploy:prod` (`--env production`), p
 - Stock de compras: entra **solo** al cargar la factura de compra (IA en Inventario). Recibir un pedido a proveedor registra la llegada y avisa las señas, sin tocar el stock. Recibir es atómico y un pedido recibido no vuelve a otro estado.
 - Costos y precios: costo = neto de la factura con los descuentos del proveedor que no figuran en ella (`discount_chain` general o `brand_discounts` por marca, y `payment_discount_chain`), en `src/shared/supplierPricing.ts`. Al cargar una factura con IA el descuento de cada renglón arranca en 0 y el configurado aparece como sugerencia ("Usar X %"); lo decide quien revisa. Precio sugerido = costo + `pricing_margin_pct` (48 %) + IVA. Sin flete.
 - Quién hizo qué: el historial de seguimientos de un presupuesto sale de `audit_log` (`quote.follow_up_update`, con la nota completa), sin tabla propia. En cuentas corrientes se muestra "Registró: X" con `movementRegisteredBy()`; lo importado de GestionFE dice "Traído de GestionFE", no el usuario que hizo la carga.
+- Solo cobra la **Caja 1**: en las PC llamadas "Caja 2", "Caja 3"... (`sendsToChargingTerminal` en `src/shared/registerOrders.ts`) el POS muestra "Enviar a Caja 1" y el servidor rechaza la venta directa (salvo las sincronizadas sin conexión). El pedido va a `register_orders` (0036), no descuenta stock y la Caja 1 lo cobra con el precio, el descuento y el cliente ante ARCA que cargó quien vendió (`registerOrderId` en `POST /sales`). Las PC con otro nombre siguen cobrando.
 - Fechas: "hoy" siempre con `arTodayIso()`; en SQL, día argentino con `date(created_at, '-3 hours')`.
 
 ## Próximos pasos (detalle en HANDOFF §7)

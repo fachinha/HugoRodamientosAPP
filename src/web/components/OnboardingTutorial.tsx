@@ -30,7 +30,7 @@ interface Slide {
 }
 
 const SLIDES: Slide[] = [
-  { module: 'pos', icon: ShoppingCart, title: 'Vender', body: 'Buscá el repuesto por código, descripción o medida, o escanealo con el lector. Se agrega al carrito con su precio y stock.' },
+  { module: 'pos', icon: ShoppingCart, title: 'Vender', body: 'Buscá el repuesto por código, descripción o medida, o escanealo con el lector. Se agrega al carrito con su precio y stock. En Caja 2 y Caja 3, "Enviar a Caja 1" manda el pedido para que lo cobren allá.' },
   { module: 'pos', icon: UserCheck, title: 'Primero, el cliente ante ARCA', body: 'Antes de cobrar elegí si el cliente es Consumidor Final, Responsable Inscripto, Monotributo o Exento. Eso define si sale Factura A o B. Si es Responsable Inscripto, cargá el CUIT.' },
   { module: 'pos', icon: Link2, title: 'Artículos relacionados', body: 'Al agregar un repuesto, el sistema te sugiere lo que suele ir junto (por ejemplo, correa de distribución y kit, o pistón y aros) para que no se te pase ofrecerlo.' },
   { module: 'pos', icon: WifiOff, title: 'Si se corta internet', body: 'Seguís vendiendo: la venta se guarda en la PC y se sube sola cuando vuelve la conexión. Lo único que no se puede es vender en cuenta corriente.' },

@@ -36,6 +36,7 @@ Windows para esa impresora (o una ticketera USB) y que figure como impresora de 
 2. En la ticketera: tamaño de papel 80 mm (o 72 mm imprimible), márgenes mínimos.
 3. Entrar con el usuario del cajero. En **Punto de Venta → Caja del Día**, tocar el nombre de la PC y ponerle
    **Caja 1 / Caja 2 / Caja 3**.
+   Solo cobra la **Caja 1**; con los nombres Caja 2 y Caja 3 aparece el botón "Enviar a Caja 1" en lugar del cobro.
 4. Esperar el aviso "Preparando esta PC para trabajar sin conexión" hasta que termine (descarga el catálogo).
 5. **Prueba offline**: desconectar el cable/wifi, recargar la página, buscar un artículo, escanear un código y hacer
    una venta de prueba. Reconectar: la venta tiene que subir sola (el aviso desaparece) y aparecer en Caja del Día.

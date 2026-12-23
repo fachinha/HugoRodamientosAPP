@@ -1,3 +1,4 @@
+import type { RegisterQueueItem } from '../../shared/registerOrders';
 import type { ServiceContext } from '../env';
 import { buildQuotePdf } from '../lib/quote-pdf';
 import { Errors } from '../lib/errors';
@@ -982,7 +983,7 @@ export class QuotesService {
   }
 
   /** Pedidos esperando en caja, con lo necesario para cargarlos en el carrito (stock incluido). */
-  async registerQueue() {
+  async registerQueue(): Promise<{ items: RegisterQueueItem[] }> {
     const rows =
       (
         await this.ctx.db
@@ -1013,7 +1014,10 @@ export class QuotesService {
           .all<any>()
       ).results ?? [];
     return {
-      items: rows.map((r) => ({
+      items: rows.map((r): RegisterQueueItem => ({
+        kind: 'quote',
+        fiscal: null,
+        notes: null,
         id: r.id as number,
         quoteNumber: r.quote_number as string,
         customerName: r.customer_name as string,

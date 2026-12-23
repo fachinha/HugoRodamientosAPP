@@ -16,12 +16,10 @@ describe('Cuentas corrientes – saldos', () => {
   it('calcula el saldo con todos los movimientos, no solo los últimos 300', async () => {
     const svc = new CurrentAccountsService(ctx);
     await svc.createCommitment({ customerName: 'Cliente Antiguo SRL', itemsSummary: 'Deuda vieja', amountCents: 500000 } as any);
-    for (let i = 0; i < 305; i++) {
-      await db
-        .prepare(`INSERT INTO customer_account_movements (movement_number, customer_name, movement_type, items_summary, amount_cents, user_id) VALUES (?, 'Otro Cliente', 'commitment', 'x', 100, ?)`)
-        .bind(`TST-${i}`, ctx.user.id)
-        .run();
-    }
+    const insert = db.prepare(
+      `INSERT INTO customer_account_movements (movement_number, customer_name, movement_type, items_summary, amount_cents, user_id) VALUES (?, 'Otro Cliente', 'commitment', 'x', 100, ?)`,
+    );
+    await db.batch(Array.from({ length: 305 }, (_, i) => insert.bind(`TST-${i}`, ctx.user.id)));
     const ov = await svc.getAccountsOverview();
     const old = ov.customerBalances.find((c) => c.customerName === 'Cliente Antiguo SRL');
     expect(old?.balanceCents).toBe(500000);

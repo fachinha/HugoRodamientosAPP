@@ -47,6 +47,8 @@ import {
   formatWhatsAppPhone,
 } from '../../shared/schemas';
 import { QuotesService } from '../services/quotes.service';
+import { RegisterOrdersService } from '../services/register-orders.service';
+import { CHARGING_TERMINAL, registerOrderCreateSchema, sendsToChargingTerminal } from '../../shared/registerOrders';
 import { ArcaService, resolveArcaConfig } from '../services/arca.service';
 import { arcaInvoiceRequestSchema, isValidCuit, normalizeCuit, formatCuit } from '../../shared/arca';
 import { cutoffBalancesRequestSchema } from '../../shared/current-accounts';
@@ -347,6 +349,29 @@ apiRoutes.post('/sales', async (c) => {
   const body = parseOrThrow(saleCreateSchema, await c.req.json());
   const ctx = createCtx(c);
   const service = new SalesService(ctx);
+  // Caja 2, Caja 3... no cobran: mandan el pedido a la Caja 1. Lo ya vendido sin conexión se acepta igual.
+  if (!body.offlineCreatedAt && sendsToChargingTerminal(body.terminalId)) {
+    throw Errors.badRequest(
+      `Las ventas se cobran en la ${CHARGING_TERMINAL}. Recargá la página para ver el botón "Enviar a ${CHARGING_TERMINAL}".`,
+      'SEND_TO_CHARGING_TERMINAL',
+    );
+  }
+  if (body.registerOrderId) {
+    // Pedido mandado por otra caja: precio y descuento con los que se vendió en el mostrador.
+    const orders = new RegisterOrdersService(ctx);
+    const charge = await orders.chargeOptions(body.registerOrderId);
+    if (charge.alreadySaleId) {
+      const existing = await service.getSaleById(charge.alreadySaleId);
+      if (existing && existing.idempotencyKey === body.idempotencyKey) return c.json(existing, 201);
+      throw Errors.badRequest(`El pedido ${charge.orderNumber} ya se cobró en la venta ${existing?.saleNumber ?? ''}.`);
+    }
+    const sale = await service.createSale(
+      { ...body, notes: [body.notes, `Pedido ${charge.orderNumber}`].filter(Boolean).join(' · ').slice(0, 500) },
+      charge.options,
+    );
+    await orders.markCharged(body.registerOrderId, sale.id);
+    return c.json(sale, 201);
+  }
   if (body.depositId) {
     // Seña que se retira: venta por el total, se descuenta lo señado y la seña queda entregada.
     const accounts = new CurrentAccountsService(ctx);
@@ -400,7 +425,18 @@ apiRoutes.get('/sales', async (c) => {
 
 // Antes de /sales/:id. La caja (módulo pos) ve los pedidos aunque no tenga Presupuestos.
 apiRoutes.get('/sales/register-queue', async (c) => {
-  return c.json(await new QuotesService(createCtx(c)).registerQueue());
+  const ctx = createCtx(c);
+  const [quotes, orders] = await Promise.all([new QuotesService(ctx).registerQueue(), new RegisterOrdersService(ctx).queue()]);
+  return c.json({ items: [...quotes.items, ...orders].sort((a, b) => a.sentAt.localeCompare(b.sentAt)) });
+});
+
+apiRoutes.post('/sales/register-orders', async (c) => {
+  const body = parseOrThrow(registerOrderCreateSchema, await c.req.json());
+  return c.json(await new RegisterOrdersService(createCtx(c)).create(body), 201);
+});
+
+apiRoutes.delete('/sales/register-orders/:id', async (c) => {
+  return c.json(await new RegisterOrdersService(createCtx(c)).remove(Number(c.req.param('id'))));
 });
 
 apiRoutes.get('/sales/:id', async (c) => {

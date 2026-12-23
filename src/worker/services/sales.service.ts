@@ -71,6 +71,46 @@ export interface SaleDetail {
 export class SalesService {
   constructor(private ctx: ServiceContext) {}
 
+  /** Tope del usuario (o el general) y, si lo supera, la autorización de un supervisor. */
+  private async discountStatus(discountCents: number, subtotalCents: number, token?: string | null) {
+    let maxPct = this.ctx.user.maxDiscountPct;
+    if (maxPct === undefined || maxPct === null) {
+      const row = await this.ctx.db
+        .prepare('SELECT value FROM settings WHERE key = ?')
+        .bind('max_seller_discount_pct')
+        .first<{ value: string }>();
+      maxPct = row ? Number(JSON.parse(row.value)) : 5;
+    }
+    const appliedPct = (discountCents / subtotalCents) * 100;
+    let approval: { tokenHash: string; approverName: string } | null = null;
+    if (appliedPct > maxPct + 0.01 && token) {
+      const tokenHash = await sha256Hex(token);
+      const row = await this.ctx.db
+        .prepare(
+          `SELECT a.max_pct, u.display_name FROM discount_approvals a JOIN users u ON u.id = a.approver_user_id
+           WHERE a.token_hash = ? AND a.requested_by_user_id = ? AND a.used_sale_id IS NULL AND a.expires_at > ?`,
+        )
+        .bind(tokenHash, this.ctx.user.id, nowIso())
+        .first<{ max_pct: number; display_name: string }>();
+      if (row && appliedPct <= row.max_pct + 0.01) approval = { tokenHash, approverName: row.display_name };
+    }
+    return { allowed: appliedPct <= maxPct + 0.01 || approval !== null, appliedPct, maxPct, approval };
+  }
+
+  private discountForbidden(check: { maxPct: number; appliedPct: number }) {
+    return Errors.forbidden(
+      `Tu usuario puede aplicar hasta un ${check.maxPct}% de descuento. Descuento solicitado: ${check.appliedPct.toFixed(1)}%. Pedí la autorización de un supervisor con su usuario y clave.`,
+    );
+  }
+
+  /** Mismo control que en la venta, para un pedido que se manda a la caja. */
+  async checkDiscount(discountCents: number, subtotalCents: number, token?: string | null) {
+    if (discountCents <= 0 || this.ctx.user.role === 'admin') return null;
+    const check = await this.discountStatus(discountCents, subtotalCents, token);
+    if (!check.allowed) throw this.discountForbidden(check);
+    return check.approval;
+  }
+
   /**
    * Crea una venta de forma atómica:
    * 1. Comprueba idempotencia (evita doble venta ante reintentos o doble clic).
@@ -285,40 +325,16 @@ export class SalesService {
     // En la conversión de un presupuesto el descuento ya se validó al cotizar.
     const withinQuoteDiscount = options.quoteDiscountCents !== undefined && discountCents <= options.quoteDiscountCents;
     if (discountCents > 0 && this.ctx.user.role !== 'admin' && !options.honorExpectedPrices && !withinQuoteDiscount) {
-      let maxPct = this.ctx.user.maxDiscountPct;
-      if (maxPct === undefined || maxPct === null) {
-        const maxDiscountRow = await this.ctx.db
-          .prepare('SELECT value FROM settings WHERE key = ?')
-          .bind('max_seller_discount_pct')
-          .first<{ value: string }>();
-        maxPct = maxDiscountRow ? Number(JSON.parse(maxDiscountRow.value)) : 5;
-      }
-      const appliedPct = (discountCents / calculatedSubtotal) * 100;
-      if (appliedPct > maxPct + 0.01) {
-        if (discountApprovalToken) {
-          const tokenHash = await sha256Hex(discountApprovalToken);
-          const row = await this.ctx.db
-            .prepare(
-              `SELECT a.max_pct, u.display_name FROM discount_approvals a JOIN users u ON u.id = a.approver_user_id
-               WHERE a.token_hash = ? AND a.requested_by_user_id = ? AND a.used_sale_id IS NULL AND a.expires_at > ?`,
-            )
-            .bind(tokenHash, this.ctx.user.id, nowIso())
-            .first<{ max_pct: number; display_name: string }>();
-          if (row && appliedPct <= row.max_pct + 0.01) {
-            approval = { tokenHash, approverName: row.display_name };
-          }
-        }
-        if (!approval && isOfflineSync) {
-          syncIssues.push({
-            productId: null,
-            kind: 'discount_over_limit',
-            detail: `Descuento de ${appliedPct.toFixed(1)}% aplicado sin conexión por ${this.ctx.user.displayName}; su tope es ${maxPct}%.`,
-          });
-        } else if (!approval) {
-          throw Errors.forbidden(
-            `Tu usuario puede aplicar hasta un ${maxPct}% de descuento. Descuento solicitado: ${appliedPct.toFixed(1)}%. Pedí la autorización de un supervisor con su usuario y clave.`,
-          );
-        }
+      const check = await this.discountStatus(discountCents, calculatedSubtotal, discountApprovalToken);
+      approval = check.approval;
+      if (!check.allowed && isOfflineSync) {
+        syncIssues.push({
+          productId: null,
+          kind: 'discount_over_limit',
+          detail: `Descuento de ${check.appliedPct.toFixed(1)}% aplicado sin conexión por ${this.ctx.user.displayName}; su tope es ${check.maxPct}%.`,
+        });
+      } else if (!check.allowed) {
+        throw this.discountForbidden(check);
       }
     }
 

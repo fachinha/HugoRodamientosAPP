@@ -26,6 +26,7 @@ import {
   Pencil,
   Users,
   PackageCheck,
+  Send,
 } from 'lucide-react';
 import { normalizeCode } from '../../shared/barcode';
 import { SearchField } from '../components/SearchField';
@@ -53,6 +54,7 @@ import { RelatedProductsPanel } from '../components/RelatedProductsPanel';
 import { PosFiscalClient, DEFAULT_FISCAL, fiscalDataProblem, type PosFiscalData } from '../components/PosFiscalClient';
 import { normalizeCuit, isValidCuit } from '../../shared/arca';
 import type { ArcaInvoiceRecord } from '../../shared/arca';
+import { CHARGING_TERMINAL, sendsToChargingTerminal, type RegisterOrderCreateInput, type RegisterQueueItem } from '../../shared/registerOrders';
 import type { SaleDetail } from '../../worker/services/sales.service';
 
 const AUTO_PRINT_KEY = 'rh_auto_print';
@@ -70,31 +72,8 @@ function writeSession(key: string, value: unknown) {
   else sessionStorage.removeItem(key);
 }
 
-/** Presupuesto mandado a caja desde otra PC (PC2, PC3, notebook). */
-interface RegisterOrder {
-  id: number;
-  quoteNumber: string;
-  customerName: string;
-  vehiclePlate: string | null;
-  discountCents: number;
-  surchargeCents: number;
-  totalCents: number;
-  isExpired: boolean;
-  sentAt: string;
-  sentBy: string;
-  lines: {
-    productId: number | null;
-    sku: string;
-    name: string;
-    brand: string | null;
-    unit: string;
-    unitPriceCents: number;
-    quantity: number;
-    stock: number;
-    location: string | null;
-    dimensions: string | null;
-  }[];
-}
+/** Presupuesto o pedido de mostrador mandado a la caja desde otra PC. */
+type RegisterOrder = RegisterQueueItem;
 
 interface CartItem {
   productId: number;
@@ -179,12 +158,14 @@ export const PosPage: React.FC = () => {
   /** Imprimir el ticket solo al cobrar (por PC, como el nombre de la caja). Por defecto, manual. */
   const [autoPrint, setAutoPrint] = useState<boolean>(() => localStorage.getItem(AUTO_PRINT_KEY) === 'auto');
   /** Venta recién cobrada que falta imprimir; waitCae = esperar la factura de ARCA para que salga con CAE y QR. */
+  /** Clave del pedido que se está mandando a la Caja 1; cambia con el carrito. */
+  const sendKeyRef = useRef<string | null>(null);
   const pendingPrint = useRef<{ saleId: number; waitCae: boolean } | null>(null);
   const [cashNotice, setCashNotice] = useState<string | null>(null);
   /** Pedidos mandados a caja desde otras PCs y el que está cargado en el carrito. */
   const [registerOrders, setRegisterOrders] = useState<RegisterOrder[]>([]);
   // Pedido de caja y seña se guardan con el carrito: si se recarga la página, el cobro sigue vinculado.
-  const [activeOrder, setActiveOrder] = useState<{ id: number; quoteNumber: string; maxDiscountPct: number } | null>(() =>
+  const [activeOrder, setActiveOrder] = useState<{ kind?: 'quote' | 'order'; id: number; quoteNumber: string; maxDiscountPct: number } | null>(() =>
     readSession('rh_pos_active_order'),
   );
   /** Seña que el cliente retira: la venta va por el total y se descuenta lo ya pagado. */
@@ -199,6 +180,9 @@ export const PosPage: React.FC = () => {
   }, [activeDeposit]);
   /** Nombre de esta PC ("Caja 1", "Mostrador 2"...): queda en cada venta y en el cierre de caja. */
   const [terminalName, setTerminalName] = useState(() => getTerminalId());
+  /** Caja 2 y Caja 3 no cobran: mandan el pedido a la Caja 1. */
+  const sendsToRegister = sendsToChargingTerminal(terminalName);
+  const [sentNotice, setSentNotice] = useState<string | null>(null);
   const renameTerminal = () => {
     const name = window.prompt('Nombre de esta PC (por ejemplo "Caja 1" o "Notebook"). Queda en cada venta y en el cierre de caja.', terminalName);
     if (name && name.trim()) setTerminalName(setTerminalId(name));
@@ -512,6 +496,10 @@ export const PosPage: React.FC = () => {
     setCart((prev) => prev.filter((item) => item.productId !== productId));
   };
 
+  useEffect(() => {
+    sendKeyRef.current = null;
+  }, [cart, discountPct, notes, fiscal]);
+
   const clearCart = () => {
     setCart([]);
     setActiveOrder(null);
@@ -622,11 +610,12 @@ export const PosPage: React.FC = () => {
     }
   };
   const isCard =
-    selectedPaymentMethod?.name.toLowerCase().includes('tarjeta') ||
-    selectedPaymentMethod?.name.toLowerCase().includes('crédito') ||
-    selectedPaymentMethod?.name.toLowerCase().includes('credito') ||
-    selectedPaymentMethod?.name.toLowerCase().includes('debito') ||
-    selectedPaymentMethod?.name.toLowerCase().includes('débito');
+    !sendsToRegister &&
+    (selectedPaymentMethod?.name.toLowerCase().includes('tarjeta') ||
+      selectedPaymentMethod?.name.toLowerCase().includes('crédito') ||
+      selectedPaymentMethod?.name.toLowerCase().includes('credito') ||
+      selectedPaymentMethod?.name.toLowerCase().includes('debito') ||
+      selectedPaymentMethod?.name.toLowerCase().includes('débito'));
 
   const isUsdPayment =
     selectedPaymentMethod?.name.toLowerCase().includes('dólar') ||
@@ -664,6 +653,61 @@ export const PosPage: React.FC = () => {
     supervisorAuthorized ||
     // Descuento ya autorizado en el presupuesto mandado a caja.
     (!!activeOrder && discountPct <= activeOrder.maxDiscountPct);
+
+  /** Caja 2 / Caja 3: el pedido aparece en la Caja 1 para cobrarlo. Todavía no descuenta stock. */
+  const handleSendToRegister = async () => {
+    if (cart.length === 0 || isSubmitting) return;
+    if (!isOnline) {
+      setErrorMessage(`Sin conexión no se puede mandar el pedido a la ${CHARGING_TERMINAL}. Pasale los artículos a la caja o esperá a que vuelva internet.`);
+      return;
+    }
+    if (activeDeposit) {
+      setErrorMessage(`Las señas se entregan y se cobran en la ${CHARGING_TERMINAL}.`);
+      return;
+    }
+    if (!isDiscountAllowed) {
+      setErrorMessage(`El descuento supera el máximo autorizado para vendedores (${maxSellerDiscount}%). Pedile autorización al Supervisor.`);
+      return;
+    }
+    const fiscalProblem = fiscalDataProblem(fiscal);
+    if (fiscalProblem) {
+      setErrorMessage(fiscalProblem);
+      return;
+    }
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    setSentNotice(null);
+    // Misma clave para el mismo carrito: si se corta la respuesta y se reintenta, no se manda dos veces.
+    sendKeyRef.current ??= `ped_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+    const body: RegisterOrderCreateInput = {
+      idempotencyKey: sendKeyRef.current,
+      terminalId: terminalName,
+      fiscal,
+      discountCents,
+      discountApprovalToken: supervisorAuthorized ? approvalToken : null,
+      notes: notes.trim() || null,
+      items: cart.map((i) => ({
+        productId: i.isManual ? null : i.productId,
+        name: i.name.slice(0, 200),
+        brand: i.brand?.slice(0, 80) ?? null,
+        manualReason: i.isManual ? i.manualReason || 'Carga manual en mostrador' : null,
+        quantity: i.quantity,
+        unitPriceCents: i.unitPriceCents,
+      })),
+    };
+    try {
+      const res = await apiFetch<{ id: number; orderNumber: string }>('/sales/register-orders', { method: 'POST', body: JSON.stringify(body) });
+      setSentNotice(`${res.orderNumber} enviado a la ${CHARGING_TERMINAL}: ${formatARS(totalCents)}. Ya se puede cobrar allá.`);
+      clearCart();
+      setFiscal(DEFAULT_FISCAL);
+      loadRegisterOrders();
+      document.getElementById('pos-description-input')?.focus();
+    } catch (err: any) {
+      setErrorMessage(err?.message || `No se pudo mandar el pedido a la ${CHARGING_TERMINAL}.`);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   const handleConfirmSale = async () => {
     if (cart.length === 0) return;
@@ -704,7 +748,8 @@ export const PosPage: React.FC = () => {
       discountApprovalToken: supervisorAuthorized ? approvalToken : null,
       notes: notes.trim() || undefined,
       terminalId,
-      quoteId: activeOrder?.id ?? undefined,
+      quoteId: activeOrder && activeOrder.kind !== 'order' ? activeOrder.id : undefined,
+      registerOrderId: activeOrder?.kind === 'order' ? activeOrder.id : undefined,
       depositId: activeDeposit?.id ?? undefined,
       customerId: (isCurrentAccountSale ? accountCustomer?.id : null) ?? fiscalForSale.customerId ?? undefined,
       items: cart.map((i) =>
@@ -854,7 +899,7 @@ export const PosPage: React.FC = () => {
       if (autoPrint) pendingPrint.current = { saleId: sale.id, waitCae: invoiced };
       setReceiptOpen(true);
       clearCart();
-      if (payload.quoteId) loadRegisterOrders();
+      if (payload.quoteId || payload.registerOrderId) loadRegisterOrders();
       setFiscal(DEFAULT_FISCAL);
       if (activePosTab === 'cash_register') {
         fetchDailySales(cashDateFilter);
@@ -937,7 +982,7 @@ export const PosPage: React.FC = () => {
             location: 'CARGA MANUAL',
             dimensions: null,
             isManual: true,
-            manualReason: `Presupuesto ${o.quoteNumber}`,
+            manualReason: l.manualReason || `Presupuesto ${o.quoteNumber}`,
           },
     );
     setCart(items);
@@ -945,8 +990,10 @@ export const PosPage: React.FC = () => {
     // Porcentaje redondeado para abajo: el descuento en pesos nunca pasa el del presupuesto.
     const pct = sub > 0 && o.discountCents > 0 ? Math.floor(((o.discountCents / sub) * 100) * 10000) / 10000 : 0;
     setDiscountPct(pct);
-    setActiveOrder({ id: o.id, quoteNumber: o.quoteNumber, maxDiscountPct: pct });
-    setNotes(`${o.customerName}${o.vehiclePlate ? ` - ${o.vehiclePlate}` : ''}`.slice(0, 500));
+    setActiveOrder({ kind: o.kind, id: o.id, quoteNumber: o.quoteNumber, maxDiscountPct: pct });
+    // El pedido de mostrador ya trae el cliente ante ARCA y la nota que cargó quien vendió.
+    if (o.fiscal) setFiscal(o.fiscal);
+    setNotes((o.kind === 'order' ? (o.notes ?? '') : `${o.customerName}${o.vehiclePlate ? ` - ${o.vehiclePlate}` : ''}`).slice(0, 500));
   };
 
   /** Carga en el carrito la seña que el cliente viene a retirar (precio pactado; se descuenta lo señado). */
@@ -1010,11 +1057,14 @@ export const PosPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const isActiveOrder = (o: RegisterOrder) => activeOrder?.id === o.id && (activeOrder.kind ?? 'quote') === o.kind;
+
   const dismissOrder = async (o: RegisterOrder) => {
-    if (!window.confirm(`¿Sacar ${o.quoteNumber} de la caja? El presupuesto queda guardado.`)) return;
+    const isOrder = o.kind === 'order';
+    if (!window.confirm(isOrder ? `¿Sacar el pedido ${o.quoteNumber} de la caja? Si hace falta, hay que mandarlo de nuevo.` : `¿Sacar ${o.quoteNumber} de la caja? El presupuesto queda guardado.`)) return;
     try {
-      await apiFetch(`/quotes/${o.id}/send-to-register`, { method: 'DELETE' });
-      if (activeOrder?.id === o.id) setActiveOrder(null);
+      await apiFetch(isOrder ? `/sales/register-orders/${o.id}` : `/quotes/${o.id}/send-to-register`, { method: 'DELETE' });
+      if (isActiveOrder(o)) setActiveOrder(null);
       loadRegisterOrders();
     } catch (err: any) {
       setErrorMessage(err.message || 'No se pudo sacar el pedido de la caja.');
@@ -1079,7 +1129,7 @@ export const PosPage: React.FC = () => {
         <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
           {(
             [
-              { key: 'pos', label: 'Cobrar', icon: ShoppingCart, show: true },
+              { key: 'pos', label: sendsToRegister ? 'Vender' : 'Cobrar', icon: ShoppingCart, show: true },
               { key: 'cash_register', label: 'Caja del día', icon: Clock, show: true },
               { key: 'clients', label: 'Clientes y señas', icon: Users, show: canUseClients },
             ] as const
@@ -1134,19 +1184,31 @@ export const PosPage: React.FC = () => {
             </div>
           )}
 
+          {sentNotice && cart.length === 0 && (
+            <div role="status" className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between gap-3 text-sm text-emerald-900 no-print">
+              <span className="flex items-center gap-2 font-semibold">
+                <Check className="h-5 w-5 shrink-0 text-emerald-600" />
+                {sentNotice}
+              </span>
+              <button type="button" aria-label="Cerrar aviso" onClick={() => setSentNotice(null)} className="text-emerald-600 hover:text-emerald-800 cursor-pointer">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
           {/* Pedidos mandados a caja desde otras PCs */}
           {registerOrders.length > 0 && (
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2 no-print">
               <p className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
                 <Inbox className="h-4 w-4" />
-                Pedidos para cobrar ({registerOrders.length})
+                {sendsToRegister ? `Esperando en la ${CHARGING_TERMINAL}` : 'Pedidos para cobrar'} ({registerOrders.length})
               </p>
               <div className="flex flex-wrap gap-2">
                 {registerOrders.map((o) => (
                   <div
-                    key={o.id}
+                    key={`${o.kind}-${o.id}`}
                     className={`flex items-center gap-2 px-3 py-2 rounded-lg border bg-white text-xs ${
-                      activeOrder?.id === o.id ? 'border-orange-500 ring-2 ring-orange-200' : 'border-amber-200'
+                      isActiveOrder(o) ? 'border-orange-500 ring-2 ring-orange-200' : 'border-amber-200'
                     }`}
                   >
                     <div className="min-w-0">
@@ -1159,7 +1221,7 @@ export const PosPage: React.FC = () => {
                       {o.isExpired && <p className="text-[11px] text-rose-700">Vencido: se cobra a precio de hoy</p>}
                       {o.surchargeCents > 0 && <p className="text-[11px] text-amber-800">Cotizado + IVA: sumá el IVA al cobrar</p>}
                     </div>
-                    {activeOrder?.id === o.id ? (
+                    {sendsToRegister ? null : isActiveOrder(o) ? (
                       <span className="px-2.5 py-1.5 rounded-md bg-orange-100 text-orange-800 font-bold">En el carrito</span>
                     ) : (
                       <button
@@ -1192,7 +1254,7 @@ export const PosPage: React.FC = () => {
               onChange={setFiscal}
               emitInvoice={emitInvoice}
               onEmitInvoiceChange={setEmitInvoice}
-              arcaAvailable={arcaAvailable}
+              arcaAvailable={arcaAvailable && !sendsToRegister}
               onDone={() => document.getElementById('pos-description-input')?.focus()}
             />
           </div>
@@ -1495,9 +1557,11 @@ export const PosPage: React.FC = () => {
         {/* Panel de Cobro y Totales (1 columna) */}
         <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 space-y-4">
           <h3 className="text-sm font-bold text-slate-900 pb-2 border-b border-slate-200">
-            Resumen de cobro
+            {sendsToRegister ? 'Resumen del pedido' : 'Resumen de cobro'}
           </h3>
 
+          {/* Cómo paga lo resuelve la caja que cobra */}
+          {!sendsToRegister && (<>
           {/* Medio de Pago */}
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-slate-700">Medio de pago</label>
@@ -1699,6 +1763,8 @@ export const PosPage: React.FC = () => {
             </div>
           )}
 
+          </>)}
+
           {/* Subtotal */}
           <div className="flex items-center justify-between text-xs text-slate-600 pt-3 border-t border-slate-100">
             <span>Subtotal ({cart.length} ítems)</span>
@@ -1824,6 +1890,7 @@ export const PosPage: React.FC = () => {
           </div>
 
           {/* Impresión del ticket al cobrar (se guarda en esta PC) */}
+          {!sendsToRegister && (
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
             <span className="flex items-center gap-1.5 font-semibold text-slate-700">
               <Printer className="h-3.5 w-3.5" />
@@ -1848,7 +1915,20 @@ export const PosPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Botón de Confirmar Venta */}
+          )}
+
+          {/* Confirmar la venta o, en Caja 2 y Caja 3, mandarla a la Caja 1 */}
+          {sendsToRegister ? (
+            <button
+              type="button"
+              onClick={handleSendToRegister}
+              disabled={cart.length === 0 || isSubmitting}
+              className="w-full py-3.5 bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white text-sm font-bold rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-96"
+            >
+              {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+              <span>{isSubmitting ? 'Enviando...' : `Enviar a ${CHARGING_TERMINAL}`}</span>
+            </button>
+          ) : (
           <button
             type="button"
             onClick={handleConfirmSale}
@@ -1867,6 +1947,7 @@ export const PosPage: React.FC = () => {
               </>
             )}
           </button>
+          )}
         </div>
       </div>
         </>

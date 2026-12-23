@@ -50,6 +50,7 @@ import {
 } from '../../shared/quotes';
 import { QuoteEditorModal } from '../components/QuoteEditorModal';
 import { QuotePrintModal } from '../components/QuotePrintModal';
+import { sendsToChargingTerminal } from '../../shared/registerOrders';
 import {
   SupplierQuoteCalculator,
   type PreloadedCalculatedItem,
@@ -124,6 +125,7 @@ export const QuotesPage: React.FC = () => {
 
   const [printOpen, setPrintOpen] = useState(false);
   const [quoteToPrint, setQuoteToPrint] = useState<QuoteDetail | null>(null);
+  const [justSaved, setJustSaved] = useState<'created' | 'updated' | null>(null);
 
   // Modal de Conversión a Venta
   const [convertModalOpen, setConvertModalOpen] = useState(false);
@@ -338,6 +340,7 @@ export const QuotesPage: React.FC = () => {
 
   const handleOpenPrintQuote = (q: QuoteDetail) => {
     setQuoteToPrint(q);
+    setJustSaved(null);
     setPrintOpen(true);
   };
 
@@ -841,7 +844,7 @@ export const QuotesPage: React.FC = () => {
                               { label: 'Registrar seguimiento', icon: ClipboardEdit, hint: 'Si se vendió, sigue o por qué no', onClick: () => handleOpenFollowUp(q) },
                               { label: 'Mandar por mail', icon: Mail, onClick: () => handleMailClick(q) },
                               { label: 'Editar', icon: Edit2, onClick: () => handleOpenEditQuote(q), hidden: q.status === 'converted' },
-                              { label: 'Cobrar acá (pasar a venta)', icon: ShoppingCart, hint: 'Lo carga en el carrito de esta PC', onClick: () => handleStartConvert(q), hidden: q.status === 'converted' },
+                              { label: 'Cobrar acá (pasar a venta)', icon: ShoppingCart, hint: 'Lo carga en el carrito de esta PC', onClick: () => handleStartConvert(q), hidden: q.status === 'converted' || sendsToChargingTerminal(getTerminalId()) },
                               {
                                 label: q.archivedAt ? 'Devolver a la lista' : 'Archivar',
                                 icon: q.archivedAt ? ArchiveRestore : Archive,
@@ -906,6 +909,7 @@ export const QuotesPage: React.FC = () => {
           setActiveView('quotes');
           fetchQuotes(1);
           setQuoteToPrint(saved);
+          setJustSaved(quoteToEdit ? 'updated' : 'created');
           setPrintOpen(true);
         }}
       />
@@ -915,6 +919,7 @@ export const QuotesPage: React.FC = () => {
         isOpen={printOpen}
         onClose={() => setPrintOpen(false)}
         quote={quoteToPrint}
+        justSaved={justSaved}
         onQuoteSent={() => fetchQuotes(page)}
       />
 
