@@ -18,12 +18,14 @@ import {
   Store,
   Mail,
   ArrowDownUp,
+  Printer,
   ScanBarcode,
 } from 'lucide-react';
 import { apiFetch, ApiClientError } from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import { BarcodeScanner } from '../components/BarcodeScanner';
 import { MailConnectionCard } from '../components/MailConnectionCard';
+import { PrintersCard } from '../components/PrintersCard';
 import { ROLE_PRESETS, MODULE_LABELS, type RolePreset } from '../../shared/roles';
 import { formatDateTime } from '../../shared/time';
 import { JOB_ROLE_LABELS, type JobRole } from '../../shared/schemas';
@@ -58,7 +60,7 @@ export const SettingsPage: React.FC = () => {
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
 
-  const [activeTab, setActiveTab] = useState<'business' | 'payment' | 'users' | 'official_accounts' | 'import' | 'scanner'>('business');
+  const [activeTab, setActiveTab] = useState<'business' | 'payment' | 'users' | 'official_accounts' | 'import' | 'printers' | 'scanner'>('business');
 
   // Negocio
   const [businessName, setBusinessName] = useState('Rodamientos Hugo');
@@ -486,6 +488,7 @@ export const SettingsPage: React.FC = () => {
               { id: 'users', label: 'Usuarios y permisos', icon: Users, show: isAdmin },
               { id: 'official_accounts', label: 'Mail y cuentas', icon: Mail, show: isAdmin },
               { id: 'import', label: 'Importar y exportar', icon: ArrowDownUp, show: isAdmin },
+              { id: 'printers', label: 'Impresoras', icon: Printer, show: true },
               { id: 'scanner', label: 'Lector de códigos', icon: ScanBarcode, show: true },
             ] as const
           )
@@ -1417,6 +1420,8 @@ export const SettingsPage: React.FC = () => {
       )}
 
       {/* Tab: Diagnóstico de Lector HID */}
+      {activeTab === 'printers' && <PrintersCard />}
+
       {activeTab === 'scanner' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-6 space-y-4 max-w-3xl">
           <div>

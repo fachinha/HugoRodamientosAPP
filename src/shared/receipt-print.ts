@@ -4,7 +4,7 @@
  * transparencias ni desenfoques. Así Chrome lo manda como texto y no como imagen (que sale borrosa).
  */
 import { formatARS } from './money';
-import { formatDateTime } from './time';
+import { formatDate, formatDateTime } from './time';
 
 export interface InternalReceiptSale {
   saleNumber: string;
@@ -120,6 +120,93 @@ ${sale.notes ? `<div class="small">Nota: ${esc(sale.notes)}</div>` : ''}
 <div class="hr"></div>
 <div class="c small">${footer}</div>
 </div></body></html>`;
+}
+
+/** Encabezado de los comprobantes de cuenta corriente: con el logo si se pudo preparar para la térmica. */
+const voucherHead = (logo: string | null | undefined, kind: string, number: string) => `<div class="c">
+  ${logo ? `<img src="${esc(logo)}" alt="Hugo Repuestos" style="width:52mm;display:block;margin:0 auto 4px">` : '<div class="brand">HUGO REPUESTOS</div>'}
+  <div class="small">Fagnano 1065 · San Carlos de Bariloche</div>
+  <div style="margin-top:4px"><b>${esc(kind)}</b></div>
+  <div class="num">${esc(number)}</div>
+</div>
+<div class="hr"></div>`;
+
+const voucherDoc = (title: string, body: string) => `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"><title>${esc(title)}</title>
+<style>
+${TICKET_CSS}.detail { white-space: pre-line; font-weight: bold; }
+.meta td { width: 1%; }
+.meta td.r { width: auto; }
+</style></head><body><div class="doc">
+${body}
+</div></body></html>`;
+
+const voucherRow = (label: string, value: string | null | undefined, cls = '') =>
+  value ? `<tr class="${cls}"><td>${esc(label)}</td><td class="r">${esc(value)}</td></tr>` : '';
+
+export interface AccountVoucher {
+  movementNumber: string;
+  /** "COMPROMISO DE PAGO", "RECIBO DE DINERO A CUENTA"... */
+  kindLabel: string;
+  createdAt: string;
+  customerName: string;
+  customerCuit: string | null;
+  invoiceNumber: string | null;
+  remitoNumber: string | null;
+  paymentLabel: string | null;
+  itemsSummary: string | null;
+  amountCents: number;
+  logo?: string | null;
+}
+
+/** Compromiso de pago o recibo de cuenta corriente, en 80 mm. */
+export function renderAccountVoucherHtml(v: AccountVoucher): string {
+  return voucherDoc(
+    v.movementNumber,
+    `${voucherHead(v.logo, v.kindLabel, v.movementNumber)}
+<table class="meta">
+  ${voucherRow('Fecha', formatDate(v.createdAt))}
+  ${voucherRow('Cliente', v.customerName)}
+  ${voucherRow('CUIT', v.customerCuit)}
+  ${voucherRow('Factura', v.invoiceNumber)}
+  ${voucherRow('Remito', v.remitoNumber)}
+  ${voucherRow('Pago', v.paymentLabel)}
+</table>
+<div class="hr"></div>
+${v.itemsSummary ? `<div class="detail">${esc(v.itemsSummary)}</div><div class="hr"></div>` : ''}
+<table>${voucherRow('IMPORTE', formatARS(v.amountCents), 'total')}</table>`,
+  );
+}
+
+export interface DepositVoucher {
+  depositNumber: string;
+  createdAt: string;
+  customerName: string;
+  quantity: number;
+  productDescription: string;
+  paymentLabel: string | null;
+  depositCents: number;
+  remainingCents: number;
+  logo?: string | null;
+}
+
+/** Comprobante de seña, en 80 mm. */
+export function renderDepositVoucherHtml(v: DepositVoucher): string {
+  return voucherDoc(
+    v.depositNumber,
+    `${voucherHead(v.logo, 'COMPROBANTE DE SEÑA', v.depositNumber)}
+<table class="meta">
+  ${voucherRow('Fecha', formatDate(v.createdAt))}
+  ${voucherRow('Cliente', v.customerName)}
+  ${voucherRow('Pago', v.paymentLabel)}
+</table>
+<div class="hr"></div>
+<div class="detail">${v.quantity} x ${esc(v.productDescription)}</div>
+<div class="hr"></div>
+<table>
+  ${voucherRow('Seña entregada', formatARS(v.depositCents), 'total')}
+  ${voucherRow('Resta al retirar', formatARS(v.remainingCents), 'bold')}
+</table>`,
+  );
 }
 
 export interface PrepaidVoucher {

@@ -44,6 +44,8 @@ import {
 import { parseBrandDiscounts, supplierDiscountFor } from '../../shared/supplierPricing';
 import { Logo } from '../components/Logo';
 import { arTodayIso } from '../../shared/time';
+import { nodeToA4Html } from '../print/nodeToHtml';
+import { printDocument } from '../print/printService';
 
 export const ReplenishmentPage: React.FC = () => {
   const { user } = useAuth();
@@ -98,6 +100,7 @@ export const ReplenishmentPage: React.FC = () => {
   const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | 'ordered' | 'received' | 'cancelled'>('all');
   const [creatingOrderForSupplierId, setCreatingOrderForSupplierId] = useState<number | null>(null);
   const [printOrder, setPrintOrder] = useState<PurchaseOrderDetail | null>(null);
+  const printOrderRef = useRef<HTMLDivElement>(null);
 
   // Modal: Confirmación de llegada de pedido (quién confirma que llegó + suma al stock)
   const [receiveModalOrder, setReceiveModalOrder] = useState<PurchaseOrderDetail | null>(null);
@@ -2296,7 +2299,7 @@ export const ReplenishmentPage: React.FC = () => {
       {/* MODAL DE IMPRESIÓN: Orden de Pedido a Proveedor */}
       {printOrder && (
         <div className="fixed inset-0 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4 z-50 overflow-y-auto">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-xl w-full p-6 space-y-5">
+          <div ref={printOrderRef} className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-xl w-full p-6 space-y-5">
             <div className="flex items-start justify-between border-b border-slate-200 pb-4">
               <div className="flex items-center gap-3">
                 <Logo className="h-10 w-10" />
@@ -2376,7 +2379,10 @@ export const ReplenishmentPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={async () => {
+                  const title = `Pedido ${printOrder.orderNumber}`;
+                  if (printOrderRef.current) printDocument({ kind: 'a4', title, html: await nodeToA4Html(printOrderRef.current, title) });
+                }}
                 className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-96"
               >
                 <Printer className="h-4 w-4" />

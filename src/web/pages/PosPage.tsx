@@ -33,7 +33,7 @@ import { SearchField } from '../components/SearchField';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS, parseMoneyToCents } from '../../shared/money';
 import { renderInternalReceiptHtml } from '../../shared/receipt-print';
-import { printHtml } from '../print/printHtml';
+import { printDocument } from '../print/printService';
 import { formatDateTime } from '../../shared/time';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
@@ -972,12 +972,14 @@ export const PosPage: React.FC = () => {
   /** Ticket interno como documento aparte de 80 mm (en negro y como texto: sale nítido en la térmica). */
   const handlePrintReceipt = () => {
     if (!lastSale) return;
-    printHtml(
-      renderInternalReceiptHtml(lastSale, {
+    printDocument({
+      kind: 'ticket',
+      title: `Ticket ${lastSale.saleNumber}`,
+      html: renderInternalReceiptHtml(lastSale, {
         title: receiptMode === 'view' ? receiptTitle : null,
         invoice: receiptArcaInvoice?.status === 'authorized' ? receiptArcaInvoice : null,
       }),
-    );
+    });
   };
 
   const loadRegisterOrders = async () => {

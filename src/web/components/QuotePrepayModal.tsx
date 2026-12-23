@@ -5,7 +5,7 @@ import { formatARS, parseMoneyToCents } from '../../shared/money';
 import { renderPrepaidVoucherHtml } from '../../shared/receipt-print';
 import type { QuoteDetail, QuotePrepayInput } from '../../shared/quotes';
 import { getTerminalId } from '../offline/terminal';
-import { printHtml } from '../print/printHtml';
+import { printDocument } from '../print/printService';
 
 const FORMATS: { id: QuotePrepayInput['paymentFormat']; label: string }[] = [
   { id: 'efectivo', label: 'Efectivo' },
@@ -47,8 +47,10 @@ export const QuotePrepayModal: React.FC<{
       };
       const saved = await apiFetch<QuoteDetail>(`/quotes/${quote.id}/prepay`, { method: 'POST', body: JSON.stringify(body) });
       if (print) {
-        printHtml(
-          renderPrepaidVoucherHtml({
+        printDocument({
+          kind: 'ticket',
+          title: `Pago de ${saved.quoteNumber}`,
+          html: renderPrepaidVoucherHtml({
             quoteNumber: saved.quoteNumber,
             customerName: saved.customerName,
             paidAt: new Date().toISOString(),
@@ -58,7 +60,7 @@ export const QuotePrepayModal: React.FC<{
             estimatedArrivalDate: arrival || null,
             items: saved.items.map((i) => ({ description: i.description, sku: i.sku, quantity: i.quantity })),
           }),
-        );
+        });
       }
       onDone(saved);
     } catch (err: any) {

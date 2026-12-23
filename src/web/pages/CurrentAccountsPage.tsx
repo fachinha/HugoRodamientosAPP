@@ -37,6 +37,9 @@ import { apiFetch } from '../api/client';
 import { CustomerNameAutocomplete } from '../components/CustomerNameAutocomplete';
 import { centsToInput, formatARS, parseMoneyToCents } from '../../shared/money';
 import { formatDate } from '../../shared/time';
+import { renderAccountVoucherHtml, renderDepositVoucherHtml } from '../../shared/receipt-print';
+import { ticketLogo } from '../print/nodeToHtml';
+import { isPrintServiceOn, printDocument } from '../print/printService';
 import { formatWhatsAppPhone, type QuoteDetail } from '../../shared/quotes';
 import {
   type AccountMovementDetail,
@@ -67,6 +70,43 @@ import { isCutoffReversal, movementLockReason } from '../../shared/accountEdits'
 import type { SaleDetail } from '../../worker/services/sales.service';
 import { StatStrip } from '../components/ui/StatStrip';
 import { AGING_BUCKETS, AGING_BUCKET_LABELS, formatYmd, receiptAllocations, type OpenDocument } from '../../shared/accountAging';
+
+const movementKindLabel = (m: AccountMovementDetail) =>
+  m.movementType === 'commitment' ? 'COMPROMISO DE PAGO' : m.returnOfId ? 'DEVOLUCIÓN DE MERCADERÍA' : 'RECIBO DE DINERO A CUENTA';
+
+/** Con la impresión directa salen por la ticketera, en 80 mm; si no, se imprime el recuadro de la pantalla. */
+async function printMovementVoucher(m: AccountMovementDetail) {
+  if (!isPrintServiceOn()) return window.print();
+  printDocument({
+    kind: 'ticket',
+    title: `${m.movementNumber} de ${m.customerName}`,
+    html: renderAccountVoucherHtml({
+      ...m,
+      kindLabel: movementKindLabel(m),
+      paymentLabel: m.paymentFormat ? PAYMENT_FORMAT_LABELS[m.paymentFormat] : null,
+      logo: await ticketLogo(),
+    }),
+  });
+}
+
+async function printDepositVoucher(d: CustomerDepositDetail) {
+  if (!isPrintServiceOn()) return window.print();
+  printDocument({
+    kind: 'ticket',
+    title: `Seña ${d.depositNumber} de ${d.customerName}`,
+    html: renderDepositVoucherHtml({
+      depositNumber: d.depositNumber,
+      createdAt: d.createdAt,
+      customerName: d.customerName,
+      quantity: d.quantity,
+      productDescription: d.productDescription,
+      paymentLabel: PAYMENT_FORMAT_LABELS[d.paymentFormat],
+      depositCents: d.depositAmountCents,
+      remainingCents: d.remainingBalanceCents,
+      logo: await ticketLogo(),
+    }),
+  });
+}
 
 interface CurrentAccountsPageProps {
   /** Dentro del POS (pestaña "Clientes y Señas"): sin el título de la página. */
@@ -2413,7 +2453,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                   {printMovement.movementNumber}
                 </span>
                 <p className="text-[11px] font-bold text-slate-700 mt-1 uppercase">
-                  {printMovement.movementType === 'commitment' ? 'COMPROMISO DE PAGO' : 'RECIBO DE DINERO A CUENTA'}
+                  {movementKindLabel(printMovement)}
                 </p>
                 <p className="text-[10px] text-slate-400">{formatDate(printMovement.createdAt)}</p>
               </div>
@@ -2445,7 +2485,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 no-print">
-              <button type="button" onClick={() => window.print()} className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+              <button type="button" onClick={() => printMovementVoucher(printMovement)} className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-96">
                 <Printer className="h-4 w-4" />
                 <span>Imprimir</span>
               </button>
@@ -2501,7 +2541,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 no-print">
-              <button type="button" onClick={() => window.print()} className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+              <button type="button" onClick={() => printDepositVoucher(printDeposit)} className="px-4 py-2 bg-slate-900 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer active:scale-96">
                 <Printer className="h-4 w-4" />
                 <span>Imprimir</span>
               </button>

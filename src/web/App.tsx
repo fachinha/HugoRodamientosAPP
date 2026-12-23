@@ -20,6 +20,7 @@ import { AlertsPage } from './pages/AlertsPage';
 import { MovementsPage } from './pages/MovementsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AuthCodesPage } from './pages/AuthCodesPage';
+import { PrintJobs } from './print/PrintJobs';
 import { canAuthorize } from '../shared/authCodes';
 import { LoginPage } from './pages/LoginPage';
 import { SetupPage } from './pages/SetupPage';
@@ -148,6 +149,7 @@ export const App: React.FC = () => {
           <TutorialProvider>
             <CopilotProvider>
               <AppContent />
+              <PrintJobs />
             </CopilotProvider>
           </TutorialProvider>
         </BrowserRouter>

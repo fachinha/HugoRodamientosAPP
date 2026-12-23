@@ -17,6 +17,8 @@ import { Logo } from './Logo';
 import { formatARS } from '../../shared/money';
 import { formatDateTime, formatDate } from '../../shared/time';
 import { apiFetch } from '../api/client';
+import { nodeToA4Html } from '../print/nodeToHtml';
+import { isPrintServiceOn, printDocument } from '../print/printService';
 import {
   type QuoteDetail,
   formatWhatsAppPhone,
@@ -70,8 +72,10 @@ export const QuotePrintModal: React.FC<QuotePrintModalProps> = ({
     }
   };
 
-  const handlePrint = () => {
-    window.print();
+  const handlePrint = async () => {
+    if (!isPrintServiceOn() || !voucherRef.current) return window.print();
+    const title = `Presupuesto ${quote.quoteNumber}`;
+    printDocument({ kind: 'a4', title, html: await nodeToA4Html(voucherRef.current, title) });
   };
 
   const handleCopyWhatsApp = async () => {

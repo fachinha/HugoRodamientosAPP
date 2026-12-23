@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { FileText, Loader2, RotateCcw, AlertTriangle, CheckCircle2, Undo2, Printer, Receipt } from 'lucide-react';
 import { renderFiscalDocumentHtml, saleConditionFor, type FiscalIssuer } from '../../shared/fiscal-print';
-import { printHtml } from '../print/printHtml';
+import { printDocument } from '../print/printService';
 import { apiFetch, ApiClientError } from '../api/client';
 import { formatARS } from '../../shared/money';
 import {
@@ -50,8 +50,10 @@ function QrImage({ url }: { url: string }) {
 
 async function printFiscal(inv: ArcaInvoiceRecord, sale: SaleDetail, issuer: FiscalIssuer, format: 'a4' | 'ticket80') {
   const qrDataUrl = inv.qrUrl ? await QRCode.toDataURL(inv.qrUrl, { margin: 1, width: 240, errorCorrectionLevel: 'M' }) : null;
-  printHtml(
-    renderFiscalDocumentHtml({
+  printDocument({
+    kind: format === 'a4' ? 'a4' : 'ticket',
+    title: `${inv.cbteTipoLabel} ${inv.numberFormatted ?? ''}`.trim(),
+    html: renderFiscalDocumentHtml({
       format,
       issuer,
       invoice: inv,
@@ -64,7 +66,7 @@ async function printFiscal(inv: ArcaInvoiceRecord, sale: SaleDetail, issuer: Fis
       qrDataUrl,
       issuedAt: inv.updatedAt,
     }),
-  );
+  });
 }
 
 function PrintButtons({ inv, sale, issuer }: { inv: ArcaInvoiceRecord; sale: SaleDetail; issuer: FiscalIssuer | null }) {

@@ -33,6 +33,8 @@ Windows para esa impresora (o una ticketera USB) y que figure como impresora de 
    ```
    Con `--kiosk-printing` todo sale por la **impresora predeterminada de Windows**: en las PC de mostrador,
    la ticketera. La factura A4 se imprime desde otra PC o con un acceso directo sin `--kiosk-printing`.
+   En la PC1 no hace falta: con el programa Hugo Impresion abierto, activar Configuración → Impresoras →
+   "Impresión directa". Cada documento sale por su impresora. Si Chrome pide permiso para la red local, Permitir.
 2. En la ticketera: tamaño de papel 80 mm (o 72 mm imprimible), márgenes mínimos.
 3. Entrar con el usuario del cajero. En **Punto de Venta → Caja del Día**, tocar el nombre de la PC y ponerle
    **Caja 1 / Caja 2 / Caja 3**.
