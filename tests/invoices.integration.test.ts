@@ -411,8 +411,7 @@ describe('Supplier Invoices & AI Intake Integration Tests', () => {
 
     const parseData = (await parseRes.json()) as any;
     // Advertencia de duplicado presente
-    expect(parseData.existingInvoiceWarning).toBeTruthy();
-    expect(parseData.existingInvoiceWarning).toContain('0008-00271167');
+    expect(parseData.duplicate).toMatchObject({ kind: 'same', invoiceNumber: expect.stringContaining('0008-00271167') });
 
     // Debe coincidir mediante alias previo o SKU exacto
     expect(['alias', 'exact_sku']).toContain(parseData.items[0].matchType);

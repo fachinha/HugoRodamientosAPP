@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import type { InvoiceParsedHeader, InvoiceMatchedItem } from '../../shared/schemas';
+import type { InvoiceDuplicate } from '../../shared/supplierDues';
 
 interface InvoiceUploaderModalProps {
   isOpen: boolean;
@@ -18,7 +19,7 @@ interface InvoiceUploaderModalProps {
   onParsed: (result: {
     invoice: InvoiceParsedHeader;
     items: InvoiceMatchedItem[];
-    existingInvoiceWarning?: string | null;
+    duplicate?: InvoiceDuplicate | null;
   }) => void;
 }
 

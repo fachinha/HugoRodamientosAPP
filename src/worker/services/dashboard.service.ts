@@ -2,7 +2,8 @@ import type { ServiceContext } from '../env';
 import { arTodayIso } from '../../shared/time';
 import { canApproveCash, canUseModule } from '../../shared/roles';
 import { AGING_BUCKETS } from '../../shared/accountAging';
-import { addDaysYmd } from '../../shared/supplierDues';
+import type { SupplierDue } from '../../shared/supplierDues';
+import { urgentDues } from './supplier-dues.service';
 import { getFastLiveStockCounts } from '../lib/cache';
 import { CurrentAccountsService } from './current-accounts.service';
 import { GENERIC_SKUS, LINES } from './metrics.service';
@@ -55,8 +56,8 @@ export interface DashboardData {
     overdueDebt: { customers: number; cents: number } | null;
     /** Cierres de caja que esperan el OK de este usuario (dueño o encargado). */
     cashToApprove: number | null;
-    /** Facturas de compra a pagar: vencidas y de los próximos 7 días (quien maneja Caja y finanzas). */
-    supplierDues: { overdueCount: number; overdueCents: number; weekCount: number; weekCents: number } | null;
+    /** Facturas de compra a pagar, vencidas y de los próximos 7 días: para quien las paga o las carga. */
+    supplierDues: SupplierDue[] | null;
   };
 }
 
@@ -116,9 +117,9 @@ export class DashboardService {
     const canAccounts = can('current-accounts');
     const canOrder = can('replenishment');
     const canCash = can('pos') && canApproveCash(user);
-    const canPay = can('finance');
+    const seesDues = can('finance', 'inventory');
 
-    const [demandRes, incomingRes, stockCounts, quotesRow, depositsRow, aging, cashRow, duesRow] = await Promise.all([
+    const [demandRes, incomingRes, stockCounts, quotesRow, depositsRow, aging, cashRow, dues] = await Promise.all([
       db
         .prepare(
           `SELECT p.id AS product_id, p.sku, p.name, p.supplier_name, p.stock, p.min_stock, p.target_stock,
@@ -178,18 +179,7 @@ export class DashboardService {
             .bind(...(user.role === 'admin' ? [] : [user.id]))
             .first<{ n: number }>()
         : null,
-      canPay
-        ? db
-            .prepare(
-              `SELECT SUM(CASE WHEN due_date < ? THEN 1 ELSE 0 END) AS overdue_n,
-                      SUM(CASE WHEN due_date < ? THEN amount_cents ELSE 0 END) AS overdue_cents,
-                      SUM(CASE WHEN due_date >= ? THEN 1 ELSE 0 END) AS week_n,
-                      SUM(CASE WHEN due_date >= ? THEN amount_cents ELSE 0 END) AS week_cents
-               FROM supplier_dues WHERE paid_on IS NULL AND due_date <= ?`,
-            )
-            .bind(today, today, today, today, addDaysYmd(today, 7))
-            .first<{ overdue_n: number | null; overdue_cents: number | null; week_n: number | null; week_cents: number | null }>()
-        : null,
+      seesDues ? urgentDues(this.ctx) : null,
     ]);
 
     const demand = demandRes.results || [];
@@ -260,14 +250,7 @@ export class DashboardService {
         depositsArrived: canAccounts ? (depositsRow?.arrived ?? 0) : null,
         overdueDebt,
         cashToApprove: canCash ? (cashRow?.n ?? 0) : null,
-        supplierDues: canPay
-          ? {
-              overdueCount: duesRow?.overdue_n ?? 0,
-              overdueCents: duesRow?.overdue_cents ?? 0,
-              weekCount: duesRow?.week_n ?? 0,
-              weekCents: duesRow?.week_cents ?? 0,
-            }
-          : null,
+        supplierDues: dues,
       },
     };
   }

@@ -13,8 +13,9 @@ import { resolveOpenAiConfig } from '../lib/openai';
 import { resolveAnthropicConfig } from '../lib/anthropic';
 import { isolateCanonicalPartCode } from '../../shared/partCodeUtils';
 import { isSameInvoiceNumber, parseInvoiceNumber } from '../../shared/invoiceNumber';
-import { suggestDues, type DueSuggestion } from '../../shared/supplierDues';
-import { invoiceDueStmts } from './supplier-dues.service';
+import { suggestDues, type DueSuggestion, type InvoiceDuplicate } from '../../shared/supplierDues';
+import { formatDateTime } from '../../shared/time';
+import { invoiceDueStmts, SupplierDuesService, urgentDues } from './supplier-dues.service';
 import type {
   InvoiceParsedHeader,
   InvoiceMatchedItem,
@@ -120,39 +121,77 @@ export class InvoicesService {
   }
 
   /**
-   * Normaliza una clave de proveedor de entre 10 y 20 caracteres compatible con el CHECK de SQLite
-   * en `supplier_invoices.supplier_cuit` y `supplier_product_aliases.supplier_cuit`.
-   */
-  /**
-   * Busca la misma factura ya cargada del mismo proveedor (por CUIT, nombre de la factura o nombre del
-   * proveedor registrado). El número se compara normalizado: "A-0001-00004567", "0001 4567" y
+   * Busca si la factura ya está cargada. El número se compara normalizado: "A-0001-00004567", "0001 4567" y
    * "000100004567" son la misma, así no se escapa por cómo lo leyó la IA o cómo se tipeó.
+   * - same: mismo número del mismo proveedor (por CUIT o nombre), o mismo número y mismo total aunque el
+   *   proveedor se haya leído distinto. No se puede volver a cargar.
+   * - possible: mismo proveedor con igual fecha y total, o igual número con otro punto de venta: suele ser la
+   *   misma con el número mal leído. Avisa y decide quien la carga.
+   * `beforeId` limita la búsqueda a lo cargado antes que ese ingreso.
    */
-  private async findDuplicateInvoice(
-    invoiceNumber: string,
-    cuit: string | null,
-    supplierName: string,
-    registeredSupplierName: string | null,
-  ): Promise<{ id: number; created_at: string; invoice_number: string } | null> {
-    const parsed = parseInvoiceNumber(invoiceNumber);
-    const needle = parsed ? String(parsed.number) : invoiceNumber;
-    const candidates = await this.ctx.db
+  async findDuplicate(
+    input: { invoiceNumber: string; supplierName: string; supplierCuit?: string | null; invoiceDate?: string | null; totalCents?: number },
+    opts: { matchedSupplier?: MatchedSupplierRow | null; beforeId?: number } = {},
+  ): Promise<InvoiceDuplicate | null> {
+    const number = input.invoiceNumber.trim();
+    const parsed = parseInvoiceNumber(number);
+    const total = input.totalCents ?? 0;
+    const supplier =
+      opts.matchedSupplier !== undefined ? opts.matchedSupplier : await this.findMatchingSupplier(input.supplierName, input.supplierCuit || undefined);
+    const digits = (v: string | null | undefined) => (v || '').replace(/\D/g, '');
+    const cuits = new Set([digits(input.supplierCuit), digits(supplier?.cuit)].filter((c) => c.length >= 10));
+    const lower = (v: string | null | undefined) => (v || '').trim().toLowerCase();
+    const names = new Set([lower(input.supplierName), lower(supplier?.name)].filter(Boolean));
+
+    const res = await this.ctx.db
       .prepare(
-        `SELECT id, created_at, invoice_number FROM supplier_invoices
-         WHERE ((? IS NOT NULL AND supplier_cuit = ?)
-                OR lower(trim(supplier_name)) = lower(trim(?))
-                OR (? IS NOT NULL AND lower(trim(supplier_name)) = lower(trim(?))))
-           AND (invoice_number = ? OR instr(invoice_number, ?) > 0)
-         ORDER BY id`,
+        `SELECT si.id, si.supplier_name, si.supplier_cuit, si.invoice_number, si.invoice_date, si.total_cents, si.created_at, u.display_name AS user_name
+         FROM supplier_invoices si LEFT JOIN users u ON u.id = si.user_id
+         WHERE si.id < ? AND (si.invoice_number = ? OR instr(si.invoice_number, ?) > 0 OR (? > 0 AND si.total_cents = ? AND si.invoice_date = ?))
+         ORDER BY si.id`,
       )
-      .bind(cuit, cuit, supplierName, registeredSupplierName, registeredSupplierName, invoiceNumber, needle)
-      .all<{ id: number; created_at: string; invoice_number: string }>();
-    return (
-      candidates.results.find((c) => c.invoice_number === invoiceNumber || isSameInvoiceNumber(c.invoice_number, invoiceNumber)) ??
-      null
+      .bind(opts.beforeId ?? 2_000_000_000, number, parsed ? String(parsed.number) : number, total, total, input.invoiceDate ?? '')
+      .all<any>();
+
+    let possible: any = null;
+    for (const c of res.results || []) {
+      const other = parseInvoiceNumber(c.invoice_number);
+      const sameSupplier = names.has(lower(c.supplier_name)) || cuits.has(digits(c.supplier_cuit));
+      const sameNumber = c.invoice_number === number || isSameInvoiceNumber(c.invoice_number, number);
+      const sameTotal = total > 0 && Math.abs(c.total_cents - total) <= 100;
+      const fullNumbers = parsed?.pointOfSale != null && other?.pointOfSale != null;
+      if (sameNumber && (sameSupplier || (sameTotal && fullNumbers))) return this.toDuplicate('same', c);
+      if (possible || !sameSupplier || (parsed && other && parsed.kind !== other.kind)) continue;
+      if ((sameTotal && c.invoice_date === input.invoiceDate) || (parsed && other && parsed.number === other.number)) possible = c;
+    }
+    return possible ? this.toDuplicate('possible', possible) : null;
+  }
+
+  private toDuplicate(kind: InvoiceDuplicate['kind'], r: any): InvoiceDuplicate {
+    return {
+      kind,
+      invoiceId: r.id,
+      invoiceNumber: r.invoice_number,
+      supplierName: r.supplier_name,
+      invoiceDate: r.invoice_date ?? null,
+      totalCents: r.total_cents,
+      createdAt: r.created_at,
+      userName: r.user_name ?? null,
+    };
+  }
+
+  private duplicateError(d: InvoiceDuplicate): Error {
+    return Errors.conflict(
+      'DUPLICATE_INVOICE',
+      `Esta factura ya la cargó ${d.userName ?? 'otro usuario'} el ${formatDateTime(d.createdAt)} (${d.supplierName}, ${d.invoiceNumber}). No se vuelve a sumar el stock.`,
+      { invoiceId: d.invoiceId },
     );
   }
 
+  /**
+   * Normaliza una clave de proveedor de entre 10 y 20 caracteres compatible con el CHECK de SQLite
+   * en `supplier_invoices.supplier_cuit` y `supplier_product_aliases.supplier_cuit`.
+   */
   private buildValidCuitOrNull(rawCuit?: string | null): string | null {
     const trimmed = (rawCuit || '').trim();
     if (trimmed.length >= 10 && trimmed.length <= 20) return trimmed;
@@ -171,7 +210,7 @@ export class InvoicesService {
   ): Promise<{
     invoice: InvoiceParsedHeader;
     items: InvoiceMatchedItem[];
-    existingInvoiceWarning?: string | null;
+    duplicate: InvoiceDuplicate | null;
     pricingMarginPct: number;
     supplierDiscounts: SupplierDiscountConfig | null;
     dueSuggestion: DueSuggestion;
@@ -200,19 +239,18 @@ export class InvoicesService {
     const marginPct = Number(marginRow?.value ?? DEFAULT_MARGIN_PCT) || DEFAULT_MARGIN_PCT;
 
     // 1. Verificar si este comprobante ya fue ingresado previamente
-    const existing = parsed.invoiceNumber
-      ? await this.findDuplicateInvoice(
-          String(parsed.invoiceNumber).trim(),
-          this.buildValidCuitOrNull(parsed.supplierCuit || cleanCuit) || this.buildValidCuitOrNull(matchedSupplier?.cuit),
-          String(parsed.supplierName || '').trim(),
-          matchedSupplier?.name ?? null,
+    const duplicate = parsed.invoiceNumber
+      ? await this.findDuplicate(
+          {
+            invoiceNumber: String(parsed.invoiceNumber),
+            supplierName: String(parsed.supplierName || ''),
+            supplierCuit: parsed.supplierCuit,
+            invoiceDate: parsed.invoiceDate,
+            totalCents: parsed.totalCents,
+          },
+          { matchedSupplier },
         )
       : null;
-
-    let existingInvoiceWarning: string | null = null;
-    if (existing) {
-      existingInvoiceWarning = `Atención: Esta factura (${existing.invoice_number}) ya fue registrada previamente el ${existing.created_at.slice(0, 10)}.`;
-    }
 
     // 2. Homologar cada ítem contra el inventario existente.
     // Todas las búsquedas van agrupadas (unas pocas consultas en total, no varias por renglón):
@@ -447,7 +485,7 @@ export class InvoicesService {
     return {
       invoice: parsed,
       items: matchedItems,
-      existingInvoiceWarning,
+      duplicate,
       pricingMarginPct: marginPct,
       supplierDiscounts: discountCfg,
       dueSuggestion: suggestDues({
@@ -476,6 +514,8 @@ export class InvoicesService {
     updatedCount: number;
     createdCount: number;
     totalUnitsAdded: number;
+    /** Ya tenía vencimientos cargados a mano: se dejaron esos. */
+    keptManualDues?: boolean;
   }> {
     const {
       idempotencyKey,
@@ -489,6 +529,7 @@ export class InvoicesService {
       grossTotalCents,
       discountPct,
       discountCents,
+      costDiscountPct,
       notes,
       items,
     } = params;
@@ -497,6 +538,22 @@ export class InvoicesService {
     if (validItems.length === 0) {
       throw Errors.badRequest('No se seleccionó ningún artículo para ingresar al stock.');
     }
+    // Se valida todo antes de guardar: una cabecera suelta después figuraría como factura ya cargada.
+    const createItems = validItems.filter((it) => it.action === 'create_and_stock');
+    for (const it of createItems) {
+      if (!it.newProduct || !it.newProduct.sku?.trim() || !it.newProduct.name?.trim()) {
+        throw Errors.badRequest(`Datos incompletos para el nuevo producto con código "${it.supplierCode}".`);
+      }
+    }
+    const toUpdate = validItems.filter((it) => it.action === 'update_stock');
+    const withoutId = toUpdate.find((it) => !it.productId);
+    if (withoutId) throw Errors.badRequest(`Falta el identificador de producto para "${withoutId.supplierCode}".`);
+    const updateIds = [...new Set(toUpdate.map((it) => it.productId!))];
+    const found = new Set(
+      (await this.selectIn<{ id: number }>(updateIds.map(String), (ph) => `SELECT id FROM products WHERE id IN (${ph})`)).map((r) => Number(r.id)),
+    );
+    const missing = updateIds.find((id) => !found.has(id));
+    if (missing) throw Errors.notFound(`El producto id ${missing}`);
 
     // 0. Verificar idempotencia
     const existingMovement = await this.ctx.db
@@ -536,14 +593,15 @@ export class InvoicesService {
     const safeInvoiceDate = normalizeInvoiceDateString(invoiceDate);
 
     // La misma factura cargada dos veces duplicaría el stock: se rechaza.
-    const dupInvoice = await this.findDuplicateInvoice(safeInvoiceNumber, validInvoiceCuit, safeSupplierName, matchedSupplier?.name ?? null);
-    if (dupInvoice) {
-      throw Errors.conflict(
-        'DUPLICATE_INVOICE',
-        `La factura ${safeInvoiceNumber} de ${safeSupplierName} ya se cargó el ${dupInvoice.created_at.slice(0, 10)} como ${dupInvoice.invoice_number} (ingreso #${dupInvoice.id}). No se vuelve a sumar el stock.`,
-        { invoiceId: dupInvoice.id },
-      );
-    }
+    const dupInput = {
+      invoiceNumber: safeInvoiceNumber,
+      supplierName: safeSupplierName,
+      supplierCuit: validInvoiceCuit,
+      invoiceDate: safeInvoiceDate,
+      totalCents: Math.max(0, Math.round(totalCents || 0)),
+    };
+    const dup = await this.findDuplicate(dupInput, { matchedSupplier });
+    if (dup?.kind === 'same') throw this.duplicateError(dup);
 
     let combinedNotes = notes?.trim() || '';
     if (discountCents && discountCents > 0) {
@@ -554,6 +612,9 @@ export class InvoicesService {
           ? ` s/Total $ ${(grossTotalCents / 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
           : '';
       const discTag = `Descuento aplicado al comprobante: -$ ${discArs}${pctTxt}${grossTxt}`;
+      combinedNotes = combinedNotes ? `${combinedNotes} | ${discTag}` : discTag;
+    } else if (costDiscountPct && costDiscountPct > 0) {
+      const discTag = `Descuento del ${String(Math.round(costDiscountPct * 100) / 100).replace('.', ',')}% aplicado a los costos (el total de la factura no cambia)`;
       combinedNotes = combinedNotes ? `${combinedNotes} | ${discTag}` : discTag;
     }
 
@@ -583,6 +644,13 @@ export class InvoicesService {
     const invoiceResult = await insertInvoiceStmt.run();
     const invoiceId = invoiceResult.meta.last_row_id;
 
+    // Dos personas confirmando la misma a la vez: queda la que entró primero.
+    const raced = await this.findDuplicate(dupInput, { matchedSupplier, beforeId: Number(invoiceId) });
+    if (raced?.kind === 'same') {
+      await this.ctx.db.prepare('DELETE FROM supplier_invoices WHERE id = ?').bind(invoiceId).run();
+      throw this.duplicateError(raced);
+    }
+
     let updatedCount = 0;
     let createdCount = 0;
     let totalUnitsAdded = 0;
@@ -593,12 +661,6 @@ export class InvoicesService {
     // Artículos nuevos: se buscan por SKU y se crean todos juntos (pocas consultas, no varias por renglón).
     const skuToProductIdMap = new Map<string, number>();
     const createdSkus = new Set<string>();
-    const createItems = validItems.filter((it) => it.action === 'create_and_stock');
-    for (const it of createItems) {
-      if (!it.newProduct || !it.newProduct.sku?.trim() || !it.newProduct.name?.trim()) {
-        throw Errors.badRequest(`Datos incompletos para el nuevo producto con código "${it.supplierCode}".`);
-      }
-    }
     const newSkus = Array.from(new Set(createItems.map((it) => it.newProduct!.sku.trim())));
     for (const r of await this.selectIn<{ id: number; sku: string }>(newSkus, (ph) => `SELECT id, sku FROM products WHERE sku IN (${ph})`)) {
       skuToProductIdMap.set(r.sku.toLowerCase(), r.id);
@@ -788,12 +850,16 @@ export class InvoicesService {
       }
     }
 
+    // Si alguien ya había cargado a mano la deuda de esta factura, se une a ella en vez de sumar otra.
+    const manualDues = await new SupplierDuesService(this.ctx).manualFor([safeSupplierName, matchedSupplier?.name ?? ''], safeInvoiceNumber);
     batchStmts.push(
-      ...invoiceDueStmts(
-        this.ctx,
-        { id: invoiceId, supplierName: safeSupplierName, invoiceNumber: safeInvoiceNumber, createdAt: now },
-        params.dues ?? [],
-      ),
+      ...(manualDues.length > 0
+        ? manualDues.map((d) => this.ctx.db.prepare('UPDATE supplier_dues SET invoice_id = ? WHERE id = ?').bind(invoiceId, d.id))
+        : invoiceDueStmts(
+            this.ctx,
+            { id: invoiceId, supplierName: safeSupplierName, invoiceNumber: safeInvoiceNumber, createdAt: now },
+            params.dues ?? [],
+          )),
     );
 
     batchStmts.push(
@@ -822,6 +888,7 @@ export class InvoicesService {
       updatedCount,
       createdCount,
       totalUnitsAdded,
+      keptManualDues: manualDues.length > 0,
     };
   }
 
@@ -851,8 +918,15 @@ export class InvoicesService {
       .bind(pageSize, offset)
       .all<any>();
 
+    const items = results || [];
+    const [duesByInvoice, urgent] = await Promise.all([
+      new SupplierDuesService(this.ctx).forInvoices(items.map((i) => Number(i.id))),
+      urgentDues(this.ctx),
+    ]);
+
     return {
-      items: results || [],
+      items: items.map((i) => ({ ...i, dues: duesByInvoice.get(Number(i.id)) ?? [] })),
+      urgentDues: urgent,
       total,
       page,
       pageSize,
@@ -889,6 +963,7 @@ export class InvoicesService {
 
     return {
       invoice,
+      dues: (await new SupplierDuesService(this.ctx).forInvoices([id])).get(id) ?? [],
       movements: movements.results || [],
     };
   }

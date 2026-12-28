@@ -42,6 +42,42 @@ export interface SupplierDue {
   paidByName: string | null;
 }
 
+/** Días de anticipación con que se avisa un vencimiento. */
+export const DUE_SOON_DAYS = 7;
+
+/** Vencimientos de una factura de compra cargada después, porque entró sin fecha de pago. */
+export const invoiceDuesCreateSchema = z.object({ dues: z.array(invoiceDueSchema).min(1, 'Cargá al menos un vencimiento').max(24) });
+
+export const invoiceDuplicateCheckSchema = z.object({
+  invoiceNumber: z.string().trim().min(1).max(50),
+  supplierName: z.string().trim().max(120),
+  supplierCuit: z.string().trim().max(20).nullish(),
+  invoiceDate: ymd.nullish(),
+  totalCents: z.number().int().min(0).optional(),
+});
+
+/** Factura de compra ya cargada que coincide con la que se está por cargar. */
+export interface InvoiceDuplicate {
+  /** same = es la misma, no se puede cargar; possible = se parece mucho, decide quien la carga. */
+  kind: 'same' | 'possible';
+  invoiceId: number;
+  invoiceNumber: string;
+  supplierName: string;
+  invoiceDate: string | null;
+  totalCents: number;
+  createdAt: string;
+  userName: string | null;
+}
+
+/** "Venció hace 3 días", "Vence hoy", "Vence mañana", "Vence en 5 días". */
+export function dueLabel(dueDate: string, today: string): string {
+  const days = Math.round((Date.parse(dueDate) - Date.parse(today)) / 86400000);
+  if (days === 0) return 'Vence hoy';
+  if (days === 1) return 'Vence mañana';
+  if (days === -1) return 'Venció ayer';
+  return days > 0 ? `Vence en ${days} días` : `Venció hace ${-days} días`;
+}
+
 export interface SupplierDuesMonth {
   month: string; // YYYY-MM
   today: string;

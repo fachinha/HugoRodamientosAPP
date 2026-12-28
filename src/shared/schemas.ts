@@ -598,6 +598,8 @@ export const invoiceConfirmRequestSchema = z.object({
   grossTotalCents: z.number().int().min(0).optional(),
   discountPct: z.number().min(0).max(100).optional(),
   discountCents: z.number().int().min(0).optional(),
+  /** Descuento aplicado solo a los costos de los productos: el total de la factura no cambia. */
+  costDiscountPct: z.number().min(0).max(100).optional(),
   notes: z.string().trim().max(500).nullish(),
   /** Vencimientos a agendar para pagarla. Vacío = no se agenda ningún pago. */
   dues: z.array(invoiceDueSchema).max(24).optional(),

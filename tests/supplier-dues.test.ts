@@ -132,7 +132,7 @@ describe('Vencimientos: factura, pago y cash', () => {
     expect(g.rows.every((r, i) => i === 0 || r.openingBalanceCents === g.rows[i - 1].closingProjectedBalanceCents)).toBe(true);
   });
 
-  it('lo vencido se espera hoy en el cash y avisa en Inicio solo a quien maneja pagos', async () => {
+  it('lo vencido se espera hoy en el cash y avisa en Inicio a quien paga o carga las facturas', async () => {
     const svc = new SupplierDuesService(ctx);
     const input = { supplierName: 'Deuda Vieja SA', invoiceNumber: '0001-00000009', dueDate: addDaysYmd(today, -20), amountCents: 70000 };
     const due = await svc.create(input);
@@ -141,9 +141,9 @@ describe('Vencimientos: factura, pago y cash', () => {
     expect((await svc.month(today.slice(0, 7))).overdue.map((d) => d.id)).toEqual([due.id]);
 
     const home = async (p: RolePreset) => (await new DashboardService(as(p)).getDashboardData()).pending.supplierDues;
-    expect(await home('administrativo')).toMatchObject({ overdueCount: 1, overdueCents: 70000, weekCount: 1, weekCents: 60500 });
-    expect(await home('dueno')).toMatchObject({ overdueCount: 1 });
-    expect(await home('encargado')).toBeNull();
+    expect((await home('administrativo'))!.map((d) => [d.supplierName, d.amountCents])).toEqual([['Deuda Vieja SA', 70000], ['Proveedor Vto', 60500]]);
+    expect(await home('dueno')).toHaveLength(2);
+    expect(await home('encargado')).toHaveLength(2); // carga facturas de compra: también se entera
     expect(await home('caja')).toBeNull();
 
     const nearby = await svc.create({ supplierName: 'Mes Vecino', dueDate: '2027-05-01', amountCents: 100 });
@@ -152,9 +152,73 @@ describe('Vencimientos: factura, pago y cash', () => {
     await svc.remove(nearby.id);
 
     await svc.update(due.id, { dueDate: today, amountCents: 80000 });
-    expect(await home('administrativo')).toMatchObject({ overdueCount: 0, weekCount: 2 });
+    expect((await home('administrativo'))!.every((d) => d.dueDate >= today)).toBe(true);
     await svc.remove(due.id);
     await expect(svc.get(due.id)).rejects.toMatchObject({ status: 404 });
+  });
+
+  const intake = (o: Record<string, unknown>) =>
+    new InvoicesService(ctx).confirmIntake({
+      idempotencyKey: `dues_${Math.random().toString(36).slice(2, 12)}`, supplierName: 'Dup Rulemanes SA', supplierCuit: '30-71234567-1', invoiceNumber: '0003-00000777', invoiceDate: today,
+      subtotalCents: 100000, taxCents: 21000, totalCents: 121000, dues: [],
+      items: [{ action: 'create_and_stock', supplierCode: 'DUP-1', quantity: 1, netUnitCostCents: 100000, newProduct: { sku: 'DUP-1', name: 'Dup', priceCents: 1, costCents: 1 }, updatePrice: false, saveAlias: false }],
+      ...o,
+    } as any);
+
+  it('una factura que entró sin fecha recibe su vencimiento después, una sola vez', async () => {
+    const { invoiceId } = await intake({});
+    const svc = new SupplierDuesService(ctx);
+    const dues = [{ dueDate: addDaysYmd(today, 3), amountCents: 121000 }];
+    expect(await svc.addToInvoice(invoiceId, dues)).toMatchObject([{ invoiceId, supplierName: 'Dup Rulemanes SA', amountCents: 121000 }]);
+    await expect(svc.addToInvoice(invoiceId, dues)).rejects.toMatchObject({ status: 409 });
+    const list = await new InvoicesService(ctx).listInvoices();
+    expect(list.items.find((i: any) => i.id === invoiceId).dues).toHaveLength(1);
+    expect(list.urgentDues.some((d) => d.invoiceId === invoiceId)).toBe(true);
+  });
+
+  it('avisa si la factura ya está cargada, aunque la hayan leído distinto', async () => {
+    const find = (o: Record<string, unknown>) =>
+      new InvoicesService(ctx).findDuplicate({ invoiceNumber: '0003-00000777', supplierName: 'Dup Rulemanes SA', invoiceDate: today, totalCents: 121000, ...o });
+    expect(await find({ invoiceNumber: 'A 0003 777' })).toMatchObject({ kind: 'same', userName: 'Ana' });
+    expect(await find({ supplierName: 'Rulemanes', supplierCuit: '30712345671', totalCents: 5 })).toMatchObject({ kind: 'same' });
+    expect(await find({ supplierName: 'Otro nombre' })).toMatchObject({ kind: 'same' }); // mismo número y total
+    expect(await find({ supplierName: 'Otro proveedor', totalCents: 999 })).toBeNull();
+    expect(await find({ invoiceNumber: '0003-00000771' })).toMatchObject({ kind: 'possible' }); // número mal leído
+    expect(await find({ invoiceNumber: '0003-00000771', totalCents: 5000 })).toBeNull();
+    expect(await find({ invoiceNumber: 'NC 0003-00000777' })).toBeNull();
+    await expect(intake({ supplierName: 'Rulemanes', supplierCuit: '30712345671' })).rejects.toMatchObject({ code: 'DUPLICATE_INVOICE' });
+  });
+
+  it('dos personas confirmando la misma a la vez suman el stock una sola vez', async () => {
+    const one = { invoiceNumber: '0003-00000900', totalCents: 90000 };
+    const res = await Promise.allSettled([intake(one), intake(one)]);
+    expect(res.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM supplier_invoices WHERE invoice_number = '0003-00000900'`).first('n')).toBe(1);
+  });
+
+  it('una factura rechazada no queda como cargada', async () => {
+    const bad = { invoiceNumber: '0003-00000901', totalCents: 90100, items: [{ action: 'update_stock', productId: 99999999, supplierCode: 'X', quantity: 1, netUnitCostCents: 1, updatePrice: false, saveAlias: false }] };
+    await expect(intake(bad)).rejects.toMatchObject({ status: 404 });
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM supplier_invoices WHERE invoice_number = '0003-00000901'`).first('n')).toBe(0);
+  });
+
+  it('la deuda cargada a mano se une a la factura en vez de duplicarse', async () => {
+    const svc = new SupplierDuesService(ctx);
+    const manual = await svc.create({ supplierName: 'Dup Rulemanes SA', invoiceNumber: '3-950', dueDate: addDaysYmd(today, 40), amountCents: 95000 });
+    const res = await intake({ invoiceNumber: '0003-00000950', totalCents: 95000, dues: [{ dueDate: addDaysYmd(today, 30), amountCents: 95000 }] });
+    expect(res.keptManualDues).toBe(true);
+    expect((await svc.forInvoices([res.invoiceId])).get(res.invoiceId)!.map((d) => d.id)).toEqual([manual.id]);
+  });
+
+  it('el descuento solo a los productos baja el costo y no el total', async () => {
+    const { invoiceId } = await intake({
+      invoiceNumber: '0003-00000960', totalCents: 121000, invoiceDate: addDaysYmd(today, -3), costDiscountPct: 10,
+      items: [{ action: 'create_and_stock', supplierCode: 'DUP-9', quantity: 1, netUnitCostCents: 90000, newProduct: { sku: 'DUP-9', name: 'Dup 9', priceCents: 1, costCents: 1 }, updatePrice: false, saveAlias: false }],
+    });
+    const { invoice } = await new InvoicesService(ctx).getInvoiceById(invoiceId);
+    expect(invoice.total_cents).toBe(121000);
+    expect(invoice.notes).toContain('10% aplicado a los costos');
+    expect(await db.prepare(`SELECT cost_cents AS n FROM products WHERE sku = 'DUP-9'`).first('n')).toBe(90000);
   });
 
   it('sin sesión la API no muestra nada', async () => {

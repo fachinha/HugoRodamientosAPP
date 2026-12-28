@@ -3,7 +3,7 @@ import { Errors } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
 import { arTodayIso } from '../../shared/time';
 import { isSameInvoiceNumber } from '../../shared/invoiceNumber';
-import { addDaysYmd } from '../../shared/supplierDues';
+import { addDaysYmd, DUE_SOON_DAYS } from '../../shared/supplierDues';
 import type {
   InvoiceDueInput,
   SupplierDue,
@@ -29,6 +29,15 @@ const toDue = (r: any): SupplierDue => ({
   paidFrom: r.paid_from ?? null,
   paidByName: r.paid_by_name ?? null,
 });
+
+/** Lo que hay que pagar ya: vencido y de los próximos días, por fecha. */
+export async function urgentDues(ctx: ServiceContext): Promise<SupplierDue[]> {
+  const res = await ctx.db
+    .prepare(`${SELECT} WHERE d.paid_on IS NULL AND d.due_date <= ? ORDER BY d.due_date, d.id`)
+    .bind(addDaysYmd(arTodayIso(), DUE_SOON_DAYS))
+    .all<any>();
+  return (res.results || []).map(toDue);
+}
 
 /** Altas de los vencimientos de una factura, para el mismo batch que la guarda. */
 export function invoiceDueStmts(
@@ -83,6 +92,47 @@ export class SupplierDuesService {
     };
   }
 
+  async forInvoices(ids: number[]): Promise<Map<number, SupplierDue[]>> {
+    const out = new Map<number, SupplierDue[]>();
+    for (let i = 0; i < ids.length; i += 40) {
+      const part = ids.slice(i, i + 40);
+      const res = await this.ctx.db
+        .prepare(`${SELECT} WHERE d.invoice_id IN (${part.map(() => '?').join(',')}) ORDER BY d.due_date, d.id`)
+        .bind(...part)
+        .all<any>();
+      for (const d of (res.results || []).map(toDue)) out.set(d.invoiceId!, [...(out.get(d.invoiceId!) ?? []), d]);
+    }
+    return out;
+  }
+
+  /** Vencimientos cargados a mano (sin factura) que corresponden a esta factura del proveedor. */
+  async manualFor(supplierNames: string[], invoiceNumber: string): Promise<SupplierDue[]> {
+    const names = [...new Set(supplierNames.map((n) => n.trim().toLowerCase()).filter(Boolean))];
+    if (names.length === 0) return [];
+    const res = await this.ctx.db
+      .prepare(`${SELECT} WHERE d.invoice_id IS NULL AND d.invoice_number IS NOT NULL AND lower(trim(d.supplier_name)) IN (${names.map(() => '?').join(',')})`)
+      .bind(...names)
+      .all<any>();
+    return (res.results || []).map(toDue).filter((d) => isSameInvoiceNumber(d.invoiceNumber, invoiceNumber));
+  }
+
+  /** Para una factura que entró sin fecha de pago. */
+  async addToInvoice(invoiceId: number, dues: InvoiceDueInput[]): Promise<SupplierDue[]> {
+    const inv = await this.ctx.db
+      .prepare('SELECT id, supplier_name, invoice_number FROM supplier_invoices WHERE id = ?')
+      .bind(invoiceId)
+      .first<{ id: number; supplier_name: string; invoice_number: string }>();
+    if (!inv) throw Errors.notFound('La factura de proveedor');
+    if ((await this.forInvoices([invoiceId])).has(invoiceId)) {
+      throw Errors.conflict('DUPLICATE_DUE', 'Esta factura ya tiene su vencimiento cargado.');
+    }
+    await this.ctx.db.batch([
+      ...invoiceDueStmts(this.ctx, { id: inv.id, supplierName: inv.supplier_name, invoiceNumber: inv.invoice_number, createdAt: nowIso() }, dues),
+      auditStmt(this.ctx, 'supplier_due.create', 'supplier_invoices', invoiceId, { dues }),
+    ]);
+    return (await this.forInvoices([invoiceId])).get(invoiceId) ?? [];
+  }
+
   /** Deuda anterior al sistema o que no entró con una factura cargada acá. */
   async create(input: SupplierDueCreateInput): Promise<SupplierDue> {
     const number = input.invoiceNumber?.trim() || null;
@@ -95,11 +145,20 @@ export class SupplierDuesService {
         throw Errors.conflict('DUPLICATE_DUE', `La factura ${number} de ${input.supplierName} ya tiene cargado ese vencimiento.`);
       }
     }
+    // Si esa factura ya está cargada, el vencimiento queda unido a ella.
+    let invoiceId: number | null = null;
+    if (number) {
+      const invoices = await this.ctx.db
+        .prepare(`SELECT id, invoice_number FROM supplier_invoices WHERE lower(trim(supplier_name)) = lower(?)`)
+        .bind(input.supplierName)
+        .all<{ id: number; invoice_number: string }>();
+      invoiceId = invoices.results.find((r) => isSameInvoiceNumber(r.invoice_number, number))?.id ?? null;
+    }
     const res = await this.ctx.db
       .prepare(
-        `INSERT INTO supplier_dues (supplier_name, invoice_number, due_date, amount_cents, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO supplier_dues (invoice_id, supplier_name, invoice_number, due_date, amount_cents, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(input.supplierName, number, input.dueDate, input.amountCents, this.ctx.user.id, nowIso())
+      .bind(invoiceId, input.supplierName, number, input.dueDate, input.amountCents, this.ctx.user.id, nowIso())
       .run();
     const id = Number(res.meta.last_row_id);
     await auditStmt(this.ctx, 'supplier_due.create', 'supplier_dues', id, input).run();

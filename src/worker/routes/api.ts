@@ -100,6 +100,8 @@ import {
   cashflowEntryCreateSchema,
   cashflowOpeningSchema,
   supplierDueCreateSchema,
+  invoiceDuesCreateSchema,
+  invoiceDuplicateCheckSchema,
   supplierDueUpdateSchema,
   supplierDuePaySchema,
   paywayBankRuleSchema,
@@ -1006,6 +1008,17 @@ apiRoutes.get('/invoices', requireModule('inventory'), async (c) => {
   const service = new InvoicesService(createCtx(c));
   const data = await service.listInvoices({ page, pageSize });
   return c.json(data);
+});
+
+/** Antes de confirmar: ¿esta factura ya la cargó alguien? */
+apiRoutes.post('/invoices/check-duplicate', requireModule('inventory'), async (c) => {
+  const body = parseOrThrow(invoiceDuplicateCheckSchema, await c.req.json());
+  return c.json({ duplicate: await new InvoicesService(createCtx(c)).findDuplicate(body) });
+});
+
+apiRoutes.post('/invoices/:id/dues', requireModule('inventory'), async (c) => {
+  const body = parseOrThrow(invoiceDuesCreateSchema, await c.req.json());
+  return c.json(await new SupplierDuesService(createCtx(c)).addToInvoice(Number(c.req.param('id')), body.dues), 201);
 });
 
 apiRoutes.get('/invoices/:id', requireModule('inventory'), async (c) => {

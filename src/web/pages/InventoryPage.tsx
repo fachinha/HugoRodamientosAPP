@@ -31,20 +31,24 @@ import type { SupplierDetail } from '../../shared/replenishment';
 import type { MovementListItem } from '../../worker/services/stock.service';
 import type { InvoiceParsedHeader, InvoiceMatchedItem } from '../../shared/schemas';
 import { canUseModule } from '../../shared/roles';
+import { formatYmd } from '../../shared/accountAging';
+import type { InvoiceDuplicate, SupplierDue } from '../../shared/supplierDues';
+import { DuesAlert } from '../components/DuesAlert';
+import { InvoiceDueCell, InvoiceDuesModal } from '../components/InvoiceDues';
 
 export const InventoryPage: React.FC = () => {
   const { user } = useAuth();
   // Admin o rol con Inventario (Encargado, Administrativo): carga stock y facturas de compra.
   const isAdmin = canUseModule(user, 'inventory');
 
-  // Pestaña activa: movimientos (kardex) vs facturas
-  const [activeTab, setActiveTab] = useState<'movements' | 'invoices'>('movements');
 
   // Modales
   const [entryModalOpen, setEntryModalOpen] = useState(false);
   const [adjustModalOpen, setAdjustModalOpen] = useState(false);
   // El botón "Cargar factura" del Inicio abre el cargador directo.
   const [searchParams, setSearchParams] = useSearchParams();
+  // "Ver vencimientos" del Inicio abre directo en Facturas de compra.
+  const [activeTab, setActiveTab] = useState<'movements' | 'invoices'>(() => (isAdmin && searchParams.get('tab') === 'facturas' ? 'invoices' : 'movements'));
   const [invoiceUploaderOpen, setInvoiceUploaderOpen] = useState(() => isAdmin && searchParams.get('cargar') === 'factura');
   useEffect(() => {
     if (!searchParams.has('cargar')) return;
@@ -56,7 +60,7 @@ export const InventoryPage: React.FC = () => {
   const [parsedInvoiceData, setParsedInvoiceData] = useState<{
     invoice: InvoiceParsedHeader;
     items: InvoiceMatchedItem[];
-    existingInvoiceWarning?: string | null;
+    duplicate?: InvoiceDuplicate | null;
   } | null>(null);
 
   // Modal de detalle de factura histórica
@@ -98,6 +102,8 @@ export const InventoryPage: React.FC = () => {
   // Facturas recientes
   const [invoices, setInvoices] = useState<any[]>([]);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
+  const [urgentDues, setUrgentDues] = useState<SupplierDue[]>([]);
+  const [invoiceForDues, setInvoiceForDues] = useState<any | null>(null);
 
   const loadMovements = async () => {
     setLoadingMovs(true);
@@ -114,8 +120,9 @@ export const InventoryPage: React.FC = () => {
   const loadInvoices = async () => {
     setLoadingInvoices(true);
     try {
-      const res = await apiFetch<any>('/invoices?pageSize=25');
+      const res = await apiFetch<any>('/invoices?pageSize=100');
       setInvoices(res.items || []);
+      setUrgentDues(res.urgentDues || []);
     } catch {
       setInvoices([]);
     } finally {
@@ -377,7 +384,7 @@ export const InventoryPage: React.FC = () => {
   const handleInvoiceConfirmed = (result: any) => {
     setFeedbackMsg({
       type: 'success',
-      text: `¡Factura confirmada exitosamente! Se ingresaron ${result.totalUnitsAdded} piezas al stock (${result.updatedCount} existencias actualizadas, ${result.createdCount} productos nuevos creados).`,
+      text: `¡Factura confirmada exitosamente! Se ingresaron ${result.totalUnitsAdded} piezas al stock (${result.updatedCount} existencias actualizadas, ${result.createdCount} productos nuevos creados).${result.keptManualDues ? ' El vencimiento ya estaba cargado a mano: se dejó ese.' : ''}`,
     });
     loadMovements();
     loadInvoices();
@@ -546,6 +553,11 @@ export const InventoryPage: React.FC = () => {
             </div>
           ) : (
             <div className="overflow-x-auto">
+              {urgentDues.length > 0 && (
+                <div className="p-4 pb-0 mb-4">
+                  <DuesAlert dues={urgentDues} to={canUseModule(user, 'finance') ? '/finance?tab=vencimientos' : undefined} />
+                </div>
+              )}
               <table className="w-full text-left text-xs text-slate-700">
                 <thead className="bg-slate-50 text-slate-500 uppercase font-semibold border-b border-slate-200">
                   <tr>
@@ -554,6 +566,7 @@ export const InventoryPage: React.FC = () => {
                     <th className="px-4 py-3">N° Factura</th>
                     <th className="px-4 py-3 text-center">Artículos</th>
                     <th className="px-4 py-3 text-right">Total Facturado</th>
+                    <th className="px-4 py-3">Vence</th>
                     <th className="px-4 py-3">Responsable</th>
                     <th className="px-4 py-3 text-center">Acciones</th>
                   </tr>
@@ -562,7 +575,7 @@ export const InventoryPage: React.FC = () => {
                   {invoices.map((inv) => (
                     <tr key={inv.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3 whitespace-nowrap text-slate-600 font-medium">
-                        {inv.invoice_date}
+                        {formatYmd(inv.invoice_date)}
                       </td>
                       <td className="px-4 py-3">
                         <p className="font-bold text-slate-900">{inv.supplier_name}</p>
@@ -580,6 +593,9 @@ export const InventoryPage: React.FC = () => {
                       </td>
                       <td className="px-4 py-3 text-right font-extrabold font-mono text-slate-900">
                         {formatARS(inv.total_cents)}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <InvoiceDueCell dues={inv.dues || []} onAdd={() => setInvoiceForDues(inv)} />
                       </td>
                       <td className="px-4 py-3 text-slate-500 whitespace-nowrap">
                         {inv.user_name}
@@ -917,7 +933,7 @@ export const InventoryPage: React.FC = () => {
 
       {/* Modal: Detalle de factura registrada y movimientos */}
       {selectedInvoiceDetail && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-[60] animate-in fade-in duration-150">
           <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden">
             <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
               <div>
@@ -967,6 +983,20 @@ export const InventoryPage: React.FC = () => {
                   <p className="text-xs font-bold text-slate-800 mt-0.5">{selectedInvoiceDetail.invoice.user_name}</p>
                 </div>
               </div>
+
+              {selectedInvoiceDetail.dues?.length > 0 && (
+                <div>
+                  <h4 className="text-xs font-bold text-slate-900 mb-2">Vencimientos</h4>
+                  <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200 text-xs">
+                    {selectedInvoiceDetail.dues.map((d: SupplierDue) => (
+                      <li key={d.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                        <span className="text-slate-800">{d.paidOn ? `Pagado el ${formatYmd(d.paidOn)}` : `Vence el ${formatYmd(d.dueDate)}`}</span>
+                        <span className="font-mono font-bold text-slate-900">{formatARS(d.paidCents ?? d.amountCents)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               {selectedInvoiceDetail.invoice.notes && (
                 <div className="px-3.5 py-2.5 bg-amber-50/70 border border-amber-200 rounded-xl text-xs text-slate-800">
@@ -1041,7 +1071,18 @@ export const InventoryPage: React.FC = () => {
             onClose={() => setInvoiceReviewOpen(false)}
             parsedData={parsedInvoiceData}
             onConfirmed={handleInvoiceConfirmed}
+            onOpenInvoice={handleViewInvoiceDetail}
           />
+          {invoiceForDues && (
+            <InvoiceDuesModal
+              invoice={invoiceForDues}
+              onClose={() => setInvoiceForDues(null)}
+              onSaved={() => {
+                setInvoiceForDues(null);
+                loadInvoices();
+              }}
+            />
+          )}
         </>
       )}
     </div>
