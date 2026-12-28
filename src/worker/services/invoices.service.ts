@@ -13,6 +13,8 @@ import { resolveOpenAiConfig } from '../lib/openai';
 import { resolveAnthropicConfig } from '../lib/anthropic';
 import { isolateCanonicalPartCode } from '../../shared/partCodeUtils';
 import { isSameInvoiceNumber, parseInvoiceNumber } from '../../shared/invoiceNumber';
+import { suggestDues, type DueSuggestion } from '../../shared/supplierDues';
+import { invoiceDueStmts } from './supplier-dues.service';
 import type {
   InvoiceParsedHeader,
   InvoiceMatchedItem,
@@ -30,6 +32,7 @@ interface MatchedSupplierRow {
   discount_chain?: string | null;
   brand_discounts?: string | null;
   payment_discount_chain?: string | null;
+  payment_terms?: string | null;
 }
 
 const supplierCfg = (s: MatchedSupplierRow | null) =>
@@ -52,7 +55,7 @@ export class InvoicesService {
       if (cleanCuit.length >= 10) {
         const byCuit = await this.ctx.db
           .prepare(
-            `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days, discount_chain, brand_discounts, payment_discount_chain
+            `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days, discount_chain, brand_discounts, payment_discount_chain, payment_terms
              FROM suppliers
              WHERE REPLACE(REPLACE(COALESCE(cuit, ''), '-', ''), ' ', '') = ? AND active = 1
              LIMIT 1`,
@@ -65,7 +68,7 @@ export class InvoicesService {
       if (cleanName.length >= 3) {
         const byExactName = await this.ctx.db
           .prepare(
-            `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days, discount_chain, brand_discounts, payment_discount_chain
+            `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days, discount_chain, brand_discounts, payment_discount_chain, payment_terms
              FROM suppliers
              WHERE lower(trim(name)) = lower(trim(?)) AND active = 1
              LIMIT 1`,
@@ -81,7 +84,7 @@ export class InvoicesService {
         if (firstWord && firstWord.length >= 4) {
           const byPartial = await this.ctx.db
             .prepare(
-              `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days, discount_chain, brand_discounts, payment_discount_chain
+              `SELECT id, name, cuit, legacy_code, freight_pct, lead_time_days, discount_chain, brand_discounts, payment_discount_chain, payment_terms
                FROM suppliers
                WHERE lower(name) LIKE ? AND active = 1
                ORDER BY length(name) ASC
@@ -171,6 +174,7 @@ export class InvoicesService {
     existingInvoiceWarning?: string | null;
     pricingMarginPct: number;
     supplierDiscounts: SupplierDiscountConfig | null;
+    dueSuggestion: DueSuggestion;
   }> {
     let parsed: InvoiceParsedHeader;
     if (injectedHeader) {
@@ -446,6 +450,15 @@ export class InvoicesService {
       existingInvoiceWarning,
       pricingMarginPct: marginPct,
       supplierDiscounts: discountCfg,
+      dueSuggestion: suggestDues({
+        invoiceDate: parsed.invoiceDate,
+        invoiceType: parsed.invoiceType,
+        totalCents: parsed.totalCents,
+        printed: parsed.dueDates,
+        invoiceTerms: parsed.paymentTerms,
+        supplierTerms: matchedSupplier?.payment_terms,
+        caeDueDate: parsed.caeDueDate,
+      }),
     };
   }
 
@@ -774,6 +787,14 @@ export class InvoicesService {
         );
       }
     }
+
+    batchStmts.push(
+      ...invoiceDueStmts(
+        this.ctx,
+        { id: invoiceId, supplierName: safeSupplierName, invoiceNumber: safeInvoiceNumber, createdAt: now },
+        params.dues ?? [],
+      ),
+    );
 
     batchStmts.push(
       auditStmt(this.ctx, 'stock.supplier_invoice_intake', 'supplier_invoices', invoiceId, {

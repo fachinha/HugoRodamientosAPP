@@ -38,6 +38,9 @@ import {
   type SupplierDiscountConfig,
 } from '../../shared/supplierPricing';
 
+import { InvoiceDuesEditor, dueRowsFrom, resolveDues, type DueRow } from './InvoiceDuesEditor';
+import type { DueSuggestion } from '../../shared/supplierDues';
+
 interface InvoiceReviewModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -47,6 +50,7 @@ interface InvoiceReviewModalProps {
     existingInvoiceWarning?: string | null;
     pricingMarginPct?: number;
     supplierDiscounts?: SupplierDiscountConfig | null;
+    dueSuggestion?: DueSuggestion;
   } | null;
   onConfirmed: (result: any) => void;
 }
@@ -247,6 +251,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
     Array<{ id: number; name: string; cuit?: string | null }>
   >([]);
   const [notes, setNotes] = useState('');
+  const [dueRows, setDueRows] = useState<DueRow[]>([]);
   const [filter, setFilter] = useState<'all' | 'matched' | 'new' | 'skipped'>('all');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -325,6 +330,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
     setRowBaseCostMap(baseSnap);
 
     setNotes('');
+    setDueRows(dueRowsFrom(parsedData.dueSuggestion, inv.invoiceDate || arTodayIso(), invType));
     setFilter('all');
     setErrorMsg(null);
     setSearchingRowId(null);
@@ -792,6 +798,12 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
       return;
     }
 
+    const dues = resolveDues(dueRows, headerMeta.invoiceDate, finalTotalCents || calculatedLinesActiveSumCents);
+    if (dues.some((d) => !d.dueDate || d.amountCents <= 0)) {
+      setErrorMsg('Completá la fecha y el importe de cada vencimiento, o quitalo si no hay nada que pagar.');
+      return;
+    }
+
     for (let idx = 0; idx < validItems.length; idx++) {
       const it = validItems[idx];
       if (it.action === 'create_and_stock') {
@@ -824,6 +836,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
       discountPct: discountAmountCents > 0 ? effectiveDiscountPct : undefined,
       discountCents: discountAmountCents > 0 ? discountAmountCents : undefined,
       notes: notes.trim() || undefined,
+      dues,
       items: validItems.map((it) => {
         const finalCode = (it.supplierCode || it.newSku || 'S/COD').trim();
         return {
@@ -979,6 +992,14 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
             />
           </div>
         </div>
+
+        <InvoiceDuesEditor
+          rows={dueRows}
+          onChange={setDueRows}
+          suggestion={parsedData.dueSuggestion}
+          invoiceDate={headerMeta.invoiceDate}
+          totalCents={finalTotalCents || calculatedLinesActiveSumCents}
+        />
 
         {/* Banda de Conciliación Contable Transparente (Explica por qué Suma Renglones -> Dto Pie -> Neto s/IVA -> +IVA = Total) */}
         <div className="px-4 py-1.5 sm:px-5 bg-slate-900 text-slate-200 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">

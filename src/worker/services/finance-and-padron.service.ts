@@ -3,6 +3,8 @@ import { Errors } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
 import { arTodayIso } from '../../shared/time';
 import { formatWhatsAppPhone } from '../../shared/quotes';
+import { cashflowOpeningSchema, type CashflowOpening } from '../../shared/finance-and-padron';
+import { addDaysYmd } from '../../shared/supplierDues';
 import type {
   CashflowEntryCreateInput,
   CashflowDayRow,
@@ -133,24 +135,22 @@ export class FinanceAndPadronService {
   /**
    * 1. Planilla Cash Flow de Caja del Negocio tipo Excel (Día por Día).
    */
-  async getCashflowGrid(): Promise<{
+  async getCashflowGrid(daysAhead = 30): Promise<{
     bankRules: { bankEvenDays: string; bankOddDays: string };
+    opening: CashflowOpening | null;
     rows: CashflowDayRow[];
     entries: any[];
   }> {
     await this.syncPosCardSalesToPayway();
-    const bankRules = await this.getBankRules();
+    const [bankRules, opening] = await Promise.all([this.getBankRules(), this.getCashflowOpening()]);
 
-    // Generar ventana de 14 días (-4 días a +9 días desde hoy)
-    const todayMs = Date.now();
+    const today = arTodayIso();
+    const firstShown = addDaysYmd(today, -4);
+    const endDate = addDaysYmd(today, Math.min(120, Math.max(1, Math.trunc(daysAhead))));
+    // El saldo se arrastra desde el día en que se cargó la plata inicial, aunque no se muestre.
+    const startDate = opening && opening.date < firstShown ? opening.date : firstShown;
     const dates: string[] = [];
-    for (let offset = -4; offset <= 9; offset++) {
-      const d = arTodayIso(new Date(todayMs + offset * 24 * 60 * 60 * 1000));
-      dates.push(d);
-    }
-
-    const startDate = dates[0];
-    const endDate = dates[dates.length - 1];
+    for (let d = startDate; d <= endDate; d = addDaysYmd(d, 1)) dates.push(d);
 
     // 1. Ventas de mostrador en efectivo/transferencia/MP por día
     const salesRows = await this.ctx.db
@@ -221,9 +221,28 @@ export class FinanceAndPadronService {
 
     const entriesList = cfRows.results || [];
 
-    // Construir matriz día por día tipo Excel con saldo arrastrado
-    let runningBalanceCents = 45000000; // Base operativa inicial de caja ($450.000 ARS)
-    const gridRows: CashflowDayRow[] = [];
+    // 5. Facturas de compra: lo pagado, el día que salió la plata; lo pendiente, el día que vence
+    // (lo vencido se espera hoy, porque esa plata todavía tiene que salir).
+    const dueRows = await this.ctx.db
+      .prepare(
+        `SELECT supplier_name, invoice_number, due_date, amount_cents, paid_on, paid_cents FROM supplier_dues
+         WHERE paid_on BETWEEN ? AND ? OR (paid_on IS NULL AND due_date <= ?)
+         ORDER BY due_date, id`,
+      )
+      .bind(startDate, endDate, endDate)
+      .all<{ supplier_name: string; invoice_number: string | null; due_date: string; amount_cents: number; paid_on: string | null; paid_cents: number | null }>();
+    const duesByDay = new Map<string, { cents: number; details: string[] }>();
+    for (const d of dueRows.results || []) {
+      const day = d.paid_on ?? (d.due_date < today ? today : d.due_date);
+      const state = d.paid_on ? 'Pagada' : d.due_date < today ? 'Vencida' : 'Vence';
+      const acc = duesByDay.get(day) ?? { cents: 0, details: [] };
+      acc.cents += d.paid_on ? (d.paid_cents ?? d.amount_cents) : d.amount_cents;
+      acc.details.push(`${state}: ${d.supplier_name}${d.invoice_number ? ` ${d.invoice_number}` : ''}`);
+      duesByDay.set(day, acc);
+    }
+
+    const gridRows: (CashflowDayRow & { openingBalanceCents: number; closingProjectedBalanceCents: number })[] = [];
+    let runningBalanceCents = 0;
 
     for (const dateStr of dates) {
       const dateObj = new Date(`${dateStr}T12:00:00.000Z`);
@@ -240,9 +259,10 @@ export class FinanceAndPadronService {
       const currentAccountAndChequesInCents = receiptsByDay.get(dateStr) || 0;
 
       let otherIncomeCents = 0;
-      let supplierAndFreightOutCents = 0;
+      const dues = duesByDay.get(dateStr);
+      let supplierAndFreightOutCents = dues?.cents ?? 0;
       let taxesAndFixedOutCents = 0;
-      const details: string[] = [];
+      const details: string[] = [...(dues?.details ?? [])];
 
       for (const e of entriesList) {
         if (e.entry_date !== dateStr) continue;
@@ -288,11 +308,41 @@ export class FinanceAndPadronService {
       });
     }
 
+    // Los saldos se calcularon desde 0: se corren para que el día cargado empiece con la plata indicada.
+    const anchor = opening && gridRows.find((g) => g.date === opening.date);
+    const shift = opening && anchor ? opening.amountCents - anchor.openingBalanceCents : null;
     return {
       bankRules,
-      rows: gridRows,
+      opening,
+      rows: gridRows
+        .filter((g) => g.date >= firstShown)
+        .map((g) => ({
+          ...g,
+          openingBalanceCents: shift === null ? null : g.openingBalanceCents + shift,
+          closingProjectedBalanceCents: shift === null ? null : g.closingProjectedBalanceCents + shift,
+        })),
       entries: entriesList,
     };
+  }
+
+  async getCashflowOpening(): Promise<CashflowOpening | null> {
+    const row = await this.ctx.db.prepare("SELECT value FROM settings WHERE key = 'cashflow_opening'").first<{ value: string }>();
+    try {
+      const parsed = cashflowOpeningSchema.safeParse(JSON.parse(row?.value ?? 'null'));
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async setCashflowOpening(input: CashflowOpening): Promise<void> {
+    if (input.date > arTodayIso()) throw Errors.badRequest('La fecha no puede ser posterior a hoy.');
+    await this.ctx.db.batch([
+      this.ctx.db
+        .prepare('INSERT OR REPLACE INTO settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)')
+        .bind('cashflow_opening', JSON.stringify(input), nowIso(), this.ctx.user.id),
+      auditStmt(this.ctx, 'finance.cashflow_opening', 'settings', null, input),
+    ]);
   }
 
   async createCashflowEntry(input: CashflowEntryCreateInput): Promise<void> {

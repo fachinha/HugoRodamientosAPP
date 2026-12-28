@@ -3,6 +3,7 @@
  */
 import { z } from 'zod';
 import { authTokenField } from './authCodes';
+import { invoiceDueSchema } from './supplierDues';
 import { CODE_PATTERN } from './barcode';
 
 const MAX_MONEY_CENTS = 1_000_000_000_00; // $ 1.000.000.000,00
@@ -522,6 +523,11 @@ export const invoiceParsedHeaderSchema = z.object({
   subtotalNetCents: z.number().int().min(0).default(0),
   taxCents: z.number().int().min(0).default(0),
   totalCents: z.number().int().min(0).default(0),
+  /** Vencimientos de pago impresos en la factura (no el del CAE). */
+  dueDates: z.array(z.object({ dueDate: z.string(), amountCents: z.number().int().nullish() })).optional(),
+  /** Condición de venta impresa: "30 días", "Contado", "30/60/90 días". */
+  paymentTerms: z.string().nullish(),
+  caeDueDate: z.string().nullish(),
   items: z.array(invoiceParsedItemSchema),
 });
 export type InvoiceParsedHeader = z.infer<typeof invoiceParsedHeaderSchema>;
@@ -593,6 +599,8 @@ export const invoiceConfirmRequestSchema = z.object({
   discountPct: z.number().min(0).max(100).optional(),
   discountCents: z.number().int().min(0).optional(),
   notes: z.string().trim().max(500).nullish(),
+  /** Vencimientos a agendar para pagarla. Vacío = no se agenda ningún pago. */
+  dues: z.array(invoiceDueSchema).max(24).optional(),
   items: z.array(invoiceConfirmItemSchema).min(1, 'Debe incluir al menos un artículo a ingresar'),
 });
 export type InvoiceConfirmRequest = z.infer<typeof invoiceConfirmRequestSchema>;
@@ -603,6 +611,7 @@ export * from './copilot';
 export * from './current-accounts';
 export * from './replenishment';
 export * from './finance-and-padron';
+export * from './supplierDues';
 
 
 export const productRecodeSchema = z.object({

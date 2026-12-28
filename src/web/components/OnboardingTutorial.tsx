@@ -40,9 +40,9 @@ const SLIDES: Slide[] = [
   { module: 'pos', icon: KeyRound, title: 'Cambiar un precio', body: 'Si un precio está mal, tocá el lápiz al lado. Te pide un código que saca el encargado o el dueño desde Códigos. El mismo código sirve para corregir cuentas corrientes y registrar devoluciones.' },
   { module: 'current-accounts', icon: Users, title: 'Clientes y cuentas corrientes', body: 'Ficha de cada cliente con su saldo, retiros a cuenta, recibos y señas de repuestos encargados. En los tres puntos de cada movimiento podés modificarlo, anularlo o registrar una devolución.' },
   { module: 'catalogs', icon: BookOpen, title: 'Catálogos técnicos', body: 'Buscá equivalencias y medidas en los catálogos de las marcas aunque el repuesto no esté cargado en el stock.' },
-  { module: 'inventory', icon: Layers, title: 'Inventario y facturas de compra', body: 'Subí la factura del proveedor en PDF o foto: la IA lee los renglones, vos revisás y confirmás, y el stock y los costos se actualizan.' },
+  { module: 'inventory', icon: Layers, title: 'Inventario y facturas de compra', body: 'Subí la factura del proveedor en PDF o foto: la IA lee los renglones, vos revisás y confirmás, y el stock y los costos se actualizan. Fijate que el vencimiento sea el de pago y no el del CAE.' },
   { module: 'replenishment', icon: Truck, title: 'Pedidos a proveedores', body: 'Lista de faltantes y de lo vendido, comparador de proveedores con flete y demora, y actualización de precios con IA.' },
-  { module: 'finance', icon: Landmark, title: 'Caja y finanzas', body: 'Movimientos de caja proyectados y confirmados, y conciliación de los cobros con tarjeta.' },
+  { module: 'finance', icon: Landmark, title: 'Caja y finanzas', body: 'Calendario de vencimientos de las facturas de compra: marcás las pagadas y el cash flow se actualiza solo. También la conciliación de los cobros con tarjeta.' },
   { module: 'alerts', icon: Bell, title: 'Faltantes', body: 'Artículos por debajo del mínimo para reponer a tiempo.' },
   { module: 'settings', icon: Settings, title: 'Configuración', body: 'Usuarios por rol (venta, caja, encargado, administrativo, dueño), conexión del mail del negocio y datos de facturación.' },
 ];

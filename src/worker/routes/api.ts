@@ -14,6 +14,7 @@ import { costSheetImportSchema } from '../../shared/costSheetImport';
 import { LegacyHistoryService } from '../services/legacy-history.service';
 import { legacyHistoryImportSchema } from '../../shared/legacyHistoryImport';
 import { InvoicesService } from '../services/invoices.service';
+import { SupplierDuesService } from '../services/supplier-dues.service';
 import { AuthCodesService } from '../services/auth-codes.service';
 import { AccountEditsService } from '../services/account-edits.service';
 import { authCodeCreateSchema, authCodeRedeemSchema } from '../../shared/authCodes';
@@ -64,6 +65,7 @@ import { cashApproveSchema, cashCloseSchema } from '../../shared/cash';
 import { OfflineService } from '../services/offline.service';
 import { RelatedProductsService } from '../services/related-products.service';
 import { loadGmailConfig, startGmailOAuth, disconnectGmail } from '../lib/gmail-oauth';
+import { arTodayIso } from '../../shared/time';
 import { AnalyticsService } from '../services/analytics.service';
 import { MetricsService } from '../services/metrics.service';
 import { metricsRangeSchema } from '../../shared/metrics';
@@ -96,6 +98,10 @@ import {
   purchaseOrderCreateSchema,
   purchaseOrderStatusUpdateSchema,
   cashflowEntryCreateSchema,
+  cashflowOpeningSchema,
+  supplierDueCreateSchema,
+  supplierDueUpdateSchema,
+  supplierDuePaySchema,
   paywayBankRuleSchema,
   paywayStatusUpdateSchema,
   automotivePadronCreateSchema,
@@ -1706,8 +1712,43 @@ apiRoutes.patch('/purchase-orders/:id/status', async (c) => {
 // ---------------------------------------------------------------------------
 apiRoutes.get('/finance/cashflow', async (c) => {
   const service = new FinanceAndPadronService(createCtx(c));
-  const data = await service.getCashflowGrid();
+  const data = await service.getCashflowGrid(Number(c.req.query('days')) || undefined);
   return c.json(data);
+});
+
+apiRoutes.put('/finance/cashflow/opening', async (c) => {
+  const body = parseOrThrow(cashflowOpeningSchema, await c.req.json());
+  await new FinanceAndPadronService(createCtx(c)).setCashflowOpening(body);
+  return c.json({ ok: true });
+});
+
+// Vencimientos de facturas de compra (módulo finance, como el resto de /finance).
+apiRoutes.get('/finance/dues', async (c) => {
+  return c.json(await new SupplierDuesService(createCtx(c)).month(c.req.query('month') || arTodayIso().slice(0, 7)));
+});
+
+apiRoutes.post('/finance/dues', async (c) => {
+  const body = parseOrThrow(supplierDueCreateSchema, await c.req.json());
+  return c.json(await new SupplierDuesService(createCtx(c)).create(body), 201);
+});
+
+apiRoutes.patch('/finance/dues/:id', async (c) => {
+  const body = parseOrThrow(supplierDueUpdateSchema, await c.req.json());
+  return c.json(await new SupplierDuesService(createCtx(c)).update(Number(c.req.param('id')), body));
+});
+
+apiRoutes.delete('/finance/dues/:id', async (c) => {
+  await new SupplierDuesService(createCtx(c)).remove(Number(c.req.param('id')));
+  return c.json({ ok: true });
+});
+
+apiRoutes.post('/finance/dues/:id/pay', async (c) => {
+  const body = parseOrThrow(supplierDuePaySchema, await c.req.json());
+  return c.json(await new SupplierDuesService(createCtx(c)).pay(Number(c.req.param('id')), body));
+});
+
+apiRoutes.post('/finance/dues/:id/undo-pay', async (c) => {
+  return c.json(await new SupplierDuesService(createCtx(c)).undoPay(Number(c.req.param('id'))));
 });
 
 apiRoutes.post('/finance/cashflow', async (c) => {

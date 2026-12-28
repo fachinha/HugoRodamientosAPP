@@ -1,3 +1,4 @@
+import { parseDueDate } from '../../shared/supplierDues';
 import { Errors } from '../lib/errors';
 import type { InvoiceParsedHeader, InvoiceParsedItem } from '../../shared/schemas';
 import { extractText } from 'unpdf';
@@ -42,6 +43,9 @@ export interface RawExtractedInvoiceArs {
   taxArs?: number | string | null;
   totalArs?: number | string | null;
   pricesIncludeVat?: boolean | null;
+  paymentDueDates?: { date?: string | null; amountArs?: number | string | null }[] | null;
+  paymentTerms?: string | null;
+  caeDueDate?: string | null;
   items: RawExtractedInvoiceItemArs[];
 }
 
@@ -516,6 +520,12 @@ export function reconcileInvoiceAmounts(raw: RawExtractedInvoiceArs): InvoicePar
     subtotalNetCents: Math.max(0, Math.round(subtotalNetArs * 100)),
     taxCents: Math.max(0, Math.round(taxArs * 100)),
     totalCents: Math.max(0, Math.round(totalArs * 100)),
+    dueDates: (Array.isArray(raw.paymentDueDates) ? raw.paymentDueDates : []).flatMap((d) => {
+      const dueDate = parseDueDate(d?.date);
+      return dueDate ? [{ dueDate, amountCents: Math.round(parseInvoiceArsNumber(d.amountArs) * 100) || null }] : [];
+    }),
+    paymentTerms: raw.paymentTerms ? String(raw.paymentTerms).trim() || null : null,
+    caeDueDate: parseDueDate(raw.caeDueDate),
     items: finalItems,
   };
 }
@@ -607,6 +617,9 @@ REGLAS CRÍTICAS DE MONEDA Y COSTOS UNITARIOS (¡MUY IMPORTANTE!):
 4. METADATOS Y CÓDIGOS:
    - "invoiceDate": Formato ISO YYYY-MM-DD (si dice 07/12/2026 -> "2026-12-07").
    - "invoiceNumber": Punto de venta y número con guion (ej: "0004-00149959").
+   - "paymentDueDates": TODAS las fechas de VENCIMIENTO DE PAGO impresas ("Vencimiento", "Vto.", "Fecha de Vto. para el pago", "Vto. de pago", cuotas), cada una con su importe si figura ("amountArs", o null). Si no hay ninguna impresa devolvé [].
+     ¡CUIDADO!: el "Vto. CAE", "Fecha Vto. CAE", "Vencimiento CAEA" o el vencimiento del CAI NO es un vencimiento de pago: va SOLO en "caeDueDate". Tampoco uses "Inicio de actividades", "Período facturado" ni fechas de descuentos por pronto pago. NO calcules ni inventes fechas.
+   - "paymentTerms": la condición de venta/pago tal como está impresa (ej: "30 días F.F.", "Cta. Cte. 30/60/90 días", "Contado"), o null.
    - "lineType": "product" para repuestos/mercadería inventariable; "charge" para fletes, seguros, embalajes o recargos financieros.
    - "supplierCode": Código exacto del artículo (ej: "VKBA 7535", "DBH 9179", "6204-2RSH/C3", "6PK1820", "16265"). "brand": Marca si figura (ej: "SKF", "DBH", "SAV", "DAYCO", "INA").`;
 
@@ -673,6 +686,20 @@ REGLAS CRÍTICAS DE MONEDA Y COSTOS UNITARIOS (¡MUY IMPORTANTE!):
                 type: 'boolean',
                 description: 'true solo si los importes impresos en los renglones ya incluyen IVA; false en Factura A normal',
               },
+              paymentDueDates: {
+                type: 'array',
+                description: 'Vencimientos de PAGO impresos en la factura. Nunca el Vto. del CAE/CAEA/CAI. [] si no figura ninguno',
+                items: {
+                  type: 'object',
+                  properties: {
+                    date: { type: 'string', description: 'Fecha de vencimiento de pago en formato YYYY-MM-DD' },
+                    amountArs: { type: ['number', 'null'], description: 'Importe de esa cuota en pesos ARS, o null si no figura' },
+                  },
+                  required: ['date'],
+                },
+              },
+              paymentTerms: { type: ['string', 'null'], description: 'Condición de venta/pago impresa (ej: "30 días", "Contado"), o null' },
+              caeDueDate: { type: ['string', 'null'], description: 'Vencimiento del CAE/CAEA/CAI en formato YYYY-MM-DD, o null' },
               items: {
                 type: 'array',
                 items: {
@@ -751,6 +778,9 @@ REGLAS CRÍTICAS DE MONEDA Y COSTOS UNITARIOS (¡MUY IMPORTANTE!):
   "taxArs": 0,
   "totalArs": 0,
   "pricesIncludeVat": false,
+  "paymentDueDates": [{ "date": "YYYY-MM-DD", "amountArs": null }],
+  "paymentTerms": null,
+  "caeDueDate": null,
   "items": [
     {
       "supplierCode": "string",
@@ -827,6 +857,16 @@ REGLAS CRÍTICAS DE MONEDA Y COSTOS UNITARIOS (¡MUY IMPORTANTE!):
             taxArs: { type: 'NUMBER' },
             totalArs: { type: 'NUMBER' },
             pricesIncludeVat: { type: 'BOOLEAN' },
+            paymentDueDates: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: { date: { type: 'STRING' }, amountArs: { type: 'NUMBER', nullable: true } },
+                required: ['date'],
+              },
+            },
+            paymentTerms: { type: 'STRING', nullable: true },
+            caeDueDate: { type: 'STRING', nullable: true },
             items: {
               type: 'ARRAY',
               items: {

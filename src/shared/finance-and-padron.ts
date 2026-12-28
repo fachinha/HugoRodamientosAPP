@@ -35,6 +35,15 @@ export const cashflowEntryCreateSchema = z.object({
 });
 export type CashflowEntryCreateInput = z.infer<typeof cashflowEntryCreateSchema>;
 
+/** Plata que había entre caja y bancos al empezar un día: de ahí salen todos los saldos de la planilla. */
+export const cashflowOpeningSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inválida (YYYY-MM-DD)'),
+  amountCents: z.number().int().min(0),
+});
+export type CashflowOpening = z.infer<typeof cashflowOpeningSchema>;
+
+export const CASHFLOW_RANGES = [15, 30, 60, 90] as const;
+
 export const paywayBankRuleSchema = z.object({
   bankEvenDays: z.string().trim().min(2, 'Indicá el banco para días pares').max(120),
   bankOddDays: z.string().trim().min(2, 'Indicá el banco para días impares').max(120),
@@ -65,7 +74,8 @@ export interface CashflowDayRow {
   dayNumber: number;
   dayParity: 'par' | 'impar';
   assignedBank: string;
-  openingBalanceCents: number;
+  /** null mientras nadie cargó con cuánta plata se arranca. */
+  openingBalanceCents: number | null;
   cashAndTransferSalesCents: number;
   paywaySettlementsCents: number;
   currentAccountAndChequesInCents: number;
@@ -73,7 +83,7 @@ export interface CashflowDayRow {
   supplierAndFreightOutCents: number;
   taxesAndFixedOutCents: number;
   netDailyFlowCents: number;
-  closingProjectedBalanceCents: number;
+  closingProjectedBalanceCents: number | null;
   details: string[];
 }
 

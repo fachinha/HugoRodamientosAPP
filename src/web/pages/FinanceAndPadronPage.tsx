@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from 'react';
+import { useSearchParams } from 'react-router';
+import { SupplierDuesPanel } from '../components/SupplierDuesPanel';
 import { SearchField } from '../components/SearchField';
 import {
   FileSpreadsheet,
@@ -19,6 +21,8 @@ import {
   ShieldAlert,
   Landmark,
   Calendar,
+  CalendarClock,
+  Pencil,
   Upload,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
@@ -26,6 +30,8 @@ import { formatARS, parseMoneyToCents } from '../../shared/money';
 import { formatDate } from '../../shared/time';
 import {
   type CashflowDayRow,
+  type CashflowOpening,
+  CASHFLOW_RANGES,
   type PaywayReconciliationItem,
   type PaywayReconciliationStatus,
   type WhatsAppAgendaItem,
@@ -34,13 +40,25 @@ import {
   PAYWAY_STATUS_LABELS,
 } from '../../shared/finance-and-padron';
 import { arTodayIso } from '../../shared/time';
+import { formatYmd } from '../../shared/accountAging';
 
 export const FinanceAndPadronPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'cashflow' | 'payway' | 'whatsapp' | 'padron'>('cashflow');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTabState] = useState<'cashflow' | 'dues' | 'payway' | 'whatsapp' | 'padron'>(
+    searchParams.get('tab') === 'vencimientos' ? 'dues' : 'cashflow',
+  );
+  const setActiveTab = (tab: typeof activeTab) => {
+    setActiveTabState(tab);
+    setSearchParams(tab === 'dues' ? { tab: 'vencimientos' } : {}, { replace: true });
+  };
 
   // 1. Estado Cash Flow tipo Excel
   const [loadingCashflow, setLoadingCashflow] = useState(true);
   const [cashflowRows, setCashflowRows] = useState<CashflowDayRow[]>([]);
+  const [cashflowDays, setCashflowDays] = useState<number>(30);
+  const [cashflowOpening, setCashflowOpening] = useState<CashflowOpening | null>(null);
+  const [openingForm, setOpeningForm] = useState<{ date: string; amount: string } | null>(null);
+  const [openingError, setOpeningError] = useState<string | null>(null);
   const [cfModalOpen, setCfModalOpen] = useState(false);
   const [cfDate, setCfDate] = useState(arTodayIso());
   const [cfDirection, setCfDirection] = useState<'in' | 'out'>('out');
@@ -94,8 +112,9 @@ export const FinanceAndPadronPage: React.FC = () => {
   const fetchCashflow = async () => {
     setLoadingCashflow(true);
     try {
-      const res = await apiFetch<any>('/finance/cashflow');
+      const res = await apiFetch<any>(`/finance/cashflow?days=${cashflowDays}`);
       setCashflowRows(res.rows || []);
+      setCashflowOpening(res.opening ?? null);
       if (res.bankRules) {
         setBankEvenDays(res.bankRules.bankEvenDays);
         setBankOddDays(res.bankRules.bankOddDays);
@@ -152,8 +171,26 @@ export const FinanceAndPadronPage: React.FC = () => {
 
   useEffect(() => {
     fetchCashflow();
+  }, [cashflowDays]);
+
+  useEffect(() => {
     fetchPayway();
   }, []);
+
+  const handleSaveOpening = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!openingForm) return;
+    const cents = parseMoneyToCents(openingForm.amount);
+    if (cents === null) return setOpeningError('Ingresá un importe válido.');
+    try {
+      setOpeningError(null);
+      await apiFetch('/finance/cashflow/opening', { method: 'PUT', body: JSON.stringify({ date: openingForm.date, amountCents: cents }) });
+      setOpeningForm(null);
+      fetchCashflow();
+    } catch (err: any) {
+      setOpeningError(err?.message || 'No se pudo guardar.');
+    }
+  };
 
   useEffect(() => {
     if (activeTab === 'whatsapp') fetchAgenda();
@@ -214,7 +251,7 @@ export const FinanceAndPadronPage: React.FC = () => {
         r.dayLabel,
         r.dayParity.toUpperCase(),
         `"${r.assignedBank}"`,
-        (r.openingBalanceCents / 100).toFixed(2),
+        r.openingBalanceCents === null ? '' : (r.openingBalanceCents / 100).toFixed(2),
         (r.cashAndTransferSalesCents / 100).toFixed(2),
         (r.paywaySettlementsCents / 100).toFixed(2),
         (r.currentAccountAndChequesInCents / 100).toFixed(2),
@@ -222,7 +259,7 @@ export const FinanceAndPadronPage: React.FC = () => {
         (r.supplierAndFreightOutCents / 100).toFixed(2),
         (r.taxesAndFixedOutCents / 100).toFixed(2),
         (r.netDailyFlowCents / 100).toFixed(2),
-        (r.closingProjectedBalanceCents / 100).toFixed(2),
+        r.closingProjectedBalanceCents === null ? '' : (r.closingProjectedBalanceCents / 100).toFixed(2),
       ].join(','),
     );
     const csv = [headers.join(','), ...lines].join('\n');
@@ -371,6 +408,19 @@ export const FinanceAndPadronPage: React.FC = () => {
 
         <button
           type="button"
+          onClick={() => setActiveTab('dues')}
+          className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
+            activeTab === 'dues'
+              ? 'border-orange-600 text-slate-900'
+              : 'border-transparent text-slate-500 hover:text-slate-900'
+          }`}
+        >
+          <CalendarClock className="h-4 w-4" />
+          <span>Vencimientos</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('payway')}
           className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
             activeTab === 'payway'
@@ -414,6 +464,8 @@ export const FinanceAndPadronPage: React.FC = () => {
         </button>
       </div>
 
+      {activeTab === 'dues' && <SupplierDuesPanel onChanged={fetchCashflow} />}
+
       {/* PESTAÑA 1: Planilla Cash Flow de Caja del Negocio tipo Excel (Día por Día) */}
       {activeTab === 'cashflow' && (
         <div className="space-y-4">
@@ -446,6 +498,63 @@ export const FinanceAndPadronPage: React.FC = () => {
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {openingForm ? (
+              <form onSubmit={handleSaveOpening} className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 text-sm">
+                <label className="font-medium text-slate-700">
+                  Al empezar el día
+                  <input type="date" required max={todayStr} value={openingForm.date} onChange={(e) => setOpeningForm({ ...openingForm, date: e.target.value })} className="mt-1 block rounded-lg border border-slate-300 px-3 py-2" />
+                </label>
+                <label className="font-medium text-slate-700">
+                  Había entre caja y bancos
+                  <input autoFocus required inputMode="decimal" value={openingForm.amount} onChange={(e) => setOpeningForm({ ...openingForm, amount: e.target.value })} className="mt-1 block w-44 rounded-lg border border-slate-300 px-3 py-2 text-right font-mono" />
+                </label>
+                <button type="submit" className="rounded-lg bg-orange-600 px-4 py-2 font-semibold text-white hover:bg-orange-700 active:scale-96 transition cursor-pointer">Guardar</button>
+                <button type="button" onClick={() => setOpeningForm(null)} className="rounded-lg px-3 py-2 font-semibold text-slate-600 hover:bg-slate-200 active:scale-96 transition cursor-pointer">Cancelar</button>
+                {openingError && <p className="w-full font-medium text-rose-700">{openingError}</p>}
+              </form>
+            ) : cashflowOpening ? (
+              <p className="flex flex-wrap items-center gap-2 text-sm text-slate-600">
+                Se calcula desde el {formatYmd(cashflowOpening.date)}, con {formatARS(cashflowOpening.amountCents)} entre caja y bancos.
+                <button
+                  type="button"
+                  onClick={() => setOpeningForm({ date: todayStr, amount: '' })}
+                  className="inline-flex items-center gap-1 font-semibold text-orange-600 hover:underline cursor-pointer"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Actualizar
+                </button>
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                Para ver los saldos falta cargar cuánta plata hay entre caja y bancos.
+                <button
+                  type="button"
+                  disabled={loadingCashflow}
+                  onClick={() => setOpeningForm({ date: todayStr, amount: '' })}
+                  className="rounded-lg bg-orange-600 px-3 py-1.5 font-semibold text-white hover:bg-orange-700 active:scale-96 transition cursor-pointer"
+                >
+                  Cargar saldo
+                </button>
+              </div>
+            )}
+            <div className="flex items-center gap-1 text-sm" role="group" aria-label="Días a mostrar">
+              <span className="mr-1 text-slate-600">Próximos</span>
+              {CASHFLOW_RANGES.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  aria-pressed={cashflowDays === n}
+                  onClick={() => setCashflowDays(n)}
+                  className={`rounded-lg px-3 py-1.5 font-semibold active:scale-96 transition cursor-pointer ${cashflowDays === n ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-200'}`}
+                >
+                  {n}
+                </button>
+              ))}
+              <span className="ml-1 text-slate-600">días</span>
+            </div>
+          </div>
+
           <div className="bg-white rounded-xl border border-slate-300 shadow-xs overflow-hidden">
             {loadingCashflow ? (
               <div className="p-12 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
@@ -457,35 +566,35 @@ export const FinanceAndPadronPage: React.FC = () => {
                 <table className="w-full text-left text-xs border-collapse">
                   <thead className="bg-emerald-950 text-white uppercase text-[10px] font-bold tracking-wider">
                     <tr>
-                      <th className="px-3 py-3 border-r border-emerald-800">Día / Fecha</th>
-                      <th className="px-3 py-3 border-r border-emerald-800">Paridad y Banco</th>
-                      <th className="px-3 py-3 text-right border-r border-emerald-800 bg-slate-900">
+                      <th className="px-2 py-3 border-r border-emerald-800">Día / Fecha</th>
+                      <th className="px-2 py-3 border-r border-emerald-800">Paridad y Banco</th>
+                      <th className="px-2 py-3 text-right border-r border-emerald-800 bg-slate-900">
                         Saldo Inicial
                       </th>
-                      <th className="px-3 py-3 text-right border-r border-emerald-800">
+                      <th className="px-2 py-3 text-right border-r border-emerald-800">
                         + Ventas Efvo / MP
                       </th>
-                      <th className="px-3 py-3 text-right border-r border-emerald-800">
+                      <th className="px-2 py-3 text-right border-r border-emerald-800">
                         + Acred. Payway
                       </th>
-                      <th className="px-3 py-3 text-right border-r border-emerald-800">
+                      <th className="px-2 py-3 text-right border-r border-emerald-800">
                         + Cta. Cte. / Cheques
                       </th>
-                      <th className="px-3 py-3 text-right border-r border-emerald-800">
+                      <th className="px-2 py-3 text-right border-r border-emerald-800">
                         − Prov. / Fletes
                       </th>
-                      <th className="px-3 py-3 text-right border-r border-emerald-800">
+                      <th className="px-2 py-3 text-right border-r border-emerald-800">
                         − Impuestos / Fijos
                       </th>
-                      <th className="px-3 py-3 text-right border-r border-emerald-800">
+                      <th className="px-2 py-3 text-right border-r border-emerald-800">
                         Flujo Neto Día
                       </th>
-                      <th className="px-3 py-3 text-right bg-emerald-900">
+                      <th className="px-2 py-3 text-right bg-emerald-900">
                         Saldo Final (Cuánto se tiene)
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200 font-mono">
+                  <tbody className="divide-y divide-slate-200 font-mono whitespace-nowrap">
                     {cashflowRows.map((r) => {
                       const isToday = r.date === todayStr;
                       return (
@@ -497,17 +606,22 @@ export const FinanceAndPadronPage: React.FC = () => {
                               : 'hover:bg-slate-50'
                           }`}
                         >
-                          <td className="px-3 py-2.5 border-r border-slate-200 font-sans whitespace-nowrap">
+                          <td className="px-2 py-2.5 border-r border-slate-200 font-sans whitespace-nowrap">
                             <span className="font-bold text-slate-900 block">
                               {r.dayLabel} {isToday && <span className="ml-1 px-1.5 py-0.2 rounded bg-orange-600 text-white text-[9px] uppercase">HOY</span>}
                             </span>
-                            {r.details.length > 0 && (
-                              <span className="text-[10px] text-slate-500 block truncate max-w-[160px]" title={r.details.join(' | ')}>
-                                {r.details[0]}
+                            {r.details.slice(0, 3).map((d, i) => (
+                              <span key={i} className="text-[10px] text-slate-500 block truncate max-w-[190px]" title={d}>
+                                {d}
+                              </span>
+                            ))}
+                            {r.details.length > 3 && (
+                              <span className="text-[10px] font-semibold text-slate-600 block" title={r.details.slice(3).join(' | ')}>
+                                y {r.details.length - 3} más
                               </span>
                             )}
                           </td>
-                          <td className="px-3 py-2.5 border-r border-slate-200 font-sans whitespace-nowrap">
+                          <td className="px-2 py-2.5 border-r border-slate-200 font-sans whitespace-nowrap">
                             <span
                               className={`inline-block px-1.5 py-0.2 rounded text-[9px] font-black uppercase mr-1 ${
                                 r.dayParity === 'par'
@@ -517,32 +631,32 @@ export const FinanceAndPadronPage: React.FC = () => {
                             >
                               Día {r.dayParity}
                             </span>
-                            <span className="text-[10px] text-slate-600 font-medium truncate max-w-[140px] inline-block align-bottom">
-                              {r.assignedBank}
+                            <span className="text-[10px] text-slate-600 font-medium truncate max-w-[140px] inline-block align-bottom" title={r.assignedBank}>
+                              {r.assignedBank.replace(/\s*\(.*\)$/, '')}
                             </span>
                           </td>
-                          <td className="px-3 py-2.5 text-right border-r border-slate-200 bg-slate-50/80 text-slate-700 font-semibold">
-                            {formatARS(r.openingBalanceCents)}
+                          <td className="px-2 py-2.5 text-right border-r border-slate-200 bg-slate-50/80 text-slate-700 font-semibold">
+                            {r.openingBalanceCents === null ? '—' : formatARS(r.openingBalanceCents)}
                           </td>
-                          <td className="px-3 py-2.5 text-right border-r border-slate-200 text-emerald-700">
+                          <td className="px-2 py-2.5 text-right border-r border-slate-200 text-emerald-700">
                             {r.cashAndTransferSalesCents > 0 ? `+${formatARS(r.cashAndTransferSalesCents)}` : '—'}
                           </td>
-                          <td className="px-3 py-2.5 text-right border-r border-slate-200 text-blue-700">
+                          <td className="px-2 py-2.5 text-right border-r border-slate-200 text-blue-700">
                             {r.paywaySettlementsCents > 0 ? `+${formatARS(r.paywaySettlementsCents)}` : '—'}
                           </td>
-                          <td className="px-3 py-2.5 text-right border-r border-slate-200 text-emerald-800">
+                          <td className="px-2 py-2.5 text-right border-r border-slate-200 text-emerald-800">
                             {r.currentAccountAndChequesInCents + r.otherIncomeCents > 0
                               ? `+${formatARS(r.currentAccountAndChequesInCents + r.otherIncomeCents)}`
                               : '—'}
                           </td>
-                          <td className="px-3 py-2.5 text-right border-r border-slate-200 text-rose-700">
+                          <td className="px-2 py-2.5 text-right border-r border-slate-200 text-rose-700">
                             {r.supplierAndFreightOutCents > 0 ? `−${formatARS(r.supplierAndFreightOutCents)}` : '—'}
                           </td>
-                          <td className="px-3 py-2.5 text-right border-r border-slate-200 text-rose-700">
+                          <td className="px-2 py-2.5 text-right border-r border-slate-200 text-rose-700">
                             {r.taxesAndFixedOutCents > 0 ? `−${formatARS(r.taxesAndFixedOutCents)}` : '—'}
                           </td>
                           <td
-                            className={`px-3 py-2.5 text-right border-r border-slate-200 font-bold ${
+                            className={`px-2 py-2.5 text-right border-r border-slate-200 font-bold ${
                               r.netDailyFlowCents > 0
                                 ? 'text-emerald-700'
                                 : r.netDailyFlowCents < 0
@@ -556,8 +670,8 @@ export const FinanceAndPadronPage: React.FC = () => {
                                 ? formatARS(r.netDailyFlowCents)
                                 : '$ 0,00'}
                           </td>
-                          <td className="px-3 py-2.5 text-right bg-emerald-50/60 font-black text-slate-900">
-                            {formatARS(r.closingProjectedBalanceCents)}
+                          <td className={`px-2 py-2.5 text-right font-black ${(r.closingProjectedBalanceCents ?? 0) < 0 ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50/60 text-slate-900'}`}>
+                            {r.closingProjectedBalanceCents === null ? '—' : formatARS(r.closingProjectedBalanceCents)}
                           </td>
                         </tr>
                       );
@@ -1161,6 +1275,10 @@ export const FinanceAndPadronPage: React.FC = () => {
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                 />
               </div>
+
+              {cfDirection === 'out' && cfCategory === 'pago_proveedor' && (
+                <p className="text-amber-800">Si es una factura de compra, cargala en Vencimientos: aparece sola en el cash y acá quedaría dos veces.</p>
+              )}
 
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-200">
                 <button

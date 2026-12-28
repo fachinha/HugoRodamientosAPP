@@ -15,6 +15,7 @@ import {
   PhoneCall,
   Check,
   Lock,
+  CalendarClock,
   type LucideIcon,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
@@ -281,6 +282,22 @@ const PendingList: React.FC<{ pending: DashboardData['pending'] }> = ({ pending:
   }
   if (p.cashToApprove) {
     rows.push({ to: '/pos?tab=caja', icon: Lock, text: `${plural(p.cashToApprove, 'cierre de caja espera', 'cierres de caja esperan')} tu OK`, action: 'Revisar' });
+  }
+  if (p.supplierDues?.overdueCount) {
+    rows.push({
+      to: '/finance?tab=vencimientos',
+      icon: CalendarClock,
+      text: `${plural(p.supplierDues.overdueCount, 'pago a proveedor vencido', 'pagos a proveedores vencidos')}: ${formatPesos(p.supplierDues.overdueCents)}`,
+      action: 'Pagar',
+    });
+  }
+  if (p.supplierDues?.weekCount) {
+    rows.push({
+      to: '/finance?tab=vencimientos',
+      icon: CalendarClock,
+      text: `${plural(p.supplierDues.weekCount, 'pago a proveedor vence', 'pagos a proveedores vencen')} en 7 días: ${formatPesos(p.supplierDues.weekCents)}`,
+      action: 'Ver',
+    });
   }
   if (p.depositsToOrder) {
     rows.push({ to: '/replenishment', icon: PackageX, text: `${plural(p.depositsToOrder, 'seña sin pedir', 'señas sin pedir')} al proveedor`, action: 'Pedir' });
