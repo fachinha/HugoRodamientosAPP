@@ -15,6 +15,7 @@ import { LegacyHistoryService } from '../services/legacy-history.service';
 import { legacyHistoryImportSchema } from '../../shared/legacyHistoryImport';
 import { InvoicesService } from '../services/invoices.service';
 import { SupplierDuesService } from '../services/supplier-dues.service';
+import { SupplierAccountsService } from '../services/supplier-accounts.service';
 import { AuthCodesService } from '../services/auth-codes.service';
 import { AccountEditsService } from '../services/account-edits.service';
 import { authCodeCreateSchema, authCodeRedeemSchema } from '../../shared/authCodes';
@@ -1750,6 +1751,14 @@ apiRoutes.put('/finance/cashflow/opening', async (c) => {
 });
 
 // Vencimientos de facturas de compra (módulo finance, como el resto de /finance).
+apiRoutes.get('/finance/supplier-accounts', async (c) => {
+  return c.json({ suppliers: await new SupplierAccountsService(createCtx(c)).list() });
+});
+
+apiRoutes.get('/finance/supplier-accounts/:key', async (c) => {
+  return c.json(await new SupplierAccountsService(createCtx(c)).get(c.req.param('key')));
+});
+
 apiRoutes.get('/finance/dues', async (c) => {
   return c.json(await new SupplierDuesService(createCtx(c)).month(c.req.query('month') || arTodayIso().slice(0, 7)));
 });

@@ -39,6 +39,11 @@ export async function urgentDues(ctx: ServiceContext): Promise<SupplierDue[]> {
   return (res.results || []).map(toDue);
 }
 
+export async function allDues(ctx: ServiceContext): Promise<SupplierDue[]> {
+  const res = await ctx.db.prepare(`${SELECT} ORDER BY d.due_date, d.id`).all<any>();
+  return (res.results || []).map(toDue);
+}
+
 /** Altas de los vencimientos de una factura, para el mismo batch que la guarda. */
 export function invoiceDueStmts(
   ctx: ServiceContext,

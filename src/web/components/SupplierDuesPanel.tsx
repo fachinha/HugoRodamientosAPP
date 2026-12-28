@@ -29,14 +29,14 @@ function monthWeeks(month: string): string[][] {
   return weeks;
 }
 
-type Dialog = { kind: 'pay' | 'edit' | 'remove' | 'undo'; due: SupplierDue } | { kind: 'create' };
+export type DueDialogState = { kind: 'pay' | 'edit' | 'remove' | 'undo'; due: SupplierDue } | { kind: 'create' };
 
 export const SupplierDuesPanel: React.FC<{ onChanged?: () => void }> = ({ onChanged }) => {
   const [month, setMonth] = useState(arTodayIso().slice(0, 7));
   const [data, setData] = useState<SupplierDuesMonth | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [day, setDay] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [dialog, setDialog] = useState<DueDialogState | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -210,7 +210,7 @@ export const SupplierDuesPanel: React.FC<{ onChanged?: () => void }> = ({ onChan
   );
 };
 
-const DueList: React.FC<{ dues: SupplierDue[]; today: string; onAction: (d: Dialog) => void }> = ({ dues, today, onAction }) => (
+const DueList: React.FC<{ dues: SupplierDue[]; today: string; onAction: (d: DueDialogState) => void }> = ({ dues, today, onAction }) => (
   <ul className="divide-y divide-slate-100 border-t border-slate-100">
     {dues.map((d) => (
       <li key={d.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
@@ -258,7 +258,7 @@ const IconButton: React.FC<{ label: string; icon: React.FC<{ className?: string 
 const TITLES = { pay: 'Marcar como pagada', edit: 'Cambiar vencimiento', remove: 'Quitar vencimiento', undo: 'Deshacer el pago', create: 'Cargar vencimiento' } as const;
 const INPUT = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-orange-500 focus:outline-none';
 
-const DueDialog: React.FC<{ dialog: Dialog; accounts: string[]; onClose: () => void; onDone: () => void }> = ({ dialog, accounts, onClose, onDone }) => {
+export const DueDialog: React.FC<{ dialog: DueDialogState; accounts: string[]; onClose: () => void; onDone: () => void }> = ({ dialog, accounts, onClose, onDone }) => {
   const due = dialog.kind === 'create' ? null : dialog.due;
   const [date, setDate] = useState(dialog.kind === 'edit' ? dialog.due.dueDate : arTodayIso());
   const [amount, setAmount] = useState(due ? centsToInput(due.amountCents) : '');
