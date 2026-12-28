@@ -54,6 +54,7 @@ import { canUseModule } from '../../shared/roles';
 import { CurrentAccountsPage } from './CurrentAccountsPage';
 import { CHARGE_DEPOSIT_KEY, type CustomerDepositDetail } from '../../shared/current-accounts';
 import { CashClosurePanel } from '../components/CashClosurePanel';
+import { CashAccountMovements } from '../components/CashAccountMovements';
 import { RelatedProductsPanel } from '../components/RelatedProductsPanel';
 import { PosFiscalClient, DEFAULT_FISCAL, fiscalDataProblem, type PosFiscalData } from '../components/PosFiscalClient';
 import { normalizeCuit, isValidCuit } from '../../shared/arca';
@@ -2080,6 +2081,10 @@ export const PosPage: React.FC = () => {
           )
           .reduce((acc, s) => acc + (s.totalCents - s.refundedCents - (s.depositAppliedCents ?? 0)), 0);
 
+        const accountDayCents = activeSales
+          .filter((s) => s.paymentMethodName.toLowerCase().includes('cuenta corriente'))
+          .reduce((acc, s) => acc + (s.totalCents - s.refundedCents), 0);
+
         return (
           <div className="space-y-4 no-print">
             {/* Barra de filtro de fecha */}
@@ -2115,8 +2120,8 @@ export const PosPage: React.FC = () => {
 
             <CashClosurePanel date={cashDateFilter} isAdmin={user?.role === 'admin'} refreshKey={dailySales.length} />
 
-            {/* 4 Tarjetas de Arqueo Diario */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* Tarjetas de arqueo diario */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
               <div className="bg-slate-900 text-white rounded-xl p-4 shadow-xs space-y-1">
                 <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">Total Facturado en Caja</p>
                 <p className="text-2xl font-black font-mono">{formatARS(totalDayCents)}</p>
@@ -2143,6 +2148,12 @@ export const PosPage: React.FC = () => {
                 <p className="text-[11px] uppercase tracking-wider text-blue-800 font-bold">Transferencia / MP / USD</p>
                 <p className="text-2xl font-black text-blue-900 font-mono">{formatARS(digitalDayCents)}</p>
                 <p className="text-xs text-slate-500">Mercado Pago, bancos y divisas</p>
+              </div>
+
+              <div className="bg-white border border-orange-200 rounded-xl p-4 shadow-2xs space-y-1">
+                <p className="text-[11px] uppercase tracking-wider text-orange-800 font-bold">Vendido en Cuenta Corriente</p>
+                <p className="text-2xl font-black text-orange-900 font-mono">{formatARS(accountDayCents)}</p>
+                <p className="text-xs text-slate-500">Lo deben: no es plata en la caja</p>
               </div>
             </div>
 
@@ -2193,6 +2204,7 @@ export const PosPage: React.FC = () => {
                             <p className="truncate font-medium text-slate-800">
                               {s.items.map((it) => `${it.quantity}x ${it.name}`).join(', ')}
                             </p>
+                            {s.customerName && <p className="truncate text-slate-600">Cliente: {s.customerName}</p>}
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap">
                             <span className="font-semibold text-slate-900">{s.paymentMethodName}</span>
@@ -2245,6 +2257,8 @@ export const PosPage: React.FC = () => {
                 </div>
               )}
             </div>
+
+            <CashAccountMovements date={cashDateFilter} refreshKey={dailySales} />
           </div>
         );
       })()}

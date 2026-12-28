@@ -1,4 +1,4 @@
-/** Códigos de autorización: los da el encargado, el dueño o un administrador (ver shared/authCodes.ts). */
+/** Códigos de autorización: los da el encargado, el administrativo, el dueño o un administrador (ver shared/authCodes.ts). */
 import type { ServiceContext } from '../env';
 import { AppError, Errors } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
@@ -40,7 +40,7 @@ export class AuthCodesService {
   constructor(private ctx: ServiceContext) {}
 
   private assertCanAuthorize() {
-    if (!canAuthorize(this.ctx.user)) throw Errors.forbidden('Los códigos los dan el encargado, el dueño o un administrador.');
+    if (!canAuthorize(this.ctx.user)) throw Errors.forbidden('Los códigos los dan el encargado, el administrativo, el dueño o un administrador.');
   }
 
   async create(mode: AuthCodeMode): Promise<AuthCodeItem> {

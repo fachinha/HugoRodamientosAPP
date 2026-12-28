@@ -484,6 +484,13 @@ apiRoutes.get('/cash/summary', async (c) => {
   return c.json(await new CashService(createCtx(c)).summary(date, { userId, terminalId }));
 });
 
+/** Lo que se anotó y lo que se cobró en cuentas corrientes y señas ese día, de todas las PC. */
+apiRoutes.get('/cash/account-movements', async (c) => {
+  const date = c.req.query('date') || '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw Errors.badRequest('Fecha inválida (AAAA-MM-DD).');
+  return c.json({ items: await new CashService(createCtx(c)).accountMovements(date) });
+});
+
 apiRoutes.post('/cash/closures', async (c) => {
   const body = parseOrThrow(cashCloseSchema, await c.req.json());
   return c.json(await new CashService(createCtx(c)).close(body), 201);
@@ -1137,6 +1144,13 @@ apiRoutes.patch('/quotes/:id/archive', async (c) => {
 apiRoutes.delete('/quotes/:id/send-to-register', async (c) => {
   const id = Number(c.req.param('id'));
   return c.json(await new QuotesService(createCtx(c)).removeFromRegister(id));
+});
+
+/** Se lo llevó sin pagar: pasa a la cuenta corriente del cliente. */
+apiRoutes.post('/quotes/:id/to-account', async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { terminalId?: unknown };
+  const terminalId = typeof body.terminalId === 'string' ? body.terminalId.trim().slice(0, 40) || null : null;
+  return c.json(await new QuotesService(createCtx(c)).chargeToAccount(Number(c.req.param('id')), terminalId));
 });
 
 apiRoutes.post('/quotes/:id/convert', async (c) => {

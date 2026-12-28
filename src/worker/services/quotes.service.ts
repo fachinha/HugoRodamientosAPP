@@ -20,7 +20,7 @@ import {
   quoteVatBreakdown,
 } from '../../shared/quotes';
 import { sendGmail, type GmailConfig } from '../lib/gmail';
-import { SalesService } from './sales.service';
+import { SalesService, isCurrentAccountMethod } from './sales.service';
 import type { SaleCreateInput } from '../../shared/schemas';
 import { AuthCodesService, type Authorization, type ChangeRecord } from './auth-codes.service';
 import { quoteUnitNetCents, sameNetPrice } from '../../shared/authCodes';
@@ -1292,7 +1292,32 @@ export class QuotesService {
     ]);
   }
 
-  async convertToSale(id: number, paymentMethodId: number): Promise<{ saleId: number; quote: QuoteDetail }> {
+  /**
+   * El cliente se llevó lo del presupuesto y lo debe: queda como venta en cuenta corriente (suma a su saldo y
+   * aparece en la caja del día). No entra plata, así que se puede hacer desde cualquier PC.
+   */
+  async chargeToAccount(id: number, terminalId: string | null) {
+    const quote = await this.getQuoteById(id);
+    if (!quote) throw Errors.notFound('El presupuesto');
+    if (!quote.customerId) {
+      throw Errors.badRequest('El presupuesto no tiene un cliente de la lista. Editalo y elegí el cliente para cargarlo a su cuenta.', 'CUSTOMER_REQUIRED');
+    }
+    const methods = await this.ctx.db.prepare('SELECT id, name FROM payment_methods WHERE active = 1').all<{ id: number; name: string }>();
+    const method = methods.results.find((m) => isCurrentAccountMethod(m.name));
+    if (!method) throw Errors.badRequest('El medio de pago Cuenta Corriente está desactivado. Activalo en Configuración.');
+    const res = await this.convertToSale(id, method.id, { terminalId, allowShortStock: true });
+    const short = await this.ctx.db
+      .prepare("SELECT COUNT(*) AS n FROM sale_sync_issues WHERE sale_id = ? AND kind = 'stock_short'")
+      .bind(res.saleId)
+      .first<{ n: number }>();
+    return { ...res, shortStockItems: Number(short?.n || 0) };
+  }
+
+  async convertToSale(
+    id: number,
+    paymentMethodId: number,
+    opts: { terminalId?: string | null; allowShortStock?: boolean } = {},
+  ): Promise<{ saleId: number; quote: QuoteDetail }> {
     const quote = await this.getQuoteById(id);
     if (!quote) {
       throw Errors.notFound(`La cotización id ${id}`);
@@ -1334,6 +1359,7 @@ export class QuotesService {
         idempotencyKey,
         paymentMethodId,
         customerId: quote.customerId ?? null,
+        terminalId: opts.terminalId ?? null,
         // Mismo total que el presupuesto: descuentos por renglón y, si se cotizó "+ IVA", el IVA como recargo.
         discountCents: quote.discountCents,
         surchargeCents: quote.includesTax ? 0 : quote.taxCents,
@@ -1341,7 +1367,7 @@ export class QuotesService {
         items: saleItemsInput,
       },
       // El precio del presupuesto se respeta mientras esté vigente; vencido, rige la lista actual.
-      { honorExpectedPrices: !quote.isExpired },
+      { honorExpectedPrices: !quote.isExpired, allowShortStock: opts.allowShortStock },
     );
     } catch (e: any) {
       if (e?.code === 'PRICE_CHANGED') {

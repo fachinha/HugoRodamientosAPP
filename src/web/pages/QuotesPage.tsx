@@ -33,6 +33,7 @@ import {
   ArchiveRestore,
   ClipboardEdit,
   HandCoins,
+  BookUser,
   PackageCheck,
   Undo2,
 } from 'lucide-react';
@@ -55,6 +56,7 @@ import {
 import { QuoteEditorModal } from '../components/QuoteEditorModal';
 import { QuotePrintModal } from '../components/QuotePrintModal';
 import { QuotePrepayModal } from '../components/QuotePrepayModal';
+import { QuoteToAccountModal } from '../components/QuoteToAccountModal';
 import { SaleReversalModal } from '../components/SaleReversalModal';
 import type { SaleDetail } from '../../worker/services/sales.service';
 import { CHARGING_TERMINAL, sendsToChargingTerminal } from '../../shared/registerOrders';
@@ -168,6 +170,8 @@ export const QuotesPage: React.FC = () => {
   /** Caja 2 y Caja 3 no cobran: el pago adelantado y la entrega van a la Caja 1. */
   const sendsToRegister = sendsToChargingTerminal(getTerminalId());
   const [prepayQuote, setPrepayQuote] = useState<QuoteDetail | null>(null);
+  /** Se lo llevó sin pagar: pasa a lo que debe el cliente. */
+  const [accountQuote, setAccountQuote] = useState<QuoteDetail | null>(null);
   /** Venta de un presupuesto ya vendido que el cliente devuelve. */
   const [returnSale, setReturnSale] = useState<SaleDetail | null>(null);
 
@@ -632,6 +636,17 @@ export const QuotesPage: React.FC = () => {
 
       {/* Tabla de Presupuestos */}
       <div className="bg-white border border-slate-200 rounded-lg shadow-2xs overflow-hidden">
+        {registerMsg && (
+          <div role="status" className="m-3 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-sm text-emerald-900 flex items-start justify-between gap-3">
+            <span className="flex items-start gap-1.5">
+              <Check className="h-4 w-4 mt-0.5 shrink-0" />
+              {registerMsg}
+            </span>
+            <button type="button" onClick={() => setRegisterMsg(null)} aria-label="Cerrar aviso" className="text-emerald-700 hover:text-emerald-900 cursor-pointer active:scale-96">
+              <XCircle className="h-4 w-4" />
+            </button>
+          </div>
+        )}
         {loading ? (
           <div className="p-12 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
             <Loader2 className="h-5 w-5 animate-spin text-orange-500" />
@@ -659,17 +674,6 @@ export const QuotesPage: React.FC = () => {
           </div>
         ) : (
           <div className="relative overflow-x-auto">
-            {registerMsg && (
-              <div className="m-3 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800 flex items-center justify-between">
-                <span className="flex items-center gap-1.5">
-                  <Check className="h-4 w-4" />
-                  {registerMsg}
-                </span>
-                <button type="button" onClick={() => setRegisterMsg(null)} className="text-emerald-600 hover:text-emerald-800 cursor-pointer">
-                  <XCircle className="h-4 w-4" />
-                </button>
-              </div>
-            )}
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 text-slate-500 font-medium text-xs border-b border-slate-200">
                 <tr>
@@ -827,7 +831,7 @@ export const QuotesPage: React.FC = () => {
                             {statusBadge}
                             {q.sentToRegisterAt && q.status !== 'converted' ? (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-900">
-                                En caja
+                                En caja, sin cobrar
                               </span>
                             ) : q.followUpStatus === 'accredited' || q.status === 'converted' ? (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-900">
@@ -912,6 +916,17 @@ export const QuotesPage: React.FC = () => {
                               <HandCoins className="h-4 w-4" />
                             </button>
                           )}
+                          {q.status !== 'converted' && !q.prepaidCents && (
+                            <button
+                              type="button"
+                              onClick={() => setAccountQuote(q)}
+                              className="rounded-lg p-1.5 text-slate-500 hover:bg-orange-50 hover:text-orange-700 cursor-pointer active:scale-96"
+                              title="A cuenta corriente: se lo llevó y lo debe"
+                              aria-label="Pasar a cuenta corriente"
+                            >
+                              <BookUser className="h-4 w-4" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleWhatsAppClick(q)}
@@ -941,6 +956,7 @@ export const QuotesPage: React.FC = () => {
                                 onClick: () => handlePrepay(q),
                                 hidden: q.status === 'converted' || !!q.prepaidCents,
                               },
+                              { label: 'A cuenta corriente', icon: BookUser, hint: 'Se lo llevó y lo debe', onClick: () => setAccountQuote(q), hidden: q.status === 'converted' || !!q.prepaidCents },
                               { label: 'Editar', icon: Edit2, onClick: () => handleOpenEditQuote(q), hidden: q.status === 'converted' || !!q.prepaidCents },
                               { label: 'Devolver artículos', icon: Undo2, hint: 'El cliente devuelve algo de lo que se llevó', onClick: () => handleReturn(q), hidden: q.status !== 'converted' || !q.convertedSaleId },
                               { label: 'Cobrar acá (pasar a venta)', icon: ShoppingCart, hint: 'Lo carga en el carrito de esta PC', onClick: () => handleStartConvert(q), hidden: q.status === 'converted' || !!q.prepaidCents || sendsToRegister },
@@ -1020,6 +1036,18 @@ export const QuotesPage: React.FC = () => {
           onDone={(q) => {
             setPrepayQuote(null);
             setRegisterMsg(`${q.quoteNumber} quedó pagado. Cuando venga a retirar, tocá "Entregar".`);
+            fetchQuotes(page);
+          }}
+        />
+      )}
+      {accountQuote && (
+        <QuoteToAccountModal
+          quote={accountQuote}
+          customerName={accountQuote.customerName}
+          onClose={() => setAccountQuote(null)}
+          onDone={(message) => {
+            setAccountQuote(null);
+            setRegisterMsg(message);
             fetchQuotes(page);
           }}
         />

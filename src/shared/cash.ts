@@ -60,6 +60,20 @@ export interface CashSummary {
   openSyncIssues: number;
 }
 
+/** Movimiento de cuenta corriente o seña del día, para la caja. */
+export interface CashAccountMovement {
+  key: string;
+  kind: 'commitment' | 'receipt' | 'return' | 'deposit';
+  number: string;
+  customerName: string;
+  detail: string | null;
+  /** Cómo pagó (recibos y señas). */
+  paymentLabel: string | null;
+  amountCents: number;
+  userName: string;
+  createdAt: string;
+}
+
 /** Efectivo en pesos (no "Dólares Efectivo"). */
 export function isPesoCash(paymentMethodName: string): boolean {
   const n = paymentMethodName.toLowerCase();

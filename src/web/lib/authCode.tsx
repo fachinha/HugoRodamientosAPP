@@ -18,7 +18,7 @@ function readGrant(userId: number | undefined): StoredGrant | null {
 }
 
 /**
- * Permiso con código del encargado, el dueño o un administrador.
+ * Permiso con código del encargado, el administrativo, el dueño o un administrador.
  * `ensure` lo pide antes de abrir algo; `run` hace la operación y, si el servidor pide un código, lo pide y reintenta.
  */
 export function useAuthCode() {
@@ -106,7 +106,7 @@ const AuthCodeDialog: React.FC<{ what: string; onCancel: () => void; onGranted: 
             <X className="h-5 w-5" />
           </button>
         </div>
-        <p className="text-sm text-slate-600">Para {what}, pedile un código al encargado o a Hugo. Lo sacan de la pantalla Códigos.</p>
+        <p className="text-sm text-slate-600">Para {what}, pedile un código al encargado, al administrativo o a Hugo. Lo sacan de la pantalla Códigos.</p>
         <input
           autoFocus
           inputMode="numeric"

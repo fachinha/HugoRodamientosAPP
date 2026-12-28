@@ -1,5 +1,5 @@
 /**
- * Códigos de autorización: el encargado, el dueño o un administrador da un código de 6 números y con él
+ * Códigos de autorización: el encargado, el administrativo, el dueño o un administrador da un código de 6 números y con él
  * otra persona puede cambiar un precio o corregir una cuenta corriente.
  */
 import { z } from 'zod';
@@ -24,9 +24,9 @@ export const AUTHORIZED_CHANGE_LABELS: Record<AuthorizedChangeKind, string> = {
   sale_reversal: 'Devolución de venta',
 };
 
-/** Dan códigos y cambian precios sin pedirlos: los mismos que aprueban el arqueo. */
+/** Dan códigos y cambian precios sin pedirlos: los que aprueban el arqueo y el administrativo (que no lo aprueba). */
 export function canAuthorize(user: { role: string; rolePreset?: string | null } | null | undefined): boolean {
-  return canApproveCash(user);
+  return canApproveCash(user) || user?.rolePreset === 'administrativo';
 }
 
 export const authTokenField = z.string().trim().min(10).max(120).nullish();

@@ -332,7 +332,7 @@ export const CashClosurePanel: React.FC<{ date: string; isAdmin: boolean; refres
 
       {isAdmin && issues.length > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-2">
-          <h3 className="text-sm font-bold text-amber-900">Diferencias de ventas hechas sin conexión ({issues.length})</h3>
+          <h3 className="text-sm font-bold text-amber-900">Diferencias de stock y precio para revisar ({issues.length})</h3>
           {issues.slice(0, 50).map((i) => (
             <div key={i.id} className="flex items-start justify-between gap-2 text-xs bg-white rounded-lg p-2.5 border border-amber-100">
               <span className="text-slate-800">

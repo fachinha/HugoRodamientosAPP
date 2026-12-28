@@ -25,7 +25,7 @@ export interface NavItem {
   icon: LucideIcon;
   /** Palabras extra para encontrarlo desde la búsqueda rápida (Ctrl+K). */
   keywords?: string;
-  /** Solo para quien da códigos (encargado, dueño y administradores), sin importar sus módulos. */
+  /** Solo para quien da códigos (encargado, administrativo, dueño y administradores), sin importar sus módulos. */
   authorizersOnly?: boolean;
 }
 

@@ -18,6 +18,11 @@ export interface CreateSaleOptions {
    */
   quotePrices?: Map<number, number>;
   quoteDiscountCents?: number;
+  /**
+   * Mercadería que ya se entregó (presupuesto a cuenta corriente): si el sistema tiene menos stock no se rechaza,
+   * se descuenta hasta 0 y la diferencia queda en sale_sync_issues para revisar.
+   */
+  allowShortStock?: boolean;
 }
 
 /** Medio de pago de cuenta corriente: la venta queda como deuda del cliente. */
@@ -286,11 +291,11 @@ export class SalesService {
             { productId: prod.id, oldPriceCents: item.expectedUnitPriceCents, newPriceCents: prod.price_cents },
           );
         }
-        if (prod.stock < item.quantity && isOfflineSync) {
+        if (prod.stock < item.quantity && (isOfflineSync || options.allowShortStock)) {
           syncIssues.push({
             productId: prod.id,
             kind: 'stock_short',
-            detail: `"${prod.name}" (${prod.sku}): se vendieron ${item.quantity} sin conexión y el sistema tenía ${prod.stock}. Revisar stock físico.`,
+            detail: `"${prod.name}" (${prod.sku}): se ${isOfflineSync ? `vendieron ${item.quantity} sin conexión` : `llevaron ${item.quantity} a cuenta corriente`} y el sistema tenía ${prod.stock}. Revisar stock físico.`,
           });
         } else if (prod.stock < item.quantity) {
           throw Errors.conflict(
@@ -446,7 +451,7 @@ export class SalesService {
 
       // Sin conexión se pudo vender más de lo que el sistema tenía: se descuenta hasta 0
       // y la diferencia queda en sale_sync_issues para revisar el stock físico.
-      const qtyToDeduct = isOfflineSync ? Math.min(line.quantity, Math.max(0, line.product.stock)) : line.quantity;
+      const qtyToDeduct = isOfflineSync || options.allowShortStock ? Math.min(line.quantity, Math.max(0, line.product.stock)) : line.quantity;
       if (qtyToDeduct <= 0) continue;
 
       // 2. Descuento de stock en producto + actualización de fecha de última venta (last_sale_at)
@@ -1102,12 +1107,14 @@ export class SalesService {
         `SELECT s.id, s.idempotency_key, s.user_id, s.payment_method_id,
                 s.subtotal_cents, s.discount_cents, s.surcharge_cents, s.total_cents, s.refunded_cents, s.deposit_applied_cents,
                 s.installments, s.card_type, s.card_brand, s.exchange_rate_usd,
-                s.status, s.notes, s.created_at, s.terminal_id, s.offline_created_at,
+                s.status, s.notes, s.created_at, s.terminal_id, s.offline_created_at, s.customer_id,
                 u.display_name AS user_name,
-                pm.name AS payment_method_name
+                pm.name AS payment_method_name,
+                cu.name AS customer_name
          FROM sales s
          JOIN users u ON u.id = s.user_id
          JOIN payment_methods pm ON pm.id = s.payment_method_id
+         LEFT JOIN customers cu ON cu.id = s.customer_id
          ${where}
          ORDER BY s.id DESC
          LIMIT ? OFFSET ?`,
@@ -1129,6 +1136,8 @@ export class SalesService {
         idempotencyKey: r.idempotency_key,
         userId: r.user_id,
         userName: r.user_name,
+        customerId: r.customer_id ?? null,
+        customerName: r.customer_name ?? null,
         paymentMethodId: r.payment_method_id,
         paymentMethodName: r.payment_method_name,
         subtotalCents: r.subtotal_cents,

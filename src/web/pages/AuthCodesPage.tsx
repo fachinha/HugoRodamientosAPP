@@ -18,7 +18,7 @@ const MODE_HELP: Record<AuthCodeMode, string> = {
   day: 'Quien lo carga puede hacer cambios hasta que termine el día. Se puede anular antes.',
 };
 
-/** Códigos que dan el encargado, el dueño y los administradores, y qué se cambió con ellos. */
+/** Códigos que dan el encargado, el administrativo, el dueño y los administradores, y qué se cambió con ellos. */
 export const AuthCodesPage: React.FC = () => {
   const [active, setActive] = useState<AuthCodeItem[]>([]);
   const [history, setHistory] = useState<AuthorizedChange[]>([]);

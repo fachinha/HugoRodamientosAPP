@@ -32,6 +32,7 @@ import {
   FileStack,
   Undo2,
   Ban,
+  BookUser,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { CustomerNameAutocomplete } from '../components/CustomerNameAutocomplete';
@@ -66,6 +67,7 @@ import { AccountsAgingPanel } from '../components/AccountsAgingPanel';
 import { MoreMenu } from '../components/ui/MoreMenu';
 import { AccountMovementModal, type MovementAction } from '../components/AccountMovementModal';
 import { SaleReversalModal } from '../components/SaleReversalModal';
+import { QuoteToAccountModal } from '../components/QuoteToAccountModal';
 import { isCutoffReversal, movementLockReason } from '../../shared/accountEdits';
 import type { SaleDetail } from '../../worker/services/sales.service';
 import { StatStrip } from '../components/ui/StatStrip';
@@ -192,6 +194,9 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
   // Ficha 360° de Cliente seleccionado
   const [profileLoading, setProfileLoading] = useState(false);
   const [selectedProfile, setSelectedProfile] = useState<Client360Profile | null>(null);
+  /** Presupuesto que el cliente se llevó sin pagar: pasa a lo que debe. */
+  const [accountQuote, setAccountQuote] = useState<{ id: number; quoteNumber: string; totalCents: number } | null>(null);
+  const [accountQuoteMsg, setAccountQuoteMsg] = useState<string | null>(null);
   const [profileTab, setProfileTab] = useState<'account' | 'quotes' | 'deposits' | 'vehicles'>('account');
   const [newVehBrand, setNewVehBrand] = useState('');
   const [newVehModel, setNewVehModel] = useState('');
@@ -363,6 +368,7 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
   const openClientProfile = async (customerId: number, initialSubTab?: 'account' | 'quotes' | 'deposits' | 'vehicles') => {
     setProfileLoading(true);
     if (initialSubTab) setProfileTab(initialSubTab);
+    setAccountQuoteMsg(null);
     try {
       const prof = await apiFetch<Client360Profile>(`/clients/${customerId}/profile`);
       setSelectedProfile(prof);
@@ -1700,6 +1706,12 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
 
                     {profileTab === 'quotes' && (
                       <div className="space-y-3">
+                        {accountQuoteMsg && (
+                          <p role="status" className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-emerald-900">
+                            <CheckCircle2 className="h-4 w-4 shrink-0" />
+                            <span>{accountQuoteMsg}</span>
+                          </p>
+                        )}
                         {selectedProfile.quotes.length === 0 ? (
                           <div className="p-8 text-center space-y-2 text-slate-400 border border-dashed border-slate-200 rounded-xl">
                             <p>Todavía no hay presupuestos emitidos para este cliente.</p>
@@ -1767,6 +1779,20 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
                                     <Mail className="h-3.5 w-3.5" />
                                     <span>Comprobante</span>
                                   </button>
+                                  {q.status !== 'converted' && !q.prepaidCents && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setAccountQuoteMsg(null);
+                                        setAccountQuote(q);
+                                      }}
+                                      className="px-2.5 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-lg font-semibold cursor-pointer active:scale-96 flex items-center gap-1"
+                                      title="Se lo llevó y lo debe: se suma a su cuenta"
+                                    >
+                                      <BookUser className="h-3.5 w-3.5" />
+                                      <span>A cuenta corriente</span>
+                                    </button>
+                                  )}
                                   {q.status !== 'converted' && !q.prepaidCents && (
                                     <button
                                       type="button"
@@ -2566,6 +2592,20 @@ export const CurrentAccountsPage: React.FC<CurrentAccountsPageProps> = ({ embedd
             refreshAll();
           }}
         />
+      )}
+      {accountQuote && selectedProfile && (
+        <div className="relative z-[60]">
+          <QuoteToAccountModal
+            quote={accountQuote}
+            customerName={selectedProfile.name}
+            onClose={() => setAccountQuote(null)}
+            onDone={(message) => {
+              setAccountQuote(null);
+              setAccountQuoteMsg(message);
+              void refreshAll();
+            }}
+          />
+        </div>
       )}
       {returnSale && (
         <div className="relative z-[60]">

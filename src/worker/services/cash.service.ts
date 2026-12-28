@@ -7,8 +7,10 @@ import { AppError, Errors } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
 import { arDayRangeUtc } from '../../shared/time';
 import { canApproveCash } from '../../shared/roles';
+import { PAYMENT_FORMAT_LABELS, isMigratedMovement, type AccountPaymentFormat } from '../../shared/current-accounts';
 import {
   isPesoCash,
+  type CashAccountMovement,
   type CashCloseInput,
   type CashClosureRecord,
   type CashPaymentTotal,
@@ -136,6 +138,61 @@ export class CashService {
       closures: closures.results.map(mapClosure),
       openSyncIssues: Number(issues?.n || 0),
     };
+  }
+
+  /** Cuentas corrientes y señas del día. Lo traído de GestionFE no pasó por la caja: no va. */
+  async accountMovements(date: string): Promise<CashAccountMovement[]> {
+    const { startIso, endIso } = arDayRangeUtc(date);
+    const [movs, deps] = await Promise.all([
+      this.ctx.db
+        .prepare(
+          `SELECT m.id, m.movement_number, m.movement_type, m.customer_name, m.items_summary, m.notes, m.payment_format,
+                  m.return_of_id, m.sale_id, m.amount_cents, m.created_at, u.display_name AS user_name,
+                  (SELECT q.quote_number FROM quotes q WHERE q.converted_sale_id = m.sale_id LIMIT 1) AS quote_number
+             FROM customer_account_movements m JOIN users u ON u.id = m.user_id
+            WHERE m.created_at BETWEEN ? AND ? ORDER BY m.created_at DESC`,
+        )
+        .bind(startIso, endIso)
+        .all<any>(),
+      this.ctx.db
+        .prepare(
+          `SELECT d.id, d.deposit_number, d.customer_name, d.product_description, d.payment_format, d.deposit_amount_cents,
+                  d.created_at, u.display_name AS user_name
+             FROM customer_deposits d JOIN users u ON u.id = d.user_id
+            WHERE d.created_at BETWEEN ? AND ? AND d.status <> 'cancelled'`,
+        )
+        .bind(startIso, endIso)
+        .all<any>(),
+    ]);
+    const label = (f: string | null) => (f ? (PAYMENT_FORMAT_LABELS[f as AccountPaymentFormat] ?? f) : null);
+    const items: CashAccountMovement[] = [
+      ...movs.results
+        .filter((m) => !isMigratedMovement({ movementNumber: m.movement_number, notes: m.notes }))
+        .map((m) => ({
+          key: `m${m.id}`,
+          // Un recibo sin forma de pago es un ajuste (devolución o venta anulada): no entró plata.
+          kind: m.movement_type === 'commitment' ? ('commitment' as const) : m.payment_format ? ('receipt' as const) : ('return' as const),
+          number: m.movement_number,
+          customerName: m.customer_name,
+          detail: [m.quote_number, m.items_summary || m.notes].filter(Boolean).join(' · ') || null,
+          paymentLabel: m.movement_type === 'commitment' ? null : label(m.payment_format),
+          amountCents: m.amount_cents,
+          userName: m.user_name,
+          createdAt: m.created_at,
+        })),
+      ...deps.results.map((d) => ({
+        key: `d${d.id}`,
+        kind: 'deposit' as const,
+        number: d.deposit_number,
+        customerName: d.customer_name,
+        detail: d.product_description ?? null,
+        paymentLabel: label(d.payment_format),
+        amountCents: d.deposit_amount_cents,
+        userName: d.user_name,
+        createdAt: d.created_at,
+      })),
+    ];
+    return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   /** Cierra la caja del cajero actual en esta PC: guarda lo esperado, lo contado y la diferencia. */
