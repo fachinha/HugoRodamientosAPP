@@ -43,6 +43,11 @@ export interface Bindings {
   GMAIL_SENDER_NAME?: string;
   /** Clave AES de 32 bytes en base64 para cifrar contraseñas de portales de proveedores. Secreto. */
   PORTAL_CREDENTIALS_KEY?: string;
+  /** Mercado Pago Point: Access Token de producción de la cuenta de Hugo y clave secreta de los avisos. Secretos. */
+  MP_ACCESS_TOKEN?: string;
+  MP_WEBHOOK_SECRET?: string;
+  /** Solo local: posnet simulado. En producción se ignora. */
+  MP_API_BASE?: string;
 }
 
 export interface SessionUser {

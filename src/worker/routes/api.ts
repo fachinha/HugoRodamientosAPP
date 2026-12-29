@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import type { AppEnv, ServiceContext } from '../env';
 import { requireAuth, requireAdmin, requireModule, getClientIp } from '../middleware/auth';
 import { ProductsService } from '../services/products.service';
@@ -58,6 +58,10 @@ import {
 } from '../../shared/schemas';
 import { QuotesService } from '../services/quotes.service';
 import { RegisterOrdersService } from '../services/register-orders.service';
+import { registerSale } from '../services/register-sale.service';
+import { PointService } from '../services/point.service';
+import { resolvePointConfig } from '../lib/mercadopago';
+import { pointChargeCreateSchema, pointCompleteSchema, pointResolveSchema, pointSelectSchema } from '../../shared/point';
 import { CHARGING_TERMINAL, registerOrderCreateSchema, sendsToChargingTerminal } from '../../shared/registerOrders';
 import { ArcaService, resolveArcaConfig } from '../services/arca.service';
 import { arcaInvoiceRequestSchema, isValidCuit, normalizeCuit, formatCuit } from '../../shared/arca';
@@ -365,85 +369,35 @@ apiRoutes.post('/stock/adjustments', requireModule('inventory'), async (c) => {
 // ---------------------------------------------------------------------------
 apiRoutes.post('/sales', async (c) => {
   const body = parseOrThrow(saleCreateSchema, await c.req.json());
-  const ctx = createCtx(c);
-  const service = new SalesService(ctx);
-  // Caja 2, Caja 3... no cobran: mandan el pedido a la Caja 1. Lo ya vendido sin conexión se acepta igual.
-  if (!body.offlineCreatedAt && sendsToChargingTerminal(body.terminalId)) {
-    throw Errors.badRequest(
-      `Las ventas se cobran en la ${CHARGING_TERMINAL}. Recargá la página para ver el botón "Enviar a ${CHARGING_TERMINAL}".`,
-      'SEND_TO_CHARGING_TERMINAL',
-    );
-  }
-  if (body.registerOrderId) {
-    // Pedido mandado por otra caja: precio y descuento con los que se vendió en el mostrador.
-    const orders = new RegisterOrdersService(ctx);
-    const charge = await orders.chargeOptions(body.registerOrderId);
-    if (charge.alreadySaleId) {
-      const existing = await service.getSaleById(charge.alreadySaleId);
-      if (existing && existing.idempotencyKey === body.idempotencyKey) return c.json(existing, 201);
-      throw Errors.badRequest(`El pedido ${charge.orderNumber} ya se cobró en la venta ${existing?.saleNumber ?? ''}.`);
-    }
-    const sale = await service.createSale(
-      { ...body, notes: [body.notes, `Pedido ${charge.orderNumber}`].filter(Boolean).join(' · ').slice(0, 500) },
-      charge.options,
-    );
-    await orders.markCharged(body.registerOrderId, sale.id);
-    return c.json(sale, 201);
-  }
-  if (body.depositId) {
-    // Seña que se retira: venta por el total, se descuenta lo señado y la seña queda entregada.
-    const accounts = new CurrentAccountsService(ctx);
-    const charge = await accounts.depositChargeOptions(body.depositId);
-    const pm = await ctx.db.prepare('SELECT name FROM payment_methods WHERE id = ?').bind(body.paymentMethodId).first<{ name: string }>();
-    if (pm && pm.name.toLowerCase().includes('cuenta corriente')) {
-      throw Errors.badRequest('El saldo de una seña no se carga en Cuenta Corriente: cobralo con otro medio de pago.');
-    }
-    if (charge.alreadySaleId) {
-      const existing = await service.getSaleById(charge.alreadySaleId);
-      if (existing && existing.idempotencyKey === body.idempotencyKey) return c.json(existing, 201);
-      throw Errors.badRequest(`La seña ${charge.deposit.depositNumber} ya se cobró en la venta ${existing?.saleNumber ?? ''}.`);
-    }
-    const sale = await service.createSale(
-      {
-        ...body,
-        customerId: body.customerId ?? charge.deposit.customerId ?? undefined,
-        notes: [body.notes, `Seña ${charge.deposit.depositNumber}`].filter(Boolean).join(' · '),
-      },
-      charge.options,
-    );
-    const applied = await accounts.markDepositCharged(body.depositId, sale.id, sale.totalCents, charge.deposit.depositAmountCents);
-    return c.json({ ...sale, depositAppliedCents: applied }, 201);
-  }
-  if (!body.quoteId) {
-    const sale = await service.createSale(body);
-    return c.json(sale, 201);
-  }
-  // Presupuesto mandado a caja: precio pactado y el presupuesto queda cobrado.
-  const quotes = new QuotesService(ctx);
-  const charge = await quotes.registerChargeOptions(body.quoteId);
-  if (charge.alreadySaleId) {
-    const existing = await service.getSaleById(charge.alreadySaleId);
-    if (existing && existing.idempotencyKey === body.idempotencyKey) return c.json(existing, 201);
-    throw Errors.badRequest(`El presupuesto ${charge.quote.quoteNumber} ya se cobró en la venta ${existing?.saleNumber ?? ''}.`);
-  }
-  const prepaidCents = charge.quote.prepaidCents ?? 0;
-  if (prepaidCents > 0) {
-    const pm = await ctx.db.prepare('SELECT name FROM payment_methods WHERE id = ?').bind(body.paymentMethodId).first<{ name: string }>();
-    if (isCurrentAccountMethod(pm?.name)) {
-      throw Errors.badRequest('Lo que resta de un presupuesto ya pagado no se carga en Cuenta Corriente: cobralo con otro medio de pago.');
-    }
-  }
-  const sale = await service.createSale(
-    { ...body, notes: [body.notes, `Presupuesto ${charge.quote.quoteNumber}`].filter(Boolean).join(' · ') },
-    charge.options,
-  );
-  await quotes.markChargedAtRegister(body.quoteId, sale.id);
-  if (prepaidCents > 0) {
-    const applied = await quotes.markPrepaidDelivered(body.quoteId, sale.id, sale.totalCents, prepaidCents);
-    return c.json({ ...sale, depositAppliedCents: applied }, 201);
-  }
-  return c.json(sale, 201);
+  return c.json(await registerSale(createCtx(c), body), 201);
 });
+
+// ---------------------------------------------------------------------------
+// Cobro con el posnet de Mercado Pago
+// ---------------------------------------------------------------------------
+const createPoint = (c: Context<AppEnv>) => new PointService(createCtx(c), resolvePointConfig(c.env));
+
+apiRoutes.get('/point/config', requireModule('pos'), async (c) => c.json(await createPoint(c).config()));
+apiRoutes.get('/point/terminals', requireAdmin, async (c) => c.json({ items: await createPoint(c).terminals() }));
+apiRoutes.put('/point/terminal', requireAdmin, async (c) =>
+  c.json(await createPoint(c).selectTerminal(parseOrThrow(pointSelectSchema, await c.req.json()).terminalId)),
+);
+apiRoutes.get('/point/charges/open', requireModule('pos'), async (c) => c.json({ items: await createPoint(c).open() }));
+apiRoutes.post('/point/charges', requireModule('pos'), async (c) =>
+  c.json(await createPoint(c).start(parseOrThrow(pointChargeCreateSchema, await c.req.json()).sale), 201),
+);
+apiRoutes.get('/point/charges/:id', requireModule('pos'), async (c) => c.json(await createPoint(c).check(Number(c.req.param('id')))));
+apiRoutes.post('/point/charges/:id/cancel', requireModule('pos'), async (c) => c.json(await createPoint(c).cancel(Number(c.req.param('id')))));
+apiRoutes.post('/point/charges/:id/resolve', requireModule('pos'), async (c) =>
+  c.json(await createPoint(c).resolve(Number(c.req.param('id')), parseOrThrow(pointResolveSchema, await c.req.json()).approved)),
+);
+apiRoutes.post('/point/charges/:id/complete', requireModule('pos'), async (c) =>
+  c.json(await createPoint(c).complete(Number(c.req.param('id')), parseOrThrow(pointCompleteSchema, await c.req.json())), 201),
+);
+apiRoutes.post('/point/charges/:id/refund', requireModule('pos'), async (c) => c.json(await createPoint(c).refundUnsold(Number(c.req.param('id')))));
+apiRoutes.get('/point/sales/:id', async (c) => c.json({ charge: await createPoint(c).forSale(Number(c.req.param('id'))) }));
+// Devuelve solo lo que ya se anuló o devolvió (con su permiso), así que no necesita otro.
+apiRoutes.post('/point/sales/:id/refund', async (c) => c.json(await createPoint(c).refundSale(Number(c.req.param('id')))));
 
 apiRoutes.get('/sales', async (c) => {
   const query = parseOrThrow(saleListQuerySchema, c.req.query());

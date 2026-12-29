@@ -49,6 +49,8 @@ import { QuotePrepayModal } from '../components/QuotePrepayModal';
 import { useAuthCode } from '../lib/authCode';
 import { appliedPrepaidCents, DELIVER_QUOTE_KEY } from '../../shared/quotes';
 import { SaleReversalModal } from '../components/SaleReversalModal';
+import { PointChargeDialog, PointOpenCharges, PointSaleRefund, pointOwedCents, sendToPoint } from '../components/PointCharge';
+import type { PointCharge, PointConfig } from '../../shared/point';
 import { SaleEditModal } from '../components/SaleEditModal';
 import { canUseModule } from '../../shared/roles';
 import { CurrentAccountsPage } from './CurrentAccountsPage';
@@ -109,6 +111,15 @@ export const PosPage: React.FC = () => {
   const offlineSync = useOfflineSync();
   const terminalId = getTerminalId();
   const auth = useAuthCode();
+  // Posnet de Mercado Pago vinculado: el importe va solo y la venta se registra cuando se aprueba.
+  const [pointConfig, setPointConfig] = useState<PointConfig | null>(null);
+  const [usePoint, setUsePoint] = useState(true);
+  const [pointCharge, setPointCharge] = useState<{ charge: PointCharge; tokens: object; done: (sale: SaleDetail | null, message?: string) => void } | null>(null);
+  const [pointVersion, setPointVersion] = useState(0);
+  useEffect(() => {
+    if (!isOnline) return;
+    apiFetch<PointConfig>('/point/config').then(setPointConfig).catch(() => {});
+  }, [isOnline]);
   /** Artículo al que se le está cambiando el precio. */
   const [priceEdit, setPriceEdit] = useState<CartItem | null>(null);
   /** Presupuesto que el cliente viene a dejar pagado (mandado desde otra PC). */
@@ -752,6 +763,27 @@ export const PosPage: React.FC = () => {
     }
   };
 
+  const isMercadoPago = (selectedPaymentMethod?.name || '').toLowerCase().includes('mercado pago');
+  const pointAvailable = !!pointConfig?.hasToken && !!pointConfig.terminalId && isMercadoPago && isOnline && !sendsToRegister && amountDueCents > 0;
+  const chargesOnPoint = pointAvailable && usePoint;
+
+  /** Manda el importe al posnet y espera: devuelve la venta registrada, o falla si no se cobró. */
+  const chargeOnPoint = async (sale: object, tokens: object): Promise<SaleDetail> => {
+    const charge = await sendToPoint({ ...sale, ...tokens });
+    return new Promise<SaleDetail>((resolve, reject) =>
+      setPointCharge({
+        charge,
+        tokens,
+        done: (registered, message) => {
+          setPointCharge(null);
+          setPointVersion((v) => v + 1);
+          if (registered) resolve(registered);
+          else reject(new Error(message || 'No se cobró. La venta sigue en el carrito.'));
+        },
+      }),
+    );
+  };
+
   const handleConfirmSale = async () => {
     if (cart.length === 0) return;
     if (!isDiscountAllowed) {
@@ -910,7 +942,9 @@ export const PosPage: React.FC = () => {
         }
       }
       const sale = await auth.run('cambiar un precio', (authToken) =>
-        apiFetch<SaleDetail>('/sales', { method: 'POST', body: JSON.stringify({ ...payload, authToken }) }),
+        chargesOnPoint
+          ? chargeOnPoint(payload, { authToken, discountApprovalToken: payload.discountApprovalToken })
+          : apiFetch<SaleDetail>('/sales', { method: 'POST', body: JSON.stringify({ ...payload, authToken }) }),
       );
       if (cart.some((i) => i.priceOverride)) auth.spend();
 
@@ -1165,7 +1199,10 @@ export const PosPage: React.FC = () => {
     fetchDailySales(cashDateFilter);
     pendingPrint.current = null;
     setCashNotice(message);
-    if (!showTicket) {
+    // Cobrada con el posnet y sin devolver: el ticket se abre para devolver la plata.
+    const owed = await pointOwedCents(updated);
+    if (owed > 0) setCashNotice(`${message} Falta devolverle ${formatARS(owed)} al cliente por Mercado Pago.`);
+    if (!showTicket && owed <= 0) {
       setReceiptOpen(false); // el ticket abierto quedó con los datos de antes
       return;
     }
@@ -1249,6 +1286,41 @@ export const PosPage: React.FC = () => {
                 <X className="h-4 w-4" />
               </button>
             </div>
+          )}
+
+          {!sendsToRegister && isOnline && pointConfig?.hasToken && (
+            <PointOpenCharges
+              refresh={pointVersion}
+              hiddenId={pointCharge?.charge.id ?? null}
+              paused={isSubmitting}
+              onOpen={(charge) =>
+                setPointCharge({
+                  charge,
+                  tokens: {},
+                  done: (registered, message) => {
+                    setPointCharge(null);
+                    setPointVersion((v) => v + 1);
+                    if (!registered) return setErrorMessage(message ?? null);
+                    // Si se recargó la página, el carrito de esa venta sigue cargado: se vacía para no cobrarla de nuevo.
+                    const catalog = registered.items.filter((i) => !i.isManual);
+                    if (
+                      cart.length === registered.items.length &&
+                      catalog.every((i) => cart.some((x) => x.productId === i.productId && x.quantity === i.quantity))
+                    ) {
+                      clearCart();
+                      setFiscal(DEFAULT_FISCAL);
+                    }
+                    setLastSale(registered);
+                    setReceiptMode('new');
+                    setReceiptTitle(null);
+                    setReceiptArcaInvoice(null);
+                    setReceiptInvoiceError(null);
+                    setReceiptOpen(true);
+                    loadRegisterOrders();
+                  },
+                })
+              }
+            />
           )}
 
           {/* Pedidos mandados a caja desde otras PCs */}
@@ -1660,6 +1732,27 @@ export const PosPage: React.FC = () => {
             </div>
           </div>
 
+          {pointAvailable && (
+            <div className="flex p-0.5 bg-slate-100 rounded-lg text-sm" role="group" aria-label="Cómo se cobra con Mercado Pago">
+              {[
+                { v: true, label: 'Cobrar en el posnet' },
+                { v: false, label: 'Ya me pagó' },
+              ].map((o) => (
+                <button
+                  key={o.label}
+                  type="button"
+                  aria-pressed={usePoint === o.v}
+                  onClick={() => setUsePoint(o.v)}
+                  className={`flex-1 px-2.5 py-2 rounded-md font-semibold cursor-pointer active:scale-96 transition-all ${
+                    usePoint === o.v ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* Cuenta corriente: la venta se carga a la cuenta del cliente */}
           {isCurrentAccountSale && (
             <div className="p-3 bg-sky-50/70 border border-sky-200 rounded-xl space-y-2">
@@ -2022,12 +2115,12 @@ export const PosPage: React.FC = () => {
             {isSubmitting ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
-                <span>Registrando venta...</span>
+                <span>{chargesOnPoint ? 'Cobrando en el posnet...' : 'Registrando venta...'}</span>
               </>
             ) : (
               <>
                 <Check className="h-4 w-4" />
-                <span>{isOnline ? 'Confirmar venta y descontar stock' : 'Confirmar venta sin conexión'}</span>
+                <span>{chargesOnPoint ? `Cobrar ${formatARS(amountDueCents)} en el posnet` : isOnline ? 'Confirmar venta y descontar stock' : 'Confirmar venta sin conexión'}</span>
               </>
             )}
           </button>
@@ -2378,6 +2471,8 @@ export const PosPage: React.FC = () => {
               )}
             </div>
 
+            <PointSaleRefund key={`point-${lastSale.id}`} sale={lastSale} />
+
             {/* Facturación electrónica ARCA (solo para ventas ya registradas en el servidor) */}
             {lastSale.id > 0 ? (
               <ArcaInvoicePanel
@@ -2624,6 +2719,7 @@ export const PosPage: React.FC = () => {
         />
       )}
       {auth.dialog}
+      {pointCharge && <PointChargeDialog key={pointCharge.charge.id} initial={pointCharge.charge} tokens={pointCharge.tokens} onDone={pointCharge.done} />}
 
       {reversalSale && (
         <SaleReversalModal

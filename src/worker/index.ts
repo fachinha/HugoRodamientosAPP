@@ -6,6 +6,8 @@ import { authRoutes } from './routes/auth';
 import { apiRoutes } from './routes/api';
 import { getTursoAsD1 } from './lib/turso-adapter';
 import { finishGmailOAuth } from './lib/gmail-oauth';
+import { resolvePointConfig, verifyPointSignature } from './lib/mercadopago';
+import { PointService } from './services/point.service';
 
 const app = new Hono<AppEnv>();
 
@@ -88,6 +90,20 @@ app.get('/api/mail/oauth/callback', async (c) => {
   } catch (e) {
     return c.redirect(`/settings?gmail=error&msg=${encodeURIComponent((e as Error).message)}`);
   }
+});
+
+// Aviso de Mercado Pago cuando cambia un cobro del posnet. Llega sin sesión: se exige su firma y del contenido
+// solo se toma el número de orden; el estado se consulta a Mercado Pago.
+app.post('/api/webhooks/mercadopago', async (c) => {
+  const cfg = resolvePointConfig(c.env);
+  const body: any = await c.req.json().catch(() => ({}));
+  const orderId = String(c.req.query('data.id') ?? body?.data?.id ?? '').slice(0, 80);
+  if (!orderId || !(await verifyPointSignature(cfg.webhookSecret, c.req.header('x-signature') ?? null, c.req.header('x-request-id') ?? null, orderId))) {
+    return c.json({ error: { code: 'BAD_SIGNATURE', message: 'Firma inválida.' } }, 401);
+  }
+  const system = { id: 0, username: 'mercadopago', displayName: 'Mercado Pago', role: 'seller' as const };
+  await new PointService({ db: c.get('db') || c.env.DB, ip: null, user: system }, cfg).onNotice(orderId);
+  return c.json({ ok: true });
 });
 
 // Rutas de API

@@ -23,6 +23,8 @@ export interface CreateSaleOptions {
    * se descuenta hasta 0 y la diferencia queda en sale_sync_issues para revisar.
    */
   allowShortStock?: boolean;
+  /** El cliente ya pagó en el posnet: la venta se registra aunque falte stock o el artículo esté inactivo. */
+  alreadyPaid?: boolean;
 }
 
 /** Medio de pago de cuenta corriente: la venta queda como deuda del cliente. */
@@ -125,6 +127,15 @@ export class SalesService {
    * 4. Si el stock no alcanza, la restricción CHECK(stock >= 0) revierte todo el batch automáticamente.
    */
   async createSale(input: SaleCreateInput, options: CreateSaleOptions = {}): Promise<SaleDetail> {
+    return (await this.runSale(input, options, false)) as SaleDetail;
+  }
+
+  /** Los mismos controles que la venta (precio, stock, descuento, permisos) sin registrar nada. Devuelve el total. */
+  async checkSale(input: SaleCreateInput, options: CreateSaleOptions = {}): Promise<number> {
+    return (await this.runSale(input, options, true)) as number;
+  }
+
+  private async runSale(input: SaleCreateInput, options: CreateSaleOptions, checkOnly: boolean): Promise<SaleDetail | number> {
     const {
       idempotencyKey,
       paymentMethodId,
@@ -156,6 +167,7 @@ export class SalesService {
       .first<{ id: number }>();
 
     if (existing) {
+      if (checkOnly) throw Errors.badRequest('Esa venta ya se registró.');
       return (await this.getSaleById(existing.id))!;
     }
 
@@ -264,11 +276,11 @@ export class SalesService {
         if (!prod) {
           throw Errors.notFound(`El producto ID ${item.productId}`);
         }
-        if (prod.active !== 1 && !isOfflineSync) {
+        if (prod.active !== 1 && !isOfflineSync && !options.alreadyPaid) {
           throw Errors.badRequest(`El producto "${prod.name}" (${prod.sku}) está inactivo y no puede venderse.`);
         }
         if (prod.active !== 1) {
-          syncIssues.push({ productId: prod.id, kind: 'inactive_product', detail: `Se vendió sin conexión "${prod.name}" (${prod.sku}), que estaba inactivo.` });
+          syncIssues.push({ productId: prod.id, kind: 'inactive_product', detail: `Se vendió ${isOfflineSync ? 'sin conexión' : 'con el posnet'} "${prod.name}" (${prod.sku}), que estaba inactivo.` });
         }
         const quotedPrice = options.quotePrices?.get(prod.id);
         if (options.honorExpectedPrices && !isOfflineSync) {
@@ -291,11 +303,11 @@ export class SalesService {
             { productId: prod.id, oldPriceCents: item.expectedUnitPriceCents, newPriceCents: prod.price_cents },
           );
         }
-        if (prod.stock < item.quantity && (isOfflineSync || options.allowShortStock)) {
+        if (prod.stock < item.quantity && (isOfflineSync || options.allowShortStock || options.alreadyPaid)) {
           syncIssues.push({
             productId: prod.id,
             kind: 'stock_short',
-            detail: `"${prod.name}" (${prod.sku}): se ${isOfflineSync ? `vendieron ${item.quantity} sin conexión` : `llevaron ${item.quantity} a cuenta corriente`} y el sistema tenía ${prod.stock}. Revisar stock físico.`,
+            detail: `"${prod.name}" (${prod.sku}): se ${isOfflineSync ? `vendieron ${item.quantity} sin conexión` : options.alreadyPaid ? `cobraron ${item.quantity} con el posnet` : `llevaron ${item.quantity} a cuenta corriente`} y el sistema tenía ${prod.stock}. Revisar stock físico.`,
           });
         } else if (prod.stock < item.quantity) {
           throw Errors.conflict(
@@ -352,6 +364,8 @@ export class SalesService {
     const authCodes = new AuthCodesService(this.ctx);
     let priceAuth: Authorization | null = null;
     if (priceChanges.length > 0) priceAuth = await authCodes.authorize(input.authToken, 'cambiar un precio');
+
+    if (checkOnly) return calculatedSubtotal - discountCents + surchargeCents;
 
     // Recién ahora se crean los productos de carga manual.
     for (const m of pendingManual) {
@@ -451,7 +465,7 @@ export class SalesService {
 
       // Sin conexión se pudo vender más de lo que el sistema tenía: se descuenta hasta 0
       // y la diferencia queda en sale_sync_issues para revisar el stock físico.
-      const qtyToDeduct = isOfflineSync || options.allowShortStock ? Math.min(line.quantity, Math.max(0, line.product.stock)) : line.quantity;
+      const qtyToDeduct = isOfflineSync || options.allowShortStock || options.alreadyPaid ? Math.min(line.quantity, Math.max(0, line.product.stock)) : line.quantity;
       if (qtyToDeduct <= 0) continue;
 
       // 2. Descuento de stock en producto + actualización de fecha de última venta (last_sale_at)

@@ -25,6 +25,7 @@ export default defineConfig(async () => {
             TURSO_AUTH_TOKEN: '',
             ARCA_CERT: '',
             ARCA_PRIVATE_KEY: '',
+            MP_ACCESS_TOKEN: '',
             GMAIL_CLIENT_ID: '',
             GMAIL_CLIENT_SECRET: '',
           },

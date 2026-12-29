@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X, Loader2, Undo2 } from 'lucide-react';
 import { apiFetch } from '../api/client';
 import { useAuthCode } from '../lib/authCode';
 import { formatARS } from '../../shared/money';
+import type { PointCharge } from '../../shared/point';
 import type { SaleDetail } from '../../worker/services/sales.service';
 
 /**
@@ -22,6 +23,26 @@ export const SaleReversalModal: React.FC<{
   const auth = useAuthCode();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Cobro hecho con el posnet vinculado: se puede devolver la plata desde acá. */
+  const [point, setPoint] = useState<PointCharge | null>(null);
+  const [refundPoint, setRefundPoint] = useState(true);
+  /** La venta ya se anuló o devolvió, pero Mercado Pago no devolvió la plata. */
+  const [refundPending, setRefundPending] = useState<SaleDetail | null>(null);
+  useEffect(() => {
+    apiFetch<{ charge: PointCharge | null }>(`/point/sales/${sale.id}`)
+      .then((r) => setPoint(r.charge && r.charge.refundedCents < r.charge.amountCents ? r.charge : null))
+      .catch(() => {});
+  }, [sale.id]);
+
+  const refundMoney = async (updated: SaleDetail) => {
+    try {
+      await apiFetch(`/point/sales/${sale.id}/refund`, { method: 'POST' });
+      onDone(updated);
+    } catch (err: any) {
+      setRefundPending(updated);
+      setError(err?.message || 'Mercado Pago no contestó.');
+    }
+  };
   // Clave fija por apertura del modal: un doble clic no registra dos veces.
   const [opKey] = useState(() => `rev_${sale.id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
 
@@ -55,13 +76,46 @@ export const SaleReversalModal: React.FC<{
         }),
       );
       auth.spend();
-      onDone(updated);
+      if (point && refundPoint) await refundMoney(updated);
+      else onDone(updated);
     } catch (err: any) {
       setError(err?.message || 'No se pudo registrar.');
     } finally {
       setBusy(false);
     }
   };
+
+  if (refundPending) {
+    return (
+      <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 no-print">
+        <div role="alertdialog" aria-modal="true" aria-label="Falta devolver la plata" className="bg-white rounded-xl shadow-2xl max-w-md w-full p-5 space-y-3">
+          <h3 className="text-base font-semibold text-slate-900">Falta devolver la plata</h3>
+          <p className="text-sm text-slate-700">
+            {refundPending.status === 'voided' ? 'La venta ya se anuló' : 'La devolución ya se registró'}, pero la plata no volvió al cliente. {error}
+          </p>
+          <p className="text-sm text-slate-700">Si no funciona, devolvela desde el posnet con la misma tarjeta o desde Mercado Pago.</p>
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" onClick={() => onDone(refundPending)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer active:scale-96">
+              Cerrar
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                await refundMoney(refundPending);
+                setBusy(false);
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-700 disabled:opacity-60 cursor-pointer active:scale-96"
+            >
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+              Reintentar
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const tabCls = (active: boolean) =>
     `flex-1 py-2 rounded-lg text-xs font-semibold border cursor-pointer ${
@@ -147,6 +201,13 @@ export const SaleReversalModal: React.FC<{
             placeholder="Ej: el cliente trajo la pieza equivocada"
           />
         </div>
+
+        {point && (
+          <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 cursor-pointer">
+            <input type="checkbox" checked={refundPoint} onChange={(e) => setRefundPoint(e.target.checked)} className="mt-0.5 h-4 w-4 accent-orange-600" />
+            <span>Devolver la plata por Mercado Pago. Vuelve al mismo medio con el que pagó{point.methodLabel ? ` (${point.methodLabel})` : ''}.</span>
+          </label>
+        )}
 
         {error && <p className="text-xs text-red-700">{error}</p>}
 
