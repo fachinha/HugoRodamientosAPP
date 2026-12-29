@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router';
 import { SupplierDuesPanel } from '../components/SupplierDuesPanel';
-import { SupplierAccountsPanel } from '../components/SupplierAccountsPanel';
 import { SearchField } from '../components/SearchField';
 import {
   FileSpreadsheet,
@@ -23,7 +22,6 @@ import {
   Landmark,
   Calendar,
   CalendarClock,
-  Truck,
   Pencil,
   Upload,
 } from 'lucide-react';
@@ -46,12 +44,12 @@ import { formatYmd } from '../../shared/accountAging';
 
 export const FinanceAndPadronPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [activeTab, setActiveTabState] = useState<'cashflow' | 'dues' | 'suppliers' | 'payway' | 'whatsapp' | 'padron'>(
-    searchParams.get('tab') === 'vencimientos' ? 'dues' : searchParams.get('tab') === 'proveedores' ? 'suppliers' : 'cashflow',
+  const [activeTab, setActiveTabState] = useState<'cashflow' | 'dues' | 'payway' | 'whatsapp' | 'padron'>(
+    searchParams.get('tab') === 'vencimientos' ? 'dues' : 'cashflow',
   );
   const setActiveTab = (tab: typeof activeTab) => {
     setActiveTabState(tab);
-    setSearchParams(tab === 'dues' ? { tab: 'vencimientos' } : tab === 'suppliers' ? { tab: 'proveedores' } : {}, { replace: true });
+    setSearchParams(tab === 'dues' ? { tab: 'vencimientos' } : {}, { replace: true });
   };
 
   // 1. Estado Cash Flow tipo Excel
@@ -423,19 +421,6 @@ export const FinanceAndPadronPage: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setActiveTab('suppliers')}
-          className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
-            activeTab === 'suppliers'
-              ? 'border-orange-600 text-slate-900'
-              : 'border-transparent text-slate-500 hover:text-slate-900'
-          }`}
-        >
-          <Truck className="h-4 w-4" />
-          <span>Proveedores</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => setActiveTab('payway')}
           className={`-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium cursor-pointer transition-colors ${
             activeTab === 'payway'
@@ -480,7 +465,6 @@ export const FinanceAndPadronPage: React.FC = () => {
       </div>
 
       {activeTab === 'dues' && <SupplierDuesPanel onChanged={fetchCashflow} />}
-      {activeTab === 'suppliers' && <SupplierAccountsPanel onChanged={fetchCashflow} />}
 
       {/* PESTAÑA 1: Planilla Cash Flow de Caja del Negocio tipo Excel (Día por Día) */}
       {activeTab === 'cashflow' && (

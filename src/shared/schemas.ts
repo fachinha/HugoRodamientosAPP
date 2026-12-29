@@ -3,7 +3,8 @@
  */
 import { z } from 'zod';
 import { authTokenField } from './authCodes';
-import { invoiceDueSchema } from './supplierDues';
+import { invoiceDueSchema, type SupplierDue } from './supplierDues';
+import type { SupplierDiscountConfig } from './supplierPricing';
 import { CODE_PATTERN } from './barcode';
 
 const MAX_MONEY_CENTS = 1_000_000_000_00; // $ 1.000.000.000,00
@@ -606,6 +607,27 @@ export const invoiceConfirmRequestSchema = z.object({
   items: z.array(invoiceConfirmItemSchema).min(1, 'Debe incluir al menos un artículo a ingresar'),
 });
 export type InvoiceConfirmRequest = z.infer<typeof invoiceConfirmRequestSchema>;
+
+/** Corrección de una factura ya cargada. `items` vacío solo en las que se cargaron sin sus artículos. */
+export const invoiceUpdateRequestSchema = invoiceConfirmRequestSchema.omit({ idempotencyKey: true }).extend({ items: z.array(invoiceConfirmItemSchema) });
+export type InvoiceUpdateRequest = z.infer<typeof invoiceUpdateRequestSchema>;
+
+/** Factura cargada, para abrirla en la misma pantalla con que se revisa la que lee la IA. */
+export interface InvoiceForEdit {
+  invoice: InvoiceParsedHeader;
+  items: InvoiceMatchedItem[];
+  pricingMarginPct: number;
+  supplierDiscounts: SupplierDiscountConfig | null;
+  editing: {
+    id: number;
+    notes: string;
+    dues: SupplierDue[];
+    createdAt: string;
+    userName: string | null;
+    /** false = se cargó sin sus artículos (compras viejas importadas). */
+    hasItems: boolean;
+  };
+}
 
 export * from './quotes';
 export * from './crm';

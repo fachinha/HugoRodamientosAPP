@@ -10,8 +10,11 @@ export function useInvoiceDuplicate(
   active: boolean,
   initial: InvoiceDuplicate | null | undefined,
   header: { invoiceNumber: string; supplierName: string; supplierCuit: string; invoiceDate: string; totalCents: number },
+  /** `excludeId`: la factura que se está corrigiendo. `refresh`: cambia cuando se corrigió o eliminó alguna. */
+  opts: { excludeId?: number; refresh?: number } = {},
 ): InvoiceDuplicate | null {
   const [duplicate, setDuplicate] = useState<InvoiceDuplicate | null>(null);
+  const { excludeId, refresh } = opts;
   const { invoiceNumber, supplierName, supplierCuit, invoiceDate, totalCents } = header;
 
   useEffect(() => {
@@ -30,6 +33,7 @@ export function useInvoiceDuplicate(
           supplierCuit: supplierCuit.trim() || null,
           invoiceDate: invoiceDate || null,
           totalCents,
+          excludeId,
         }),
       })
         .then((res) => {
@@ -41,7 +45,7 @@ export function useInvoiceDuplicate(
       stale = true;
       clearTimeout(timer);
     };
-  }, [active, invoiceNumber, supplierName, supplierCuit, invoiceDate, totalCents]);
+  }, [active, invoiceNumber, supplierName, supplierCuit, invoiceDate, totalCents, excludeId, refresh]);
 
   return duplicate;
 }

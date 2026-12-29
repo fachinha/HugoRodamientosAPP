@@ -23,7 +23,7 @@ import type {
   MatchType,
 } from '../../shared/schemas';
 
-interface MatchedSupplierRow {
+export interface MatchedSupplierRow {
   id: number;
   name: string;
   cuit: string | null;
@@ -36,7 +36,7 @@ interface MatchedSupplierRow {
   payment_terms?: string | null;
 }
 
-const supplierCfg = (s: MatchedSupplierRow | null) =>
+export const supplierCfg = (s: MatchedSupplierRow | null) =>
   s ? { discountChain: s.discount_chain, brandDiscounts: s.brand_discounts, paymentDiscountChain: s.payment_discount_chain } : null;
 
 export class InvoicesService {
@@ -45,7 +45,7 @@ export class InvoicesService {
   /**
    * Busca si el proveedor del comprobante coincide con un proveedor registrado en `suppliers`.
    */
-  private async findMatchingSupplier(
+  async findMatchingSupplier(
     supplierName?: string | null,
     supplierCuit?: string | null,
   ): Promise<MatchedSupplierRow | null> {
@@ -107,7 +107,7 @@ export class InvoicesService {
    * `SELECT ... IN (...)` por partes de 40 valores (D1 local admite hasta 100 parámetros por consulta).
    * `extra` son parámetros que van antes de la lista.
    */
-  private async selectIn<T>(values: string[], sql: (ph: string) => string, extra: unknown[] = []): Promise<T[]> {
+  async selectIn<T>(values: string[], sql: (ph: string) => string, extra: unknown[] = []): Promise<T[]> {
     const out: T[] = [];
     for (let i = 0; i < values.length; i += 40) {
       const part = values.slice(i, i + 40);
@@ -130,7 +130,7 @@ export class InvoicesService {
    * `beforeId` limita la búsqueda a lo cargado antes que ese ingreso.
    */
   async findDuplicate(
-    input: { invoiceNumber: string; supplierName: string; supplierCuit?: string | null; invoiceDate?: string | null; totalCents?: number },
+    input: { invoiceNumber: string; supplierName: string; supplierCuit?: string | null; invoiceDate?: string | null; totalCents?: number; excludeId?: number | null },
     opts: { matchedSupplier?: MatchedSupplierRow | null; beforeId?: number } = {},
   ): Promise<InvoiceDuplicate | null> {
     const number = input.invoiceNumber.trim();
@@ -147,10 +147,10 @@ export class InvoicesService {
       .prepare(
         `SELECT si.id, si.supplier_name, si.supplier_cuit, si.invoice_number, si.invoice_date, si.total_cents, si.created_at, u.display_name AS user_name
          FROM supplier_invoices si LEFT JOIN users u ON u.id = si.user_id
-         WHERE si.id < ? AND (si.invoice_number = ? OR instr(si.invoice_number, ?) > 0 OR (? > 0 AND si.total_cents = ? AND si.invoice_date = ?))
+         WHERE si.id < ? AND si.id <> ? AND (si.invoice_number = ? OR instr(si.invoice_number, ?) > 0 OR (? > 0 AND si.total_cents = ? AND si.invoice_date = ?))
          ORDER BY si.id`,
       )
-      .bind(opts.beforeId ?? 2_000_000_000, number, parsed ? String(parsed.number) : number, total, total, input.invoiceDate ?? '')
+      .bind(opts.beforeId ?? 2_000_000_000, input.excludeId ?? 0, number, parsed ? String(parsed.number) : number, total, total, input.invoiceDate ?? '')
       .all<any>();
 
     let possible: any = null;
@@ -180,7 +180,7 @@ export class InvoicesService {
     };
   }
 
-  private duplicateError(d: InvoiceDuplicate): Error {
+  duplicateError(d: InvoiceDuplicate): Error {
     return Errors.conflict(
       'DUPLICATE_INVOICE',
       `Esta factura ya la cargó ${d.userName ?? 'otro usuario'} el ${formatDateTime(d.createdAt)} (${d.supplierName}, ${d.invoiceNumber}). No se vuelve a sumar el stock.`,
@@ -192,12 +192,169 @@ export class InvoicesService {
    * Normaliza una clave de proveedor de entre 10 y 20 caracteres compatible con el CHECK de SQLite
    * en `supplier_invoices.supplier_cuit` y `supplier_product_aliases.supplier_cuit`.
    */
-  private buildValidCuitOrNull(rawCuit?: string | null): string | null {
+  buildValidCuitOrNull(rawCuit?: string | null): string | null {
     const trimmed = (rawCuit || '').trim();
     if (trimmed.length >= 10 && trimmed.length <= 20) return trimmed;
     const digits = trimmed.replace(/\D/g, '');
     if (digits.length >= 10 && digits.length <= 20) return digits;
     return null;
+  }
+
+  /** Rentabilidad del local para el precio sugerido. */
+  async marginPct(): Promise<number> {
+    const row = await this.ctx.db.prepare("SELECT value FROM settings WHERE key = 'pricing_margin_pct'").first<{ value: string }>();
+    return Number(row?.value ?? DEFAULT_MARGIN_PCT) || DEFAULT_MARGIN_PCT;
+  }
+
+  /** Cada renglón tiene su artículo del catálogo, o los datos completos para crearlo. */
+  async assertItems(items: InvoiceConfirmRequest['items']): Promise<void> {
+    const createItems = items.filter((it) => it.action === 'create_and_stock');
+    for (const it of createItems) {
+      if (!it.newProduct || !it.newProduct.sku?.trim() || !it.newProduct.name?.trim()) {
+        throw Errors.badRequest(`Datos incompletos para el nuevo producto con código "${it.supplierCode}".`);
+      }
+    }
+    const toUpdate = items.filter((it) => it.action === 'update_stock');
+    const withoutId = toUpdate.find((it) => !it.productId);
+    if (withoutId) throw Errors.badRequest(`Falta el identificador de producto para "${withoutId.supplierCode}".`);
+    const updateIds = [...new Set(toUpdate.map((it) => it.productId!))];
+    const found = new Set(
+      (await this.selectIn<{ id: number }>(updateIds.map(String), (ph) => `SELECT id FROM products WHERE id IN (${ph})`)).map((r) => Number(r.id)),
+    );
+    const missing = updateIds.find((id) => !found.has(id));
+    if (missing) throw Errors.notFound(`El producto id ${missing}`);
+  }
+
+  /** Notas de la factura con el descuento que se aplicó al cargarla. */
+  notesWithDiscount(p: Pick<InvoiceConfirmRequest, 'notes' | 'discountCents' | 'discountPct' | 'grossTotalCents' | 'costDiscountPct'>): string | null {
+    const { discountCents, discountPct, grossTotalCents, costDiscountPct } = p;
+    let combinedNotes = p.notes?.trim() || '';
+    if (discountCents && discountCents > 0) {
+      const discArs = (discountCents / 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const pctTxt = discountPct && discountPct > 0 ? ` (${Math.round(discountPct * 100) / 100}%)` : '';
+      const grossTxt =
+        grossTotalCents && grossTotalCents > 0
+          ? ` s/Total $ ${(grossTotalCents / 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+          : '';
+      const discTag = `Descuento aplicado al comprobante: -$ ${discArs}${pctTxt}${grossTxt}`;
+      combinedNotes = combinedNotes ? `${combinedNotes} | ${discTag}` : discTag;
+    } else if (costDiscountPct && costDiscountPct > 0) {
+      const discTag = `Descuento del ${String(Math.round(costDiscountPct * 100) / 100).replace('.', ',')}% aplicado a los costos (el total de la factura no cambia)`;
+      combinedNotes = combinedNotes ? `${combinedNotes} | ${discTag}` : discTag;
+    }
+    return combinedNotes ? combinedNotes.slice(0, 500) : null;
+  }
+
+  /** Crea los artículos nuevos de la factura (los que ya existen por SKU se reusan). */
+  async createProducts(items: InvoiceConfirmRequest['items'], matchedSupplier: MatchedSupplierRow | null, supplierName: string, now: string) {
+    const createItems = items.filter((it) => it.action === 'create_and_stock');
+    // Artículos nuevos: se buscan por SKU y se crean todos juntos (pocas consultas, no varias por renglón).
+    const idBySku = new Map<string, number>();
+    const createdSkus = new Set<string>();
+    const newSkus = Array.from(new Set(createItems.map((it) => it.newProduct!.sku.trim())));
+    for (const r of await this.selectIn<{ id: number; sku: string }>(newSkus, (ph) => `SELECT id, sku FROM products WHERE sku IN (${ph})`)) {
+      idBySku.set(r.sku.toLowerCase(), r.id);
+    }
+    const insertStmts: any[] = [];
+    for (const it of createItems) {
+      const p = it.newProduct!;
+      const cleanSku = p.sku.trim();
+      const key = cleanSku.toLowerCase();
+      if (idBySku.has(key) || createdSkus.has(key)) continue;
+      createdSkus.add(key);
+      const canonicalDesc2 = isolateCanonicalPartCode({ sku: cleanSku, supplierCode: it.supplierCode, name: p.name, brand: p.brand });
+      insertStmts.push(
+        this.ctx.db
+          .prepare(
+            `INSERT INTO products (
+              sku, name, brand, description2, supplier_code, supplier_name, supplier_legacy_code,
+              category_id, unit, price_cents, cost_cents, stock, min_stock, active, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'unidad', ?, ?, 0, ?, 1, ?, ?)`,
+          )
+          .bind(
+            cleanSku,
+            p.name.trim(),
+            p.brand?.trim() || null,
+            canonicalDesc2 || null,
+            it.supplierCode.trim() || null,
+            matchedSupplier?.name || supplierName,
+            matchedSupplier?.legacy_code || null,
+            p.priceCents,
+            applySupplierDiscount(it.netUnitCostCents, it.supplierDiscountPct ?? 0),
+            p.minStock ?? null,
+            now,
+            now,
+          ),
+      );
+    }
+    if (insertStmts.length) {
+      try {
+        await this.ctx.db.batch(insertStmts);
+      } catch (err: any) {
+        throw Errors.internal(`No se pudieron crear los artículos nuevos: ${err.message}`);
+      }
+      for (const r of await this.selectIn<{ id: number; sku: string }>(
+        Array.from(createdSkus),
+        (ph) => `SELECT id, sku FROM products WHERE sku IN (${ph})`,
+      )) {
+        idBySku.set(r.sku.toLowerCase(), r.id);
+      }
+    }
+    return { idBySku, createdSkus };
+  }
+
+  /** Costo y código del artículo con ese proveedor, para el comparador. */
+  supplierOptionStmt(
+    productId: number,
+    matchedSupplier: MatchedSupplierRow,
+    item: Pick<InvoiceConfirmRequest['items'][number], 'supplierCode' | 'newProduct'>,
+    unitCost: number,
+    now: string,
+  ): D1PreparedStatement {
+    return this.ctx.db
+      .prepare(
+        `INSERT INTO product_supplier_options (
+          product_id, supplier_id, supplier_name, supplier_code, brand_offered,
+          unit_cost_cents, freight_pct, lead_time_days, is_preferred, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+        ON CONFLICT(product_id, supplier_id) DO UPDATE SET
+          supplier_name = excluded.supplier_name,
+          supplier_code = COALESCE(excluded.supplier_code, product_supplier_options.supplier_code),
+          brand_offered = COALESCE(excluded.brand_offered, product_supplier_options.brand_offered),
+          unit_cost_cents = excluded.unit_cost_cents,
+          updated_at = excluded.updated_at`,
+      )
+      .bind(
+        productId,
+        matchedSupplier.id,
+        matchedSupplier.name,
+        item.supplierCode.trim().slice(0, 80) || null,
+        item.newProduct?.brand?.trim().slice(0, 80) || null,
+        unitCost,
+        matchedSupplier.freight_pct ?? 5.5,
+        matchedSupplier.lead_time_days ?? 2,
+        now,
+      );
+  }
+
+  /** Recuerda a qué artículo corresponde el código del proveedor. */
+  aliasStmt(
+    item: Pick<InvoiceConfirmRequest['items'][number], 'supplierCode' | 'saveAlias'>,
+    productId: number,
+    cuit: string | null,
+    matchedSupplier: MatchedSupplierRow | null,
+    now: string,
+  ): D1PreparedStatement | null {
+    const key = cuit || (matchedSupplier ? `SUP_${String(matchedSupplier.id).padStart(7, '0')}` : null);
+    const code = item.supplierCode.trim().slice(0, 64);
+    if (!item.saveAlias || !key || !code) return null;
+    return this.ctx.db
+      .prepare(
+        `INSERT OR REPLACE INTO supplier_product_aliases (
+          supplier_cuit, supplier_code, product_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?)`,
+      )
+      .bind(key, code, productId, now, now);
   }
 
   /**
@@ -235,8 +392,7 @@ export class InvoicesService {
       : null;
     // Descuentos del proveedor que no vienen en la factura y rentabilidad del local.
     const discountCfg = supplierCfg(matchedSupplier);
-    const marginRow = await this.ctx.db.prepare("SELECT value FROM settings WHERE key = 'pricing_margin_pct'").first<{ value: string }>();
-    const marginPct = Number(marginRow?.value ?? DEFAULT_MARGIN_PCT) || DEFAULT_MARGIN_PCT;
+    const marginPct = await this.marginPct();
 
     // 1. Verificar si este comprobante ya fue ingresado previamente
     const duplicate = parsed.invoiceNumber
@@ -526,11 +682,6 @@ export class InvoicesService {
       subtotalCents,
       taxCents,
       totalCents,
-      grossTotalCents,
-      discountPct,
-      discountCents,
-      costDiscountPct,
-      notes,
       items,
     } = params;
 
@@ -539,21 +690,7 @@ export class InvoicesService {
       throw Errors.badRequest('No se seleccionó ningún artículo para ingresar al stock.');
     }
     // Se valida todo antes de guardar: una cabecera suelta después figuraría como factura ya cargada.
-    const createItems = validItems.filter((it) => it.action === 'create_and_stock');
-    for (const it of createItems) {
-      if (!it.newProduct || !it.newProduct.sku?.trim() || !it.newProduct.name?.trim()) {
-        throw Errors.badRequest(`Datos incompletos para el nuevo producto con código "${it.supplierCode}".`);
-      }
-    }
-    const toUpdate = validItems.filter((it) => it.action === 'update_stock');
-    const withoutId = toUpdate.find((it) => !it.productId);
-    if (withoutId) throw Errors.badRequest(`Falta el identificador de producto para "${withoutId.supplierCode}".`);
-    const updateIds = [...new Set(toUpdate.map((it) => it.productId!))];
-    const found = new Set(
-      (await this.selectIn<{ id: number }>(updateIds.map(String), (ph) => `SELECT id FROM products WHERE id IN (${ph})`)).map((r) => Number(r.id)),
-    );
-    const missing = updateIds.find((id) => !found.has(id));
-    if (missing) throw Errors.notFound(`El producto id ${missing}`);
+    await this.assertItems(validItems);
 
     // 0. Verificar idempotencia
     const existingMovement = await this.ctx.db
@@ -583,9 +720,6 @@ export class InvoicesService {
     const validInvoiceCuit =
       this.buildValidCuitOrNull(supplierCuit) ||
       this.buildValidCuitOrNull(matchedSupplier?.cuit);
-    const aliasCuitKey =
-      validInvoiceCuit ||
-      (matchedSupplier ? `SUP_${String(matchedSupplier.id).padStart(7, '0')}` : null);
 
     const safeSupplierName = supplierName.trim().slice(0, 120) || 'Proveedor';
     const rawInvNum = invoiceNumber.trim();
@@ -602,21 +736,6 @@ export class InvoicesService {
     };
     const dup = await this.findDuplicate(dupInput, { matchedSupplier });
     if (dup?.kind === 'same') throw this.duplicateError(dup);
-
-    let combinedNotes = notes?.trim() || '';
-    if (discountCents && discountCents > 0) {
-      const discArs = (discountCents / 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      const pctTxt = discountPct && discountPct > 0 ? ` (${Math.round(discountPct * 100) / 100}%)` : '';
-      const grossTxt =
-        grossTotalCents && grossTotalCents > 0
-          ? ` s/Total $ ${(grossTotalCents / 100).toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-          : '';
-      const discTag = `Descuento aplicado al comprobante: -$ ${discArs}${pctTxt}${grossTxt}`;
-      combinedNotes = combinedNotes ? `${combinedNotes} | ${discTag}` : discTag;
-    } else if (costDiscountPct && costDiscountPct > 0) {
-      const discTag = `Descuento del ${String(Math.round(costDiscountPct * 100) / 100).replace('.', ',')}% aplicado a los costos (el total de la factura no cambia)`;
-      combinedNotes = combinedNotes ? `${combinedNotes} | ${discTag}` : discTag;
-    }
 
     // 1. Guardar la cabecera de la factura en supplier_invoices
     const insertInvoiceStmt = this.ctx.db
@@ -637,7 +756,7 @@ export class InvoicesService {
         validItems.length,
         this.ctx.user.id,
         JSON.stringify(params),
-        combinedNotes ? combinedNotes.slice(0, 500) : null,
+        this.notesWithDiscount(params),
         now,
       );
 
@@ -658,59 +777,14 @@ export class InvoicesService {
     const runningStockMap = new Map<number, number>();
     const batchStmts: any[] = [];
 
-    // Artículos nuevos: se buscan por SKU y se crean todos juntos (pocas consultas, no varias por renglón).
-    const skuToProductIdMap = new Map<string, number>();
-    const createdSkus = new Set<string>();
-    const newSkus = Array.from(new Set(createItems.map((it) => it.newProduct!.sku.trim())));
-    for (const r of await this.selectIn<{ id: number; sku: string }>(newSkus, (ph) => `SELECT id, sku FROM products WHERE sku IN (${ph})`)) {
-      skuToProductIdMap.set(r.sku.toLowerCase(), r.id);
+    let created: Awaited<ReturnType<InvoicesService['createProducts']>>;
+    try {
+      created = await this.createProducts(validItems, matchedSupplier, safeSupplierName, now);
+    } catch (err) {
+      await this.ctx.db.prepare('DELETE FROM supplier_invoices WHERE id = ?').bind(invoiceId).run();
+      throw err;
     }
-    const insertStmts: any[] = [];
-    for (const it of createItems) {
-      const p = it.newProduct!;
-      const cleanSku = p.sku.trim();
-      const key = cleanSku.toLowerCase();
-      if (skuToProductIdMap.has(key) || createdSkus.has(key)) continue;
-      createdSkus.add(key);
-      const canonicalDesc2 = isolateCanonicalPartCode({ sku: cleanSku, supplierCode: it.supplierCode, name: p.name, brand: p.brand });
-      insertStmts.push(
-        this.ctx.db
-          .prepare(
-            `INSERT INTO products (
-              sku, name, brand, description2, supplier_code, supplier_name, supplier_legacy_code,
-              category_id, unit, price_cents, cost_cents, stock, min_stock, active, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'unidad', ?, ?, 0, ?, 1, ?, ?)`,
-          )
-          .bind(
-            cleanSku,
-            p.name.trim(),
-            p.brand?.trim() || null,
-            canonicalDesc2 || null,
-            it.supplierCode.trim() || null,
-            matchedSupplier?.name || safeSupplierName,
-            matchedSupplier?.legacy_code || null,
-            p.priceCents,
-            applySupplierDiscount(it.netUnitCostCents, it.supplierDiscountPct ?? 0),
-            p.minStock ?? null,
-            now,
-            now,
-          ),
-      );
-    }
-    if (insertStmts.length) {
-      try {
-        await this.ctx.db.batch(insertStmts);
-      } catch (err: any) {
-        await this.ctx.db.prepare('DELETE FROM supplier_invoices WHERE id = ?').bind(invoiceId).run();
-        throw Errors.internal(`No se pudieron crear los artículos nuevos: ${err.message}`);
-      }
-      for (const r of await this.selectIn<{ id: number; sku: string }>(
-        Array.from(createdSkus),
-        (ph) => `SELECT id, sku FROM products WHERE sku IN (${ph})`,
-      )) {
-        skuToProductIdMap.set(r.sku.toLowerCase(), r.id);
-      }
-    }
+    const { idBySku: skuToProductIdMap, createdSkus } = created;
 
     // Stock actual de todos los artículos de la factura, en una consulta.
     const idOf = (it: (typeof validItems)[number]) =>
@@ -785,32 +859,7 @@ export class InvoicesService {
 
       // Sincronizar opción multi-proveedor si el proveedor existe en el directorio `suppliers`
       if (matchedSupplier && unitCost > 0) {
-        batchStmts.push(
-          this.ctx.db
-            .prepare(
-              `INSERT INTO product_supplier_options (
-                product_id, supplier_id, supplier_name, supplier_code, brand_offered,
-                unit_cost_cents, freight_pct, lead_time_days, is_preferred, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-              ON CONFLICT(product_id, supplier_id) DO UPDATE SET
-                supplier_name = excluded.supplier_name,
-                supplier_code = COALESCE(excluded.supplier_code, product_supplier_options.supplier_code),
-                brand_offered = COALESCE(excluded.brand_offered, product_supplier_options.brand_offered),
-                unit_cost_cents = excluded.unit_cost_cents,
-                updated_at = excluded.updated_at`,
-            )
-            .bind(
-              productId,
-              matchedSupplier.id,
-              matchedSupplier.name,
-              item.supplierCode.trim().slice(0, 80) || null,
-              item.newProduct?.brand?.trim().slice(0, 80) || null,
-              unitCost,
-              matchedSupplier.freight_pct ?? 5.5,
-              matchedSupplier.lead_time_days ?? 2,
-              now,
-            ),
-        );
+        batchStmts.push(this.supplierOptionStmt(productId, matchedSupplier, item, unitCost, now));
       }
 
       // Kardex inmutable
@@ -836,18 +885,8 @@ export class InvoicesService {
       );
 
       // Guardar alias de proveedor si corresponde
-      const cleanAliasCode = item.supplierCode.trim().slice(0, 64);
-      if (item.saveAlias && aliasCuitKey && cleanAliasCode.length >= 1) {
-        batchStmts.push(
-          this.ctx.db
-            .prepare(
-              `INSERT OR REPLACE INTO supplier_product_aliases (
-                supplier_cuit, supplier_code, product_id, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?)`,
-            )
-            .bind(aliasCuitKey, cleanAliasCode, productId, now, now),
-        );
-      }
+      const alias = this.aliasStmt(item, productId, validInvoiceCuit, matchedSupplier, now);
+      if (alias) batchStmts.push(alias);
     }
 
     // Si alguien ya había cargado a mano la deuda de esta factura, se une a ella en vez de sumar otra.
@@ -931,40 +970,6 @@ export class InvoicesService {
       page,
       pageSize,
       totalPages: Math.ceil(total / pageSize) || 1,
-    };
-  }
-
-  /**
-   * Obtiene el detalle de una factura y los movimientos generados.
-   */
-  async getInvoiceById(id: number) {
-    const invoice = await this.ctx.db
-      .prepare(
-        `SELECT si.*, u.display_name AS user_name
-         FROM supplier_invoices si
-         JOIN users u ON u.id = si.user_id
-         WHERE si.id = ?`,
-      )
-      .bind(id)
-      .first<any>();
-
-    if (!invoice) throw Errors.notFound('La factura de proveedor');
-
-    const movements = await this.ctx.db
-      .prepare(
-        `SELECT sm.*, p.sku AS product_sku, p.name AS product_name
-         FROM stock_movements sm
-         JOIN products p ON p.id = sm.product_id
-         WHERE sm.ref_type = 'import' AND sm.ref_id = ?
-         ORDER BY sm.id ASC`,
-      )
-      .bind(id)
-      .all<any>();
-
-    return {
-      invoice,
-      dues: (await new SupplierDuesService(this.ctx).forInvoices([id])).get(id) ?? [],
-      movements: movements.results || [],
     };
   }
 }

@@ -1,7 +1,7 @@
 import type { ServiceContext } from '../env';
 import { Errors } from '../lib/errors';
 import { arTodayIso } from '../../shared/time';
-import { addDaysYmd } from '../../shared/supplierDues';
+import { addDaysYmd, CASH_BOX } from '../../shared/supplierDues';
 import {
   supplierResolver,
   WITHOUT_DUE_DAYS,
@@ -35,7 +35,7 @@ export class SupplierAccountsService {
     const [accounts, banks] = await Promise.all([this.accounts(), new FinanceAndPadronService(this.ctx).getBankRules()]);
     const account = accounts.find((a) => a.key === key);
     if (!account) throw Errors.notFound('El proveedor');
-    return { ...account, accounts: [...new Set([banks.bankEvenDays, banks.bankOddDays, 'Caja Efectivo'])] };
+    return { ...account, accounts: [...new Set([banks.bankEvenDays, banks.bankOddDays, CASH_BOX])] };
   }
 
   private async accounts(): Promise<Account[]> {

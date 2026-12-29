@@ -14,6 +14,7 @@ import {
   ArrowDownRight,
   Sparkles,
   FileText,
+  Truck,
   Building2,
   Calendar,
   Eye,
@@ -34,7 +35,8 @@ import { canUseModule } from '../../shared/roles';
 import { formatYmd } from '../../shared/accountAging';
 import type { InvoiceDuplicate, SupplierDue } from '../../shared/supplierDues';
 import { DuesAlert } from '../components/DuesAlert';
-import { InvoiceDetailModal } from '../components/InvoiceDetailModal';
+import { InvoiceEditModal } from '../components/InvoiceEditModal';
+import { SupplierAccountsPanel } from '../components/SupplierAccountsPanel';
 import { InvoiceDueCell, InvoiceDuesModal } from '../components/InvoiceDues';
 
 export const InventoryPage: React.FC = () => {
@@ -49,7 +51,9 @@ export const InventoryPage: React.FC = () => {
   // El botón "Cargar factura" del Inicio abre el cargador directo.
   const [searchParams, setSearchParams] = useSearchParams();
   // "Ver vencimientos" del Inicio abre directo en Facturas de compra.
-  const [activeTab, setActiveTab] = useState<'movements' | 'invoices'>(() => (isAdmin && searchParams.get('tab') === 'facturas' ? 'invoices' : 'movements'));
+  const [activeTab, setActiveTab] = useState<'movements' | 'invoices' | 'suppliers'>(() =>
+    !isAdmin ? 'movements' : searchParams.get('tab') === 'facturas' ? 'invoices' : searchParams.get('tab') === 'proveedores' ? 'suppliers' : 'movements',
+  );
   const [invoiceUploaderOpen, setInvoiceUploaderOpen] = useState(() => isAdmin && searchParams.get('cargar') === 'factura');
   useEffect(() => {
     if (!searchParams.has('cargar')) return;
@@ -65,8 +69,8 @@ export const InventoryPage: React.FC = () => {
   } | null>(null);
 
   // Modal de detalle de factura histórica
-  const [selectedInvoiceDetail, setSelectedInvoiceDetail] = useState<any | null>(null);
-  const [loadingInvoiceDetail, setLoadingInvoiceDetail] = useState(false);
+  const [openInvoiceId, setOpenInvoiceId] = useState<number | null>(null);
+  const [invoicesVersion, setInvoicesVersion] = useState(0);
 
   // Producto seleccionado para operar
   const [selectedProduct, setSelectedProduct] = useState<any | null>(null);
@@ -370,16 +374,12 @@ export const InventoryPage: React.FC = () => {
     setSupplierCodeTyped(false);
   };
 
-  const handleViewInvoiceDetail = async (id: number) => {
-    setLoadingInvoiceDetail(true);
-    try {
-      const data = await apiFetch<any>(`/invoices/${id}`);
-      setSelectedInvoiceDetail(data);
-    } catch (err: any) {
-      setFeedbackMsg({ type: 'error', text: err.message || 'Error al cargar el detalle de la factura.' });
-    } finally {
-      setLoadingInvoiceDetail(false);
-    }
+  /** Se corrigió o eliminó una factura: cambian el stock, la lista y el aviso de repetida. */
+  const handleInvoiceChanged = (text: string) => {
+    setFeedbackMsg({ type: 'success', text });
+    setInvoicesVersion((v) => v + 1);
+    loadMovements();
+    loadInvoices();
   };
 
   const handleInvoiceConfirmed = (result: any) => {
@@ -479,9 +479,21 @@ export const InventoryPage: React.FC = () => {
                 <span>Facturas de compra ({invoices.length})</span>
               </button>
             )}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('suppliers')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  activeTab === 'suppliers' ? 'bg-orange-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                <Truck className="h-3.5 w-3.5" />
+                <span>Proveedores</span>
+              </button>
+            )}
           </div>
-          <span className="text-xs text-slate-400">
-            {activeTab === 'movements' ? 'Solo inserción (inmutable)' : 'Comprobantes de distribuidores'}
+          <span className="hidden text-xs text-slate-400 xl:block">
+            {activeTab === 'movements' ? 'Solo inserción (inmutable)' : activeTab === 'invoices' ? 'Comprobantes de distribuidores' : ''}
           </span>
         </div>
 
@@ -534,6 +546,12 @@ export const InventoryPage: React.FC = () => {
               </table>
             </div>
           )
+        )}
+
+        {activeTab === 'suppliers' && (
+          <div className="p-4">
+            <SupplierAccountsPanel onChanged={loadInvoices} />
+          </div>
         )}
 
         {/* Pestaña: Facturas de compra de distribuidores */}
@@ -604,7 +622,7 @@ export const InventoryPage: React.FC = () => {
                       <td className="px-4 py-3 text-center whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => handleViewInvoiceDetail(inv.id)}
+                          onClick={() => setOpenInvoiceId(inv.id)}
                           className="px-2.5 py-1 text-[11px] font-semibold text-orange-600 bg-orange-50 hover:bg-orange-100 rounded-lg inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Eye className="h-3.5 w-3.5" />
@@ -932,8 +950,6 @@ export const InventoryPage: React.FC = () => {
         </div>
       )}
 
-      {selectedInvoiceDetail && <InvoiceDetailModal detail={selectedInvoiceDetail} onClose={() => setSelectedInvoiceDetail(null)} />}
-
       {/* Modales de Facturación con IA */}
       {isAdmin && (
         <>
@@ -950,8 +966,17 @@ export const InventoryPage: React.FC = () => {
             onClose={() => setInvoiceReviewOpen(false)}
             parsedData={parsedInvoiceData}
             onConfirmed={handleInvoiceConfirmed}
-            onOpenInvoice={handleViewInvoiceDetail}
+            onOpenInvoice={setOpenInvoiceId}
+            refresh={invoicesVersion}
           />
+          {openInvoiceId !== null && (
+            <InvoiceEditModal
+              invoiceId={openInvoiceId}
+              onClose={() => setOpenInvoiceId(null)}
+              onChanged={handleInvoiceChanged}
+              onError={(text) => setFeedbackMsg({ type: 'error', text })}
+            />
+          )}
           {invoiceForDues && (
             <InvoiceDuesModal
               invoice={invoiceForDues}

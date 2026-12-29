@@ -221,20 +221,20 @@ export class FinanceAndPadronService {
 
     const entriesList = cfRows.results || [];
 
-    // 5. Facturas de compra: lo pagado, el día que salió la plata; lo pendiente, el día que vence
+    // 5. Facturas de compra: lo pagado, el día que salió la plata (un eCheq, el día que se cobra); lo pendiente, el día que vence
     // (lo vencido se espera hoy, porque esa plata todavía tiene que salir).
     const dueRows = await this.ctx.db
       .prepare(
-        `SELECT supplier_name, invoice_number, due_date, amount_cents, paid_on, paid_cents FROM supplier_dues
-         WHERE paid_on BETWEEN ? AND ? OR (paid_on IS NULL AND due_date <= ?)
+        `SELECT supplier_name, invoice_number, due_date, amount_cents, COALESCE(check_date, paid_on) AS paid_on, paid_cents, pay_method FROM supplier_dues
+         WHERE COALESCE(check_date, paid_on) BETWEEN ? AND ? OR (paid_on IS NULL AND due_date <= ?)
          ORDER BY due_date, id`,
       )
       .bind(startDate, endDate, endDate)
-      .all<{ supplier_name: string; invoice_number: string | null; due_date: string; amount_cents: number; paid_on: string | null; paid_cents: number | null }>();
+      .all<{ supplier_name: string; invoice_number: string | null; due_date: string; amount_cents: number; paid_on: string | null; paid_cents: number | null; pay_method: string | null }>();
     const duesByDay = new Map<string, { cents: number; details: string[] }>();
     for (const d of dueRows.results || []) {
       const day = d.paid_on ?? (d.due_date < today ? today : d.due_date);
-      const state = d.paid_on ? 'Pagada' : d.due_date < today ? 'Vencida' : 'Vence';
+      const state = d.paid_on ? (d.pay_method === 'echeq' ? 'eCheq' : 'Pagada') : d.due_date < today ? 'Vencida' : 'Vence';
       const acc = duesByDay.get(day) ?? { cents: 0, details: [] };
       acc.cents += d.paid_on ? (d.paid_cents ?? d.amount_cents) : d.amount_cents;
       acc.details.push(`${state}: ${d.supplier_name}${d.invoice_number ? ` ${d.invoice_number}` : ''}`);

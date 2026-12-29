@@ -342,7 +342,7 @@ describe('Supplier Invoices & AI Intake Integration Tests', () => {
     expect(prodAgain.stock).toBe(15); // Debe seguir siendo 15, no 25
   });
 
-  it('lists recorded invoices and retrieves invoice detail with movements', async () => {
+  it('lists recorded invoices and retrieves the invoice ready to be edited', async () => {
     // Listar facturas
     const listReq = new Request(`${baseUrl}/api/invoices`, {
       headers: { Cookie: adminCookie },
@@ -364,10 +364,16 @@ describe('Supplier Invoices & AI Intake Integration Tests', () => {
     expect(detailRes.status).toBe(200);
 
     const detailData = (await detailRes.json()) as any;
-    expect(detailData.invoice.id).toBe(lastInvoice.id);
-    expect(detailData.movements.length).toBe(2); // Los 2 ítems no omitidos
-    expect(detailData.movements[0].ref_type).toBe('import');
-    expect(detailData.movements[0].ref_id).toBe(lastInvoice.id);
+    expect(detailData.editing).toMatchObject({ id: lastInvoice.id, hasItems: true });
+    expect(detailData.invoice.invoiceNumber).toBe('0008-00271167');
+    expect(detailData.items.length).toBe(2); // Los 2 ítems no omitidos
+    const moves = await env.DB.prepare(`SELECT product_id, quantity FROM stock_movements WHERE ref_type = 'import' AND ref_id = ? ORDER BY id`).bind(lastInvoice.id).all<any>();
+    expect(detailData.items.map((i: any) => [i.matchedProductId, i.quantity])).toEqual(moves.results.map((m) => [m.product_id, m.quantity]));
+
+    // Corregir o eliminar pide sesión
+    for (const method of ['PUT', 'DELETE']) {
+      expect((await worker.fetch(new Request(`${baseUrl}/api/invoices/${lastInvoice.id}`, { method, headers: { Origin: baseUrl } }), env)).status).toBe(401);
+    }
   });
 
   it('warns about duplicate invoice and matches by alias in subsequent parses', async () => {

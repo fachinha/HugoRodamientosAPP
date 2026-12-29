@@ -145,6 +145,7 @@ describe('Vencimientos: factura, pago y cash', () => {
     expect(await home('dueno')).toHaveLength(2);
     expect(await home('encargado')).toHaveLength(2); // carga facturas de compra: también se entera
     expect(await home('caja')).toBeNull();
+    expect(await home('venta')).toBeNull();
 
     const nearby = await svc.create({ supplierName: 'Mes Vecino', dueDate: '2027-05-01', amountCents: 100 });
     expect((await svc.month('2027-04')).items.map((d) => d.id)).toEqual([nearby.id]);
@@ -215,7 +216,7 @@ describe('Vencimientos: factura, pago y cash', () => {
       invoiceNumber: '0003-00000960', totalCents: 121000, invoiceDate: addDaysYmd(today, -3), costDiscountPct: 10,
       items: [{ action: 'create_and_stock', supplierCode: 'DUP-9', quantity: 1, netUnitCostCents: 90000, newProduct: { sku: 'DUP-9', name: 'Dup 9', priceCents: 1, costCents: 1 }, updatePrice: false, saveAlias: false }],
     });
-    const { invoice } = await new InvoicesService(ctx).getInvoiceById(invoiceId);
+    const invoice = (await db.prepare('SELECT total_cents, notes FROM supplier_invoices WHERE id = ?').bind(invoiceId).first<any>())!;
     expect(invoice.total_cents).toBe(121000);
     expect(invoice.notes).toContain('10% aplicado a los costos');
     expect(await db.prepare(`SELECT cost_cents AS n FROM products WHERE sku = 'DUP-9'`).first('n')).toBe(90000);

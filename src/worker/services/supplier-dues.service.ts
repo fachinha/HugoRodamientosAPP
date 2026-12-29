@@ -3,7 +3,8 @@ import { Errors } from '../lib/errors';
 import { auditStmt, nowIso } from '../lib/db';
 import { arTodayIso } from '../../shared/time';
 import { isSameInvoiceNumber } from '../../shared/invoiceNumber';
-import { addDaysYmd, DUE_SOON_DAYS } from '../../shared/supplierDues';
+import { formatARS } from '../../shared/money';
+import { addDaysYmd, CASH_BOX, DUE_SOON_DAYS, usdToPesosCents } from '../../shared/supplierDues';
 import type {
   InvoiceDueInput,
   SupplierDue,
@@ -28,6 +29,12 @@ const toDue = (r: any): SupplierDue => ({
   paidCents: r.paid_cents ?? null,
   paidFrom: r.paid_from ?? null,
   paidByName: r.paid_by_name ?? null,
+  payMethod: r.pay_method ?? null,
+  checkNumber: r.check_number ?? null,
+  checkDate: r.check_date ?? null,
+  usdCents: r.usd_cents ?? null,
+  usdRateCents: r.usd_rate_cents ?? null,
+  splitOf: r.split_of ?? null,
 });
 
 /** Lo que hay que pagar ya: vencido y de los próximos días, por fecha. */
@@ -93,7 +100,7 @@ export class SupplierDuesService {
       overdue: (overdue.results || []).map(toDue),
       items: (items.results || []).map(toDue),
       pendingTotalCents: total?.n ?? 0,
-      accounts: [...new Set([banks.bankEvenDays, banks.bankOddDays, 'Caja Efectivo'])],
+      accounts: [...new Set([banks.bankEvenDays, banks.bankOddDays, CASH_BOX])],
     };
   }
 
@@ -181,36 +188,102 @@ export class SupplierDuesService {
     return this.get(id);
   }
 
+  /** Paga todo el vencimiento, o una parte: entonces queda un renglón pagado aparte y sigue pendiente el resto. */
   async pay(id: number, input: SupplierDuePayInput): Promise<SupplierDue> {
-    await this.pending(id);
-    if (input.paidOn > arTodayIso()) throw Errors.badRequest('La fecha de pago no puede ser posterior a hoy.');
-    await this.write(
-      this.ctx.db
-        .prepare(`UPDATE supplier_dues SET paid_on = ?, paid_cents = ?, paid_from = ?, paid_by = ? WHERE id = ? AND paid_on IS NULL`)
-        .bind(input.paidOn, input.paidCents, input.paidFrom, this.ctx.user.id, id),
-      'supplier_due.pay',
-      id,
-      input,
+    const due = await this.pending(id);
+    const today = arTodayIso();
+    if (input.paidOn > today) throw Errors.badRequest('La fecha de pago no puede ser posterior a hoy.');
+    const method = input.method ?? 'transfer';
+    const usd = method === 'usd' && input.usdCents && input.usdRateCents ? { cents: input.usdCents, rate: input.usdRateCents } : null;
+    const paidCents = usd ? usdToPesosCents(usd.cents, usd.rate) : input.paidCents;
+    if (!paidCents || paidCents <= 0) throw Errors.badRequest('Ingresá el importe del pago.');
+    const checkDate = method === 'echeq' ? (input.checkDate ?? null) : null;
+    if (checkDate && checkDate < input.paidOn) throw Errors.badRequest('El eCheq no se puede cobrar antes de la fecha del pago.');
+    if (input.partial && paidCents >= due.amountCents) {
+      throw Errors.badRequest(`Un pago parcial tiene que ser menor a lo que falta (${formatARS(due.amountCents)}). Si lo pagaste todo, elegí "Total".`);
+    }
+    const values = [
+      input.paidOn,
+      paidCents,
+      method === 'cash' ? CASH_BOX : method === 'usd' ? 'Dólares' : (input.paidFrom?.trim() || null),
+      this.ctx.user.id,
+      method,
+      method === 'echeq' ? (input.checkNumber?.trim() || null) : null,
+      checkDate,
+      usd?.cents ?? null,
+      usd?.rate ?? null,
+    ];
+    const audit = auditStmt(this.ctx, 'supplier_due.pay', 'supplier_dues', id, { ...input, paidCents });
+    // Si otro lo pagó o le cambió el importe mientras tanto, ninguna de las dos escrituras toca nada.
+    const still = 'WHERE id = ? AND paid_on IS NULL AND amount_cents = ?';
+    const [res] = await this.ctx.db.batch(
+      input.partial
+        ? [
+            this.ctx.db
+              .prepare(
+                `INSERT INTO supplier_dues (invoice_id, supplier_name, invoice_number, installment, installments, due_date, amount_cents, split_of,
+                   paid_on, paid_cents, paid_from, paid_by, pay_method, check_number, check_date, usd_cents, usd_rate_cents, created_by, created_at)
+                 SELECT invoice_id, supplier_name, invoice_number, installment, installments, due_date, ?, COALESCE(split_of, id),
+                   ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM supplier_dues ${still}`,
+              )
+              .bind(paidCents, ...values, this.ctx.user.id, nowIso(), id, due.amountCents),
+            this.ctx.db.prepare(`UPDATE supplier_dues SET amount_cents = amount_cents - ? ${still}`).bind(paidCents, id, due.amountCents),
+            audit,
+          ]
+        : [
+            this.ctx.db
+              .prepare(
+                `UPDATE supplier_dues SET paid_on = ?, paid_cents = ?, paid_from = ?, paid_by = ?, pay_method = ?, check_number = ?, check_date = ?,
+                   usd_cents = ?, usd_rate_cents = ? ${still}`,
+              )
+              .bind(...values, id, due.amountCents),
+            audit,
+          ],
     );
+    if (!res.meta.changes) throw Errors.conflict('DUE_CHANGED', 'Alguien cambió este vencimiento recién. Volvé a abrirlo.');
     return this.get(id);
   }
 
-  /** Por si se marcó la factura equivocada: vuelve a quedar pendiente. */
+  /** Por si se cargó mal un pago: vuelve a quedar pendiente. Si era una parte, se suma a lo que falta de ese vencimiento. */
   async undoPay(id: number): Promise<SupplierDue> {
     const due = await this.get(id);
     if (!due.paidOn) throw Errors.conflict('DUE_NOT_PAID', 'Este vencimiento ya está pendiente.');
-    await this.write(
-      this.ctx.db.prepare(`UPDATE supplier_dues SET paid_on = NULL, paid_cents = NULL, paid_from = NULL, paid_by = NULL WHERE id = ?`).bind(id),
-      'supplier_due.undo_pay',
-      id,
-      { paidOn: due.paidOn, paidCents: due.paidCents, paidFrom: due.paidFrom },
-    );
-    return this.get(id);
+    const rest = (await this.group(due)).find((d) => d.id !== id && !d.paidOn);
+    // Queda el vencimiento original; el renglón del pago parcial se va.
+    const [keep, drop] = !rest ? [due, null] : due.splitOf === null ? [due, rest] : [rest, due];
+    const amount = due.amountCents + (rest?.amountCents ?? 0);
+    await this.ctx.db.batch([
+      this.ctx.db
+        .prepare(
+          `UPDATE supplier_dues SET amount_cents = ?, paid_on = NULL, paid_cents = NULL, paid_from = NULL, paid_by = NULL, pay_method = NULL,
+             check_number = NULL, check_date = NULL, usd_cents = NULL, usd_rate_cents = NULL WHERE id = ?`,
+        )
+        .bind(amount, keep.id),
+      ...(drop ? [this.ctx.db.prepare(`DELETE FROM supplier_dues WHERE id = ?`).bind(drop.id)] : []),
+      auditStmt(this.ctx, 'supplier_due.undo_pay', 'supplier_dues', keep.id, {
+        paidOn: due.paidOn,
+        paidCents: due.paidCents,
+        paidFrom: due.paidFrom,
+        payMethod: due.payMethod,
+        checkNumber: due.checkNumber,
+      }),
+    ]);
+    return this.get(keep.id);
   }
 
   async remove(id: number): Promise<void> {
     const due = await this.pending(id);
+    if ((await this.group(due)).some((d) => d.paidOn)) {
+      throw Errors.conflict('DUE_HAS_PAYMENTS', 'Ya tiene un pago parcial. Deshacé ese pago para poder quitar el vencimiento.');
+    }
     await this.write(this.ctx.db.prepare(`DELETE FROM supplier_dues WHERE id = ? AND paid_on IS NULL`).bind(id), 'supplier_due.delete', id, due);
+  }
+
+  /** El vencimiento con sus pagos parciales. */
+  private async group(due: SupplierDue): Promise<SupplierDue[]> {
+    const root = due.splitOf ?? due.id;
+    const res = await this.ctx.db.prepare(`${SELECT} WHERE d.id = ? OR d.split_of = ? ORDER BY d.id`).bind(root, root).all<any>();
+    return (res.results || []).map(toDue);
   }
 
   private async pending(id: number): Promise<SupplierDue> {

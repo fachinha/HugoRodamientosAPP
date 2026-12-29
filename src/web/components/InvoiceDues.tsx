@@ -4,7 +4,7 @@ import { apiFetch } from '../api/client';
 import { formatARS } from '../../shared/money';
 import { formatYmd } from '../../shared/accountAging';
 import { arTodayIso } from '../../shared/time';
-import { dueLabel, type SupplierDue } from '../../shared/supplierDues';
+import { dueLabel, duesProgress, type SupplierDue } from '../../shared/supplierDues';
 import { InvoiceDuesEditor, newDueRow, resolveDues, type DueRow } from './InvoiceDuesEditor';
 
 /** Estado de pago de una factura de compra en la lista: el próximo vencimiento, pagada o sin fecha. */
@@ -35,8 +35,8 @@ export const InvoiceDueCell: React.FC<{ dues: SupplierDue[]; onAdd: () => void }
         {dueLabel(next.dueDate, today)}
       </p>
       {dues.length > 1 && (
-        <p className="text-[11px] text-slate-500">
-          {formatARS(next.amountCents)} · {paid.length} de {dues.length} pagadas
+        <p className="text-[11px] text-slate-600">
+          {paid.length > 0 ? `Pagó ${formatARS(duesProgress(dues).paidCents)}, falta ${formatARS(duesProgress(dues).pendingCents)}` : `${formatARS(next.amountCents)} · ${dues.length} vencimientos`}
         </p>
       )}
     </div>

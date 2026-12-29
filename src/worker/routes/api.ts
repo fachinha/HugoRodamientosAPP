@@ -14,6 +14,7 @@ import { costSheetImportSchema } from '../../shared/costSheetImport';
 import { LegacyHistoryService } from '../services/legacy-history.service';
 import { legacyHistoryImportSchema } from '../../shared/legacyHistoryImport';
 import { InvoicesService } from '../services/invoices.service';
+import { InvoiceEditsService } from '../services/invoice-edits.service';
 import { SupplierDuesService } from '../services/supplier-dues.service';
 import { SupplierAccountsService } from '../services/supplier-accounts.service';
 import { AuthCodesService } from '../services/auth-codes.service';
@@ -48,6 +49,7 @@ import {
   userUpdateSchema,
   importRequestSchema,
   invoiceConfirmRequestSchema,
+  invoiceUpdateRequestSchema,
   quoteCreateSchema,
   quoteUpdateSchema,
   quoteListQuerySchema,
@@ -172,7 +174,8 @@ apiRoutes.use('*', async (c, next) => {
       if (
         (p.startsWith('/products') && !p.endsWith('/ai-describe')) ||
         p.startsWith('/imports') ||
-        p.startsWith('/invoices/confirm')
+        p.startsWith('/invoices/confirm') ||
+        /^\/invoices\/\d+$/.test(p)
       ) {
         await invalidatePersistentCache(c.get('db') || c.env.DB, ['catalog_static_audit']);
       }
@@ -1023,10 +1026,16 @@ apiRoutes.post('/invoices/:id/dues', requireModule('inventory'), async (c) => {
 });
 
 apiRoutes.get('/invoices/:id', requireModule('inventory'), async (c) => {
-  const id = Number(c.req.param('id'));
-  const service = new InvoicesService(createCtx(c));
-  const data = await service.getInvoiceById(id);
-  return c.json(data);
+  return c.json(await new InvoiceEditsService(createCtx(c)).forEdit(Number(c.req.param('id'))));
+});
+
+apiRoutes.put('/invoices/:id', requireModule('inventory'), async (c) => {
+  const body = parseOrThrow(invoiceUpdateRequestSchema, await c.req.json());
+  return c.json(await new InvoiceEditsService(createCtx(c)).update(Number(c.req.param('id')), body));
+});
+
+apiRoutes.delete('/invoices/:id', requireModule('inventory'), async (c) => {
+  return c.json(await new InvoiceEditsService(createCtx(c)).remove(Number(c.req.param('id'))));
 });
 
 // ---------------------------------------------------------------------------
@@ -1750,15 +1759,16 @@ apiRoutes.put('/finance/cashflow/opening', async (c) => {
   return c.json({ ok: true });
 });
 
-// Vencimientos de facturas de compra (módulo finance, como el resto de /finance).
-apiRoutes.get('/finance/supplier-accounts', async (c) => {
+// Cuenta de cada proveedor (Inventario → Proveedores).
+apiRoutes.get('/supplier-accounts', requireModule('inventory', 'finance'), async (c) => {
   return c.json({ suppliers: await new SupplierAccountsService(createCtx(c)).list() });
 });
 
-apiRoutes.get('/finance/supplier-accounts/:key', async (c) => {
+apiRoutes.get('/supplier-accounts/:key', requireModule('inventory', 'finance'), async (c) => {
   return c.json(await new SupplierAccountsService(createCtx(c)).get(c.req.param('key')));
 });
 
+// Vencimientos de facturas de compra (módulo finance, como el resto de /finance).
 apiRoutes.get('/finance/dues', async (c) => {
   return c.json(await new SupplierDuesService(createCtx(c)).month(c.req.query('month') || arTodayIso().slice(0, 7)));
 });

@@ -42,7 +42,7 @@ const SLIDES: Slide[] = [
   { module: 'catalogs', icon: BookOpen, title: 'Catálogos técnicos', body: 'Buscá equivalencias y medidas en los catálogos de las marcas aunque el repuesto no esté cargado en el stock.' },
   { module: 'inventory', icon: Layers, title: 'Inventario y facturas de compra', body: 'Subí la factura del proveedor en PDF o foto: la IA lee los renglones, vos revisás y confirmás, y el stock y los costos se actualizan. Fijate que el vencimiento sea el de pago y no el del CAE.' },
   { module: 'replenishment', icon: Truck, title: 'Pedidos a proveedores', body: 'Lista de faltantes y de lo vendido, comparador de proveedores con flete y demora, y actualización de precios con IA.' },
-  { module: 'finance', icon: Landmark, title: 'Caja y finanzas', body: 'Calendario de vencimientos de las facturas de compra: marcás las pagadas y el cash flow se actualiza solo. En Proveedores ves la cuenta de cada uno: sus facturas y lo que falta pagarle. También la conciliación de los cobros con tarjeta.' },
+  { module: 'finance', icon: Landmark, title: 'Caja y finanzas', body: 'Calendario de vencimientos de las facturas de compra: marcás las pagadas y el cash flow se actualiza solo. La cuenta de cada proveedor está en Inventario, en la pestaña Proveedores. También la conciliación de los cobros con tarjeta.' },
   { module: 'alerts', icon: Bell, title: 'Faltantes', body: 'Artículos por debajo del mínimo para reponer a tiempo.' },
   { module: 'settings', icon: Settings, title: 'Configuración', body: 'Usuarios por rol (venta, caja, encargado, administrativo, dueño), conexión del mail del negocio y datos de facturación.' },
 ];

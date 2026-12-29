@@ -4,7 +4,17 @@ import { apiFetch } from '../api/client';
 import { centsToInput, formatARS, parseMoneyToCents } from '../../shared/money';
 import { arTodayIso } from '../../shared/time';
 import { formatYmd } from '../../shared/accountAging';
-import { addDaysYmd, type SupplierDue, type SupplierDuesMonth } from '../../shared/supplierDues';
+import {
+  addDaysYmd,
+  CASH_BOX,
+  PAY_METHODS,
+  PAY_METHOD_LABELS,
+  paymentLabel,
+  usdToPesosCents,
+  type PayMethod,
+  type SupplierDue,
+  type SupplierDuesMonth,
+} from '../../shared/supplierDues';
 
 const WEEKDAYS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
 const formatPesos = (cents: number) => `$ ${Math.round(cents / 100).toLocaleString('es-AR')}`;
@@ -219,10 +229,11 @@ const DueList: React.FC<{ dues: SupplierDue[]; today: string; onAction: (d: DueD
           <p className="text-xs text-slate-500">
             {d.invoiceNumber ? <span className="font-mono">{d.invoiceNumber}</span> : 'Sin número'}
             {d.installments > 1 ? ` · cuota ${d.installment} de ${d.installments}` : ''}
+            {d.splitOf !== null && d.paidOn ? ' · pago parcial' : ''}
           </p>
         </div>
         <p className={`text-sm ${d.paidOn ? 'text-emerald-800' : d.dueDate < today ? 'font-semibold text-rose-700' : 'text-slate-700'}`}>
-          {d.paidOn ? `Pagado el ${formatYmd(d.paidOn)} · ${d.paidFrom}` : `${d.dueDate < today ? 'Venció' : 'Vence'} el ${formatYmd(d.dueDate)}`}
+          {d.paidOn ? `Pagado el ${formatYmd(d.paidOn)} · ${paymentLabel(d)}` : `${d.dueDate < today ? 'Venció' : 'Vence'} el ${formatYmd(d.dueDate)}`}
           {d.paidByName && <span className="block text-xs text-slate-500">Registró: {d.paidByName}</span>}
         </p>
         <p className="ml-auto text-right text-sm font-semibold text-slate-900 tabular">{formatARS(centsOf(d))}</p>
@@ -237,7 +248,7 @@ const DueList: React.FC<{ dues: SupplierDue[]; today: string; onAction: (d: DueD
                 className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-700 active:scale-96 transition cursor-pointer"
               >
                 <Check className="h-3.5 w-3.5" />
-                Marcar pagada
+                Pagar
               </button>
               <IconButton label="Cambiar fecha o importe" icon={Pencil} onClick={() => onAction({ kind: 'edit', due: d })} />
               <IconButton label="Quitar" icon={Trash2} onClick={() => onAction({ kind: 'remove', due: d })} />
@@ -255,7 +266,7 @@ const IconButton: React.FC<{ label: string; icon: React.FC<{ className?: string 
   </button>
 );
 
-const TITLES = { pay: 'Marcar como pagada', edit: 'Cambiar vencimiento', remove: 'Quitar vencimiento', undo: 'Deshacer el pago', create: 'Cargar vencimiento' } as const;
+const TITLES = { pay: 'Registrar pago', edit: 'Cambiar vencimiento', remove: 'Quitar vencimiento', undo: 'Deshacer el pago', create: 'Cargar vencimiento' } as const;
 const INPUT = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-orange-500 focus:outline-none';
 
 export const DueDialog: React.FC<{ dialog: DueDialogState; accounts: string[]; onClose: () => void; onDone: () => void }> = ({ dialog, accounts, onClose, onDone }) => {
@@ -263,6 +274,12 @@ export const DueDialog: React.FC<{ dialog: DueDialogState; accounts: string[]; o
   const [date, setDate] = useState(dialog.kind === 'edit' ? dialog.due.dueDate : arTodayIso());
   const [amount, setAmount] = useState(due ? centsToInput(due.amountCents) : '');
   const [account, setAccount] = useState('');
+  const [method, setMethod] = useState<PayMethod>('transfer');
+  const [partial, setPartial] = useState(false);
+  const [checkNumber, setCheckNumber] = useState('');
+  const [checkDate, setCheckDate] = useState('');
+  const [usd, setUsd] = useState('');
+  const [rate, setRate] = useState('');
   const [supplier, setSupplier] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [suppliers, setSuppliers] = useState<string[]>([]);
@@ -276,18 +293,40 @@ export const DueDialog: React.FC<{ dialog: DueDialogState; accounts: string[]; o
       .catch(() => undefined); // solo son sugerencias
   }, [dialog.kind]);
 
+  // La cotización del día se propone; se puede cambiar por la que se acordó.
+  useEffect(() => {
+    if (dialog.kind !== 'pay' || method !== 'usd' || rate) return;
+    apiFetch<{ rate?: number }>('/settings/exchange-rate')
+      .then((res) => res?.rate && setRate((prev) => prev || centsToInput(Math.round(res.rate! * 100))))
+      .catch(() => undefined);
+  }, [dialog.kind, method]);
+
+  const usdCents = parseMoneyToCents(usd);
+  const rateCents = parseMoneyToCents(rate);
+  const paysUsd = dialog.kind === 'pay' && method === 'usd';
+  const payCents = paysUsd ? (usdCents && rateCents ? usdToPesosCents(usdCents, rateCents) : null) : parseMoneyToCents(amount);
+  const leftCents = dialog.kind === 'pay' && payCents ? dialog.due.amountCents - payCents : 0;
+
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cents = parseMoneyToCents(amount);
+    const cents = payCents;
     const needsAmount = dialog.kind !== 'remove' && dialog.kind !== 'undo';
-    if (needsAmount && !cents) return setError('Ingresá un importe válido.');
+    if (needsAmount && !cents) return setError(paysUsd ? 'Ingresá los dólares y la cotización.' : 'Ingresá un importe válido.');
+    if (dialog.kind === 'pay' && partial && leftCents <= 0) return setError(`El pago parcial tiene que ser menor a ${formatARS(dialog.due.amountCents)}.`);
     setSaving(true);
     setError(null);
     const send = (path: string, method: string, body?: unknown) =>
       apiFetch(`/finance/dues${path}`, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
     try {
       if (dialog.kind === 'create') await send('', 'POST', { supplierName: supplier.trim(), invoiceNumber: invoiceNumber.trim() || null, dueDate: date, amountCents: cents });
-      else if (dialog.kind === 'pay') await send(`/${dialog.due.id}/pay`, 'POST', { paidOn: date, paidCents: cents, paidFrom: account });
+      else if (dialog.kind === 'pay') await send(`/${dialog.due.id}/pay`, 'POST', {
+          paidOn: date,
+          method,
+          partial,
+          ...(method === 'usd' ? { usdCents, usdRateCents: rateCents } : { paidCents: cents }),
+          ...(method === 'transfer' || method === 'echeq' ? { paidFrom: account } : {}),
+          ...(method === 'echeq' ? { checkNumber: checkNumber.trim() || null, checkDate: checkDate || null } : {}),
+        });
       else if (dialog.kind === 'edit') await send(`/${dialog.due.id}`, 'PATCH', { dueDate: date, amountCents: cents });
       else if (dialog.kind === 'undo') await send(`/${dialog.due.id}/undo-pay`, 'POST');
       else await send(`/${dialog.due.id}`, 'DELETE');
@@ -316,7 +355,7 @@ export const DueDialog: React.FC<{ dialog: DueDialogState; accounts: string[]; o
           </p>
         )}
         {dialog.kind === 'remove' && <p className="text-sm text-slate-700">Se quita del calendario y del cash. La factura y el stock no cambian.</p>}
-        {dialog.kind === 'undo' && <p className="text-sm text-slate-700">Vuelve a quedar pendiente, con vencimiento el {formatYmd(dialog.due.dueDate)}.</p>}
+        {dialog.kind === 'undo' && <p className="text-sm text-slate-700">{dialog.due.splitOf !== null ? 'Ese importe vuelve a sumarse a lo que falta pagar' : 'Vuelve a quedar pendiente'}, con vencimiento el {formatYmd(dialog.due.dueDate)}.</p>}
 
         {dialog.kind === 'create' && (
           <>
@@ -335,28 +374,94 @@ export const DueDialog: React.FC<{ dialog: DueDialogState; accounts: string[]; o
             </label>
           </>
         )}
-        {(dialog.kind === 'create' || dialog.kind === 'edit' || dialog.kind === 'pay') && (
+        {(dialog.kind === 'create' || dialog.kind === 'edit') && (
           <div className="grid grid-cols-2 gap-3">
             <label className="block text-sm font-medium text-slate-700">
-              {dialog.kind === 'pay' ? 'Fecha del pago' : 'Vence el'}
-              <input type="date" required value={date} max={dialog.kind === 'pay' ? arTodayIso() : undefined} onChange={(e) => setDate(e.target.value)} className={`mt-1 ${INPUT}`} />
+              Vence el
+              <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} className={`mt-1 ${INPUT}`} />
             </label>
             <label className="block text-sm font-medium text-slate-700">
-              {dialog.kind === 'pay' ? 'Importe pagado' : 'Importe'}
+              Importe
               <input required inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} className={`mt-1 text-right font-mono ${INPUT}`} />
             </label>
           </div>
         )}
         {dialog.kind === 'pay' && (
-          <label className="block text-sm font-medium text-slate-700">
-            De dónde salió
-            <select required value={account} onChange={(e) => setAccount(e.target.value)} className={`mt-1 bg-white ${INPUT}`}>
-              <option value="" disabled>Elegí el banco o la caja</option>
-              {accounts.map((a) => (
-                <option key={a} value={a}>{a}</option>
-              ))}
-            </select>
-          </label>
+          <>
+            <Choice
+              label="Importe"
+              options={[
+                { value: 'total', label: 'Total' },
+                { value: 'partial', label: 'Parcial' },
+              ]}
+              value={partial ? 'partial' : 'total'}
+              onChange={(v) => {
+                setPartial(v === 'partial');
+                setAmount(v === 'partial' ? '' : centsToInput(dialog.due.amountCents));
+              }}
+            />
+            <Choice label="Cómo se pagó" options={PAY_METHODS.map((m) => ({ value: m, label: PAY_METHOD_LABELS[m] }))} value={method} onChange={setMethod} />
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block text-sm font-medium text-slate-700">
+                Fecha del pago
+                <input type="date" required value={date} max={arTodayIso()} onChange={(e) => setDate(e.target.value)} className={`mt-1 ${INPUT}`} />
+              </label>
+              {method === 'usd' ? (
+                <>
+                  <label className="block text-sm font-medium text-slate-700">
+                    Dólares
+                    <input required inputMode="decimal" value={usd} onChange={(e) => setUsd(e.target.value)} placeholder="US$" className={`mt-1 text-right font-mono ${INPUT}`} />
+                  </label>
+                  <label className="block text-sm font-medium text-slate-700">
+                    Cotización
+                    <input required inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} className={`mt-1 text-right font-mono ${INPUT}`} />
+                  </label>
+                  <p className="self-end pb-2 text-right text-sm text-slate-700">
+                    Son <strong className="text-slate-900 tabular">{formatARS(payCents ?? 0)}</strong>
+                  </p>
+                </>
+              ) : (
+                <label className="block text-sm font-medium text-slate-700">
+                  Importe pagado
+                  <input required inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} className={`mt-1 text-right font-mono ${INPUT}`} />
+                </label>
+              )}
+            </div>
+            {(method === 'transfer' || method === 'echeq') && (
+              <label className="block text-sm font-medium text-slate-700">
+                Banco
+                <select required value={account} onChange={(e) => setAccount(e.target.value)} className={`mt-1 bg-white ${INPUT}`}>
+                  <option value="" disabled>Elegí de qué banco salió</option>
+                  {accounts.filter((a) => a !== CASH_BOX).map((a) => (
+                    <option key={a} value={a}>{a}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {method === 'echeq' && (
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block text-sm font-medium text-slate-700">
+                  Número de eCheq
+                  <input value={checkNumber} onChange={(e) => setCheckNumber(e.target.value)} maxLength={40} className={`mt-1 font-mono ${INPUT}`} />
+                </label>
+                <label className="block text-sm font-medium text-slate-700">
+                  Se cobra el
+                  <input type="date" required value={checkDate} min={date} onChange={(e) => setCheckDate(e.target.value)} className={`mt-1 ${INPUT}`} />
+                </label>
+              </div>
+            )}
+            {payCents !== null && payCents > 0 && leftCents !== 0 && (
+              <p className={`text-sm ${partial && leftCents > 0 ? 'text-slate-700' : 'font-medium text-amber-800'}`}>
+                {partial
+                  ? leftCents > 0
+                    ? `Quedan pendientes ${formatARS(leftCents)}, con vencimiento el ${formatYmd(dialog.due.dueDate)}.`
+                    : `Es más de lo que falta (${formatARS(dialog.due.amountCents)}).`
+                  : leftCents > 0
+                    ? `Son ${formatARS(leftCents)} menos que la deuda y queda pagada igual. Si después van a pagar el resto, elegí "Parcial".`
+                    : `Son ${formatARS(-leftCents)} más que la deuda.`}
+              </p>
+            )}
+          </>
         )}
 
         {error && <p className="text-sm font-medium text-rose-700">{error}</p>}
@@ -378,3 +483,24 @@ export const DueDialog: React.FC<{ dialog: DueDialogState; accounts: string[]; o
     </div>
   );
 };
+
+function Choice<T extends string>({ label, options, value, onChange }: { label: string; options: { value: T; label: string }[]; value: T; onChange: (v: T) => void }) {
+  return (
+    <div>
+      <p className="text-sm font-medium text-slate-700">{label}</p>
+      <div role="group" aria-label={label} className="mt-1 flex overflow-hidden rounded-lg border border-slate-300 bg-white">
+        {options.map((o) => (
+          <button
+            key={o.value}
+            type="button"
+            aria-pressed={value === o.value}
+            onClick={() => onChange(o.value)}
+            className={`flex-1 px-2 py-2 text-sm font-semibold transition active:scale-96 cursor-pointer ${value === o.value ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-50'}`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}

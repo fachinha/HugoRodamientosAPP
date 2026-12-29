@@ -23,13 +23,15 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { apiFetch } from '../api/client';
-import { formatARS, parseMoneyToCents } from '../../shared/money';
+import { centsToInput, formatARS, parseMoneyToCents } from '../../shared/money';
 import type {
   InvoiceParsedHeader,
   InvoiceMatchedItem,
   InvoiceConfirmRequest,
+  InvoiceForEdit,
+  InvoiceUpdateRequest,
 } from '../../shared/schemas';
-import { arTodayIso } from '../../shared/time';
+import { arTodayIso, formatDateTime } from '../../shared/time';
 import {
   applySupplierDiscount,
   suggestedSalePriceCents,
@@ -38,8 +40,9 @@ import {
   type SupplierDiscountConfig,
 } from '../../shared/supplierPricing';
 
-import { InvoiceDuesEditor, dueRowsFrom, resolveDues, type DueRow } from './InvoiceDuesEditor';
-import type { DueSuggestion, InvoiceDuplicate } from '../../shared/supplierDues';
+import { InvoiceDuesEditor, dueRowsFrom, newDueRow, resolveDues, type DueRow } from './InvoiceDuesEditor';
+import { formatYmd } from '../../shared/accountAging';
+import { paymentLabel, type DueSuggestion, type InvoiceDuplicate } from '../../shared/supplierDues';
 import { InvoiceDuplicateNotice, useInvoiceDuplicate } from './InvoiceDuplicateNotice';
 
 interface InvoiceReviewModalProps {
@@ -56,6 +59,11 @@ interface InvoiceReviewModalProps {
   onConfirmed: (result: any) => void;
   /** Abre el detalle de una factura ya cargada. */
   onOpenInvoice?: (invoiceId: number) => void;
+  /** Factura ya cargada: guarda los cambios sobre ella en vez de ingresarla. */
+  editing?: InvoiceForEdit['editing'];
+  onDeleted?: (result: any) => void;
+  /** Cambia cuando se corrigió o eliminó otra factura: vuelve a buscar si esta está repetida. */
+  refresh?: number;
 }
 
 interface EditableHeaderMeta {
@@ -232,6 +240,9 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
   parsedData,
   onConfirmed,
   onOpenInvoice,
+  editing,
+  onDeleted,
+  refresh,
 }) => {
   const [headerMeta, setHeaderMeta] = useState<EditableHeaderMeta>({
     supplierName: '',
@@ -271,7 +282,11 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [acceptedDuplicateId, setAcceptedDuplicateId] = useState<number | null>(null);
-  const duplicate = useInvoiceDuplicate(isOpen, parsedData?.duplicate, { ...headerMeta, totalCents: baseTotalCents });
+  const duplicate = useInvoiceDuplicate(isOpen, parsedData?.duplicate, { ...headerMeta, totalCents: baseTotalCents }, { excludeId: editing?.id, refresh });
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  // Con algún pago hecho, los vencimientos se manejan desde la cuenta del proveedor.
+  const duesLocked = !!editing?.dues.some((d) => d.paidOn);
+  const withoutItems = !!editing && !editing.hasItems;
   const duplicateBlocks = duplicate !== null && (duplicate.kind === 'same' || acceptedDuplicateId !== duplicate.invoiceId);
 
   const [searchingRowId, setSearchingRowId] = useState<string | null>(null);
@@ -348,8 +363,16 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
     setInitialRefMap(refSnap);
     setRowBaseCostMap(baseSnap);
 
-    setNotes('');
-    setDueRows(dueRowsFrom(parsedData.dueSuggestion, inv.invoiceDate || arTodayIso(), invType));
+    setNotes(editing?.notes ?? '');
+    setConfirmDelete(false);
+    setDueRows(
+      editing
+        ? // Uno solo por el total sigue al total si se corrige; con importes distintos se respeta cada uno.
+          editing.dues.map((d) =>
+            newDueRow({ dueDate: d.dueDate, typed: editing.dues.length === 1 && d.amountCents === initTotal ? null : centsToInput(d.amountCents) }),
+          )
+        : dueRowsFrom(parsedData.dueSuggestion, inv.invoiceDate || arTodayIso(), invType),
+    );
     setFilter('all');
     setErrorMsg(null);
     setSearchingRowId(null);
@@ -818,13 +841,13 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
       setErrorMsg('Ingresá el número de factura o remito.');
       return;
     }
-    if (validItems.length === 0) {
-      setErrorMsg('Debés incluir al menos un artículo para ingresar al inventario.');
+    if (validItems.length === 0 && !withoutItems) {
+      setErrorMsg(editing ? 'Tiene que quedar al menos un artículo. Si la factura está mal cargada, eliminala.' : 'Debés incluir al menos un artículo para ingresar al inventario.');
       return;
     }
 
     const dues = resolveDues(dueRows, headerMeta.invoiceDate, finalTotalCents || calculatedLinesActiveSumCents);
-    if (dues.some((d) => !d.dueDate || d.amountCents <= 0)) {
+    if (!duesLocked && dues.some((d) => !d.dueDate || d.amountCents <= 0)) {
       setErrorMsg('Completá la fecha y el importe de cada vencimiento, o quitalo si no hay nada que pagar.');
       return;
     }
@@ -893,22 +916,42 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
     };
 
     try {
-      const res = await apiFetch<any>('/invoices/confirm', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      let res: any;
+      if (editing) {
+        const { idempotencyKey: _key, ...rest } = payload;
+        const update: InvoiceUpdateRequest = { ...rest, dues: duesLocked ? undefined : dues };
+        res = await apiFetch<any>(`/invoices/${editing.id}`, { method: 'PUT', body: JSON.stringify(update) });
+      } else {
+        res = await apiFetch<any>('/invoices/confirm', { method: 'POST', body: JSON.stringify(payload) });
+      }
 
       onConfirmed(res);
       onClose();
     } catch (err: any) {
-      setErrorMsg(err.message || 'Error al confirmar la factura.');
+      setErrorMsg(err.message || (editing ? 'No se pudieron guardar los cambios.' : 'Error al confirmar la factura.'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!editing) return;
+    setSubmitting(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiFetch<any>(`/invoices/${editing.id}`, { method: 'DELETE' });
+      onDeleted?.(res);
+      onClose();
+    } catch (err: any) {
+      setConfirmDelete(false);
+      setErrorMsg(err.message || 'No se pudo eliminar la factura.');
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="invoice-review fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-stretch md:items-center justify-center p-0 md:p-4 z-50">
+    <div className={`invoice-review fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-stretch md:items-center justify-center p-0 md:p-4 ${editing ? 'z-[60]' : 'z-50'}`}>
       <div className="bg-white md:rounded-2xl shadow-2xl md:border border-slate-200 max-w-7xl w-full flex flex-col h-full md:h-auto md:max-h-[96vh] overflow-y-auto md:overflow-hidden">
         {/* Cabecera */}
         <div className="px-4 py-2.5 sm:px-5 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50 max-md:sticky max-md:top-0 max-md:z-20">
@@ -918,23 +961,27 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
             </div>
             <div>
               <h3 className="text-sm md:text-base font-bold text-slate-900 leading-tight">
-                Revisión y Homologación de Factura
+                {editing ? `Factura ${parsedData.invoice.invoiceNumber}` : 'Revisión y Homologación de Factura'}
               </h3>
               <p className="text-xs text-slate-500 max-md:hidden">
-                {items.length} artículos leídos — Verificá el desglose entre Precio Impreso, Descuento de Factura e IVA antes de impactar el stock.
+                {editing
+                  ? `La cargó ${editing.userName ?? 'otro usuario'} el ${formatDateTime(editing.createdAt)}. Al guardar, el stock cambia solo por la diferencia.`
+                  : `${items.length} artículos leídos — Verificá el desglose entre Precio Impreso, Descuento de Factura e IVA antes de impactar el stock.`}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleRestoreOriginalAiValues}
-              title="Restaurar costos y total originales leídos por la IA"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 active:scale-96 transition-all cursor-pointer"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Restaurar lectura IA</span>
-            </button>
+            {!editing && (
+              <button
+                type="button"
+                onClick={handleRestoreOriginalAiValues}
+                title="Restaurar costos y total originales leídos por la IA"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 bg-white hover:bg-slate-100 border border-slate-200 active:scale-96 transition-all cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Restaurar lectura IA</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={submitting}
@@ -992,18 +1039,20 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
               <span>Comprobante</span>
             </label>
             <div className="flex gap-1.5">
-              <select
-                value={headerMeta.invoiceType}
-                onChange={(e) => setHeaderMeta((p) => ({ ...p, invoiceType: e.target.value }))}
-                className="w-16 px-2 py-1 font-bold text-slate-900 border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-orange-500"
-              >
-                <option value="A">A</option>
-                <option value="B">B</option>
-                <option value="C">C</option>
-                <option value="M">M</option>
-                <option value="R">Rem</option>
-                <option value="X">Pres</option>
-              </select>
+              {!editing && (
+                <select
+                  value={headerMeta.invoiceType}
+                  onChange={(e) => setHeaderMeta((p) => ({ ...p, invoiceType: e.target.value }))}
+                  className="w-16 px-2 py-1 font-bold text-slate-900 border border-slate-300 rounded-lg bg-white focus:outline-none focus:border-orange-500"
+                >
+                  <option value="A">A</option>
+                  <option value="B">B</option>
+                  <option value="C">C</option>
+                  <option value="M">M</option>
+                  <option value="R">Rem</option>
+                  <option value="X">Pres</option>
+                </select>
+              )}
               <input
                 type="text"
                 value={headerMeta.invoiceNumber}
@@ -1028,13 +1077,24 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
           </div>
         </div>
 
-        <InvoiceDuesEditor
-          rows={dueRows}
-          onChange={setDueRows}
-          suggestion={parsedData.dueSuggestion}
-          invoiceDate={headerMeta.invoiceDate}
-          totalCents={finalTotalCents || calculatedLinesActiveSumCents}
-        />
+        {duesLocked ? (
+          <div className="px-4 py-2.5 sm:px-5 bg-white border-b border-slate-200 text-xs text-slate-800">
+            {editing!.dues.map((d) => (
+              <p key={d.id}>
+                {d.paidOn ? `Pagó ${formatARS(d.paidCents ?? d.amountCents)} el ${formatYmd(d.paidOn)} (${paymentLabel(d)})` : `Falta pagar ${formatARS(d.amountCents)}, vence el ${formatYmd(d.dueDate)}`}
+              </p>
+            ))}
+            <p className="mt-0.5 text-[11px] text-slate-500">Los pagos y las fechas se cambian desde la cuenta del proveedor.</p>
+          </div>
+        ) : (
+          <InvoiceDuesEditor
+            rows={dueRows}
+            onChange={setDueRows}
+            suggestion={parsedData.dueSuggestion}
+            invoiceDate={headerMeta.invoiceDate}
+            totalCents={finalTotalCents || calculatedLinesActiveSumCents}
+          />
+        )}
 
         {/* Banda de Conciliación Contable Transparente (Explica por qué Suma Renglones -> Dto Pie -> Neto s/IVA -> +IVA = Total) */}
         <div className="px-4 py-1.5 sm:px-5 bg-slate-900 text-slate-200 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
@@ -1270,6 +1330,13 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
           </div>
         )}
 
+        {withoutItems && (
+          <p className="px-4 py-6 sm:px-5 text-sm text-slate-600">
+            Esta factura se cargó sin el detalle de sus artículos. Podés corregir los datos, el total y los vencimientos.
+          </p>
+        )}
+        {!withoutItems && (
+          <>
         {/* Barra de filtros + Selector de modo de costo (s/IVA vs c/IVA que cierra con el Total vs Impreso) */}
         <div className="px-4 py-2 bg-slate-50/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1293,7 +1360,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                   : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
               }`}
             >
-              Coincidentes ({items.filter((it) => it.action === 'update_stock').length})
+              {editing ? 'Cargados' : 'Coincidentes'} ({items.filter((it) => it.action === 'update_stock').length})
             </button>
             <button
               type="button"
@@ -1315,7 +1382,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                   : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
               }`}
             >
-              Omitidos ({items.filter((it) => it.action === 'skip').length})
+              {editing ? 'Quitados' : 'Omitidos'} ({items.filter((it) => it.action === 'skip').length})
             </button>
 
             <button
@@ -1459,7 +1526,11 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                     <td className="px-2.5 py-2.5 whitespace-nowrap max-md:p-0 max-md:order-1 max-md:self-center">
                       {isSkipped ? (
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-600">
-                          Omitido
+                          {editing ? 'Se quita' : 'Omitido'}
+                        </span>
+                      ) : item.id.startsWith('saved_') && item.matchType === 'exact_sku' ? (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                          Cargado
                         </span>
                       ) : item.matchType === 'exact_sku' ? (
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">
@@ -1891,7 +1962,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
                               : 'text-slate-500 hover:text-rose-600 hover:bg-rose-50'
                           }`}
                         >
-                          {isSkipped ? 'Incluir' : 'Omitir'}
+                          {isSkipped ? 'Incluir' : editing ? 'Quitar' : 'Omitir'}
                         </button>
                         {isManual && (
                           <button
@@ -1911,6 +1982,8 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
             </tbody>
           </table>
         </div>
+          </>
+        )}
 
         {/* Footer */}
         <div className="p-3 sm:px-5 border-t border-slate-200 bg-slate-50 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 max-md:sticky max-md:bottom-0 max-md:z-20 max-md:shadow-[0_-4px_12px_rgba(15,23,42,0.08)]">
@@ -1927,7 +2000,7 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
           <div className="flex flex-wrap items-center justify-end gap-3 w-full md:w-auto max-md:order-1">
             <div className="text-right text-xs max-md:w-full max-md:text-left">
               <div>
-                <span className="font-bold text-slate-900">{totalUnits} piezas</span> a ingresar (
+                <span className="font-bold text-slate-900">{totalUnits} piezas</span> {editing ? '' : 'a ingresar '}(
                 <span className="text-emerald-700 font-semibold">{updatedCount} exist.</span>,{' '}
                 <span className="text-blue-700 font-semibold">{createdCount} nuevos</span>)
               </div>
@@ -1940,6 +2013,18 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
               </div>
             </div>
 
+            {editing && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 max-md:py-3 border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-xl text-xs font-semibold active:scale-96 transition cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Eliminar factura
+              </button>
+            )}
+
             <button
               type="button"
               disabled={submitting}
@@ -1951,25 +2036,45 @@ export const InvoiceReviewModal: React.FC<InvoiceReviewModalProps> = ({
 
             <button
               type="button"
-              disabled={validItems.length === 0 || submitting || duplicateBlocks}
+              disabled={(validItems.length === 0 && !withoutItems) || submitting || duplicateBlocks}
               onClick={handleConfirm}
               className="px-5 py-2 max-md:py-3 max-md:flex-1 justify-center bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-xs active:scale-96 transition-all cursor-pointer"
             >
               {submitting ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Impactando stock...</span>
+                  <span>{editing ? 'Guardando...' : 'Impactando stock...'}</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="h-4 w-4" />
-                  <span>{duplicate?.kind === 'same' ? 'Ya está cargada' : 'Confirmar Ingreso de Stock'}</span>
+                  <span>{duplicate?.kind === 'same' ? (editing ? 'Ya hay otra igual' : 'Ya está cargada') : editing ? 'Guardar cambios' : 'Confirmar Ingreso de Stock'}</span>
                 </>
               )}
             </button>
           </div>
         </div>
       </div>
+      {confirmDelete && editing && (
+        <div className="fixed inset-0 z-10 flex items-center justify-center bg-slate-900/60 p-4">
+          <div role="alertdialog" aria-modal="true" aria-label="Eliminar factura" className="w-full max-w-md space-y-3 rounded-xl bg-white p-5 shadow-2xl">
+            <h3 className="text-base font-semibold text-slate-900">Eliminar la factura {parsedData.invoice.invoiceNumber}</h3>
+            <p className="text-sm text-slate-700">
+              {parsedData.invoice.supplierName}, {formatARS(parsedData.invoice.totalCents)}.{' '}
+              {editing.hasItems ? 'Se saca del stock lo que había sumado y se quitan sus vencimientos. Los costos y precios de los artículos quedan como están.' : 'También se quitan sus vencimientos. El stock no cambia.'}
+            </p>
+            <p className="text-sm font-medium text-slate-900">No se puede deshacer. Para recuperarla hay que cargarla de nuevo.</p>
+            <div className="flex justify-end gap-2 pt-1">
+              <button type="button" autoFocus onClick={() => setConfirmDelete(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 active:scale-96 transition cursor-pointer">
+                Cancelar
+              </button>
+              <button type="button" disabled={submitting} onClick={handleDelete} className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 active:scale-96 transition disabled:opacity-60 cursor-pointer">
+                {submitting ? 'Eliminando...' : 'Eliminar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

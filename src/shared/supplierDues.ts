@@ -1,8 +1,8 @@
 import { z } from 'zod';
 
 /**
- * Vencimientos de facturas de compra. Cada factura se paga completa (una transferencia por vencimiento):
- * no hay pagos a cuenta ni cuenta corriente por proveedor.
+ * Vencimientos de facturas de compra. Cada uno se paga completo o en partes: un pago parcial queda como un renglón
+ * pagado aparte (`splitOf`) y el vencimiento sigue pendiente por el resto.
  */
 const ymd = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inválida');
 const cents = z.number().int().min(1, 'El importe tiene que ser mayor a 0');
@@ -20,12 +20,44 @@ export type SupplierDueCreateInput = z.infer<typeof supplierDueCreateSchema>;
 
 export const supplierDueUpdateSchema = invoiceDueSchema;
 
-export const supplierDuePaySchema = z.object({
-  paidOn: ymd,
-  paidCents: cents,
-  paidFrom: z.string().trim().min(2, 'Elegí de dónde salió la plata').max(120),
-});
-export type SupplierDuePayInput = z.infer<typeof supplierDuePaySchema>;
+export const PAY_METHODS = ['transfer', 'echeq', 'cash', 'usd'] as const;
+export type PayMethod = (typeof PAY_METHODS)[number];
+export const PAY_METHOD_LABELS: Record<PayMethod, string> = {
+  transfer: 'Transferencia',
+  echeq: 'eCheq',
+  cash: 'Efectivo',
+  usd: 'Dólares',
+};
+export const CASH_BOX = 'Caja Efectivo';
+
+export const supplierDuePaySchema = z
+  .object({
+    paidOn: ymd,
+    method: z.enum(PAY_METHODS).default('transfer'),
+    /** Paga una parte: el resto sigue pendiente. */
+    partial: z.boolean().default(false),
+    /** En dólares no hace falta: sale de los dólares por la cotización. */
+    paidCents: cents.optional(),
+    /** Banco de donde salió (transferencia y eCheq). */
+    paidFrom: z.string().trim().max(120).nullish(),
+    checkNumber: z.string().trim().max(40).nullish(),
+    /** Día en que se cobra el eCheq. */
+    checkDate: ymd.nullish(),
+    usdCents: cents.nullish(),
+    usdRateCents: cents.nullish(),
+  })
+  .superRefine((v, c) => {
+    const need = (path: string, message: string) => c.addIssue({ code: 'custom', path: [path], message });
+    if ((v.method === 'transfer' || v.method === 'echeq') && (v.paidFrom ?? '').length < 2) need('paidFrom', 'Elegí de qué banco salió la plata');
+    if (v.method === 'usd') {
+      if (!v.usdCents) need('usdCents', 'Ingresá los dólares');
+      if (!v.usdRateCents) need('usdRateCents', 'Ingresá la cotización');
+    } else if (!v.paidCents) need('paidCents', 'Ingresá el importe');
+  });
+export type SupplierDuePayInput = z.input<typeof supplierDuePaySchema>;
+
+/** Pesos que cancela un pago en dólares. */
+export const usdToPesosCents = (usdCents: number, rateCents: number): number => Math.round((usdCents * rateCents) / 100);
 
 export interface SupplierDue {
   id: number;
@@ -40,6 +72,40 @@ export interface SupplierDue {
   paidCents: number | null;
   paidFrom: string | null;
   paidByName: string | null;
+  /** null en los pagos anteriores a que se pidiera el medio. */
+  payMethod: PayMethod | null;
+  checkNumber: string | null;
+  checkDate: string | null;
+  usdCents: number | null;
+  usdRateCents: number | null;
+  /** Es un pago parcial de ese vencimiento. */
+  splitOf: number | null;
+}
+
+/** "Transferencia · Banco Nación", "eCheq 123 · Banco Nación · se cobra el 10/01/2027", "Dólares: US$ 650 a $ 1.720". */
+export function paymentLabel(d: SupplierDue): string {
+  const num = (c: number) => (c / 100).toLocaleString('es-AR', { maximumFractionDigits: 2 });
+  if (!d.payMethod) return d.paidFrom ?? '';
+  if (d.payMethod === 'cash') return PAY_METHOD_LABELS.cash;
+  if (d.payMethod === 'usd') return `Dólares: US$ ${num(d.usdCents ?? 0)} a $ ${num(d.usdRateCents ?? 0)}`;
+  return [
+    `${PAY_METHOD_LABELS[d.payMethod]}${d.payMethod === 'echeq' && d.checkNumber ? ` ${d.checkNumber}` : ''}`,
+    d.paidFrom,
+    d.checkDate ? `se cobra el ${d.checkDate.split('-').reverse().join('/')}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** Lo que ya se pagó y lo que falta de los vencimientos de una factura. */
+export function duesProgress(dues: SupplierDue[]): { paidCents: number; pendingCents: number } {
+  let paidCents = 0;
+  let pendingCents = 0;
+  for (const d of dues) {
+    if (d.paidOn) paidCents += d.paidCents ?? d.amountCents;
+    else pendingCents += d.amountCents;
+  }
+  return { paidCents, pendingCents };
 }
 
 /** Días de anticipación con que se avisa un vencimiento. */
@@ -54,6 +120,8 @@ export const invoiceDuplicateCheckSchema = z.object({
   supplierCuit: z.string().trim().max(20).nullish(),
   invoiceDate: ymd.nullish(),
   totalCents: z.number().int().min(0).optional(),
+  /** Al corregir una factura cargada: no se compara con ella misma. */
+  excludeId: z.number().int().positive().nullish(),
 });
 
 /** Factura de compra ya cargada que coincide con la que se está por cargar. */

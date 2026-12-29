@@ -4,12 +4,14 @@ import { apiFetch } from '../api/client';
 import { formatARS } from '../../shared/money';
 import { formatYmd } from '../../shared/accountAging';
 import { arTodayIso } from '../../shared/time';
-import { dueLabel, type SupplierDue } from '../../shared/supplierDues';
+import { dueLabel, duesProgress, paymentLabel, type SupplierDue } from '../../shared/supplierDues';
 import { supplierWords, WITHOUT_DUE_DAYS, type SupplierAccountDetail, type SupplierAccountInvoice, type SupplierAccountSummary } from '../../shared/supplierAccounts';
 import { SearchField } from './SearchField';
 import { DueDialog, type DueDialogState } from './SupplierDuesPanel';
 import { InvoiceDuesModal } from './InvoiceDues';
-import { InvoiceDetailModal } from './InvoiceDetailModal';
+import { InvoiceEditModal } from './InvoiceEditModal';
+import { useAuth } from '../context/AuthContext';
+import { canUseModule } from '../../shared/roles';
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const isPending = (i: SupplierAccountInvoice) => i.dues.some((d) => !d.paidOn);
@@ -42,7 +44,7 @@ export const SupplierAccountsPanel: React.FC<{ onChanged?: () => void }> = ({ on
   const load = useCallback(async () => {
     try {
       setError(null);
-      setSuppliers((await apiFetch<{ suppliers: SupplierAccountSummary[] }>('/finance/supplier-accounts')).suppliers);
+      setSuppliers((await apiFetch<{ suppliers: SupplierAccountSummary[] }>('/supplier-accounts')).suppliers);
     } catch (err: any) {
       setError(err?.message || 'No se pudieron cargar los proveedores.');
     }
@@ -159,12 +161,15 @@ const SupplierAccount: React.FC<{ accountKey: string; onBack: () => void; onChan
   const [filter, setFilter] = useState<Filter | null>(null);
   const [dialog, setDialog] = useState<DueDialogState | null>(null);
   const [addDueTo, setAddDueTo] = useState<SupplierAccountInvoice | null>(null);
-  const [detail, setDetail] = useState<any | null>(null);
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  // Los pagos entran en el cash: los registra quien tiene Caja y finanzas.
+  const canPay = canUseModule(useAuth().user, 'finance');
 
   const load = useCallback(async () => {
     try {
       setError(null);
-      setData(await apiFetch<SupplierAccountDetail>(`/finance/supplier-accounts/${encodeURIComponent(accountKey)}`));
+      setData(await apiFetch<SupplierAccountDetail>(`/supplier-accounts/${encodeURIComponent(accountKey)}`));
     } catch (err: any) {
       setError(err?.message || 'No se pudo cargar la cuenta del proveedor.');
     }
@@ -180,14 +185,6 @@ const SupplierAccount: React.FC<{ accountKey: string; onBack: () => void; onChan
     load();
     onChanged();
   };
-  const openInvoice = async (id: number) => {
-    try {
-      setDetail(await apiFetch<any>(`/invoices/${id}`));
-    } catch (err: any) {
-      setError(err?.message || 'No se pudo abrir la factura.');
-    }
-  };
-
   const back = (
     <button type="button" onClick={onBack} className="inline-flex items-center gap-1.5 text-sm font-semibold text-orange-700 hover:underline cursor-pointer">
       <ArrowLeft className="h-4 w-4" />
@@ -210,6 +207,9 @@ const SupplierAccount: React.FC<{ accountKey: string; onBack: () => void; onChan
   return (
     <div className="space-y-4">
       {back}
+      {notice && (
+        <p role="status" className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900">{notice}</p>
+      )}
       <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3">
         <div>
           <h2 className="text-xl font-semibold text-slate-900">{data.name}</h2>
@@ -258,7 +258,12 @@ const SupplierAccount: React.FC<{ accountKey: string; onBack: () => void; onChan
                     <p className="font-mono text-sm font-semibold text-slate-900">{i.invoiceNumber ?? 'Sin número'}</p>
                     <p className="text-xs text-slate-500">{i.invoiceDate ? `Del ${formatYmd(i.invoiceDate)}` : 'Cargada a mano, sin factura en el sistema'}</p>
                   </div>
-                  <p className="text-sm font-semibold text-slate-900 tabular">{formatARS(i.totalCents)}</p>
+                  <p className="text-right text-sm font-semibold text-slate-900 tabular">
+                    {formatARS(i.totalCents)}
+                    {isPending(i) && duesProgress(i.dues).paidCents > 0 && (
+                      <span className="block text-xs font-normal text-slate-600">falta {formatARS(duesProgress(i.dues).pendingCents)}</span>
+                    )}
+                  </p>
                   {i.dues.length === 0 && i.invoiceId !== null && (
                     <button
                       type="button"
@@ -269,12 +274,12 @@ const SupplierAccount: React.FC<{ accountKey: string; onBack: () => void; onChan
                       Cargar vencimiento
                     </button>
                   )}
-                  {i.invoiceId !== null && <SmallIcon label="Ver la factura" icon={Eye} onClick={() => openInvoice(i.invoiceId!)} />}
+                  {i.invoiceId !== null && <SmallIcon label="Ver o modificar la factura" icon={Eye} onClick={() => setOpenId(i.invoiceId)} />}
                 </div>
                 {i.dues.length > 0 && (
                   <ul className="mt-1.5 space-y-1.5">
                     {i.dues.map((d) => (
-                      <DueRow key={d.id} due={d} today={today} onAction={setDialog} />
+                      <DueRow key={d.id} due={d} today={today} showAmount={i.dues.length > 1} onAction={canPay ? setDialog : undefined} />
                     ))}
                   </ul>
                 )}
@@ -298,7 +303,17 @@ const SupplierAccount: React.FC<{ accountKey: string; onBack: () => void; onChan
           onSaved={saved}
         />
       )}
-      {detail && <InvoiceDetailModal detail={detail} onClose={() => setDetail(null)} />}
+      {openId !== null && (
+        <InvoiceEditModal
+          invoiceId={openId}
+          onClose={() => setOpenId(null)}
+          onChanged={(text) => {
+            setNotice(text);
+            saved();
+          }}
+          onError={setNotice}
+        />
+      )}
     </div>
   );
 };
@@ -309,14 +324,14 @@ const SmallIcon: React.FC<{ label: string; icon: React.FC<{ className?: string }
   </button>
 );
 
-const DueRow: React.FC<{ due: SupplierDue; today: string; onAction: (d: DueDialogState) => void }> = ({ due: d, today, onAction }) => (
+const DueRow: React.FC<{ due: SupplierDue; today: string; showAmount: boolean; onAction?: (d: DueDialogState) => void }> = ({ due: d, today, showAmount, onAction }) => (
   <li className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-slate-50 px-3 py-1.5 text-sm">
     <span className={`min-w-0 flex-1 basis-52 ${d.paidOn ? 'text-emerald-800' : d.dueDate < today ? 'font-semibold text-rose-700' : 'text-slate-800'}`}>
-      {d.paidOn ? `Pagada el ${formatYmd(d.paidOn)}${d.paidFrom ? ` · ${d.paidFrom}` : ''}` : `${dueLabel(d.dueDate, today)} (${formatYmd(d.dueDate)})`}
+      {d.paidOn ? `${d.splitOf !== null ? 'Pago parcial' : 'Pagada'} el ${formatYmd(d.paidOn)} · ${paymentLabel(d)}` : `${dueLabel(d.dueDate, today)} (${formatYmd(d.dueDate)})`}
       {d.installments > 1 && <span className="font-normal text-slate-600"> · cuota {d.installment} de {d.installments}</span>}
     </span>
-    {(d.installments > 1 || d.paidOn) && <span className="text-slate-900 tabular">{formatARS(d.paidOn ? (d.paidCents ?? d.amountCents) : d.amountCents)}</span>}
-    {d.paidOn ? (
+    {(d.installments > 1 || d.paidOn || showAmount) && <span className="text-slate-900 tabular">{formatARS(d.paidOn ? (d.paidCents ?? d.amountCents) : d.amountCents)}</span>}
+    {!onAction ? null : d.paidOn ? (
       <SmallIcon label="Deshacer el pago" icon={Undo2} onClick={() => onAction({ kind: 'undo', due: d })} />
     ) : (
       <span className="flex items-center gap-1">
@@ -326,7 +341,7 @@ const DueRow: React.FC<{ due: SupplierDue; today: string; onAction: (d: DueDialo
           className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-orange-700 active:scale-96 transition cursor-pointer"
         >
           <Check className="h-3.5 w-3.5" />
-          Marcar pagada
+          Pagar
         </button>
         <SmallIcon label="Cambiar fecha o importe" icon={Pencil} onClick={() => onAction({ kind: 'edit', due: d })} />
       </span>
