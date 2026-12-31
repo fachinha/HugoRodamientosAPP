@@ -4,7 +4,7 @@
  * se imprime con el navegador como siempre. Si el programa falla nunca se imprime solo por otro lado:
  * se avisa y decide quien está en la caja.
  */
-import { printHtml } from './printHtml';
+import { fitTicketHtml, printHtml } from './printHtml';
 
 export type PrintKind = 'ticket' | 'a4';
 
@@ -163,6 +163,11 @@ function start(doc: PrintDocument): void {
   run(job);
 }
 
+/** El programa también recibe el ticket con su largo justo. */
+async function startFitted(doc: PrintDocument): Promise<void> {
+  start({ ...doc, html: await fitTicketHtml(doc.html).catch(() => doc.html) });
+}
+
 /** Reintento de uno que no salió: mismo número de trabajo, así el programa no lo imprime dos veces. */
 export function retryPrintJob(id: string): void {
   const job = jobs.find((j) => j.id === id);
@@ -184,14 +189,14 @@ export function printJobInBrowser(id: string): void {
   const job = jobs.find((j) => j.id === id);
   if (!job || job.state === 'printing') return;
   dismissPrintJob(id);
-  printHtml(job.html);
+  void printHtml(job.html);
 }
 
 /** Imprime un documento en la impresora que le toca o, con el programa apagado, con el navegador. */
 export function printDocument(doc: PrintDocument): void {
-  if (isPrintServiceOn()) start(doc);
-  else printHtml(doc.html);
+  if (isPrintServiceOn()) void startFitted(doc);
+  else void printHtml(doc.html);
 }
 
 /** Página de prueba de Configuración: va por el programa aunque todavía esté apagado. */
-export const printTest = (doc: PrintDocument) => start(doc);
+export const printTest = (doc: PrintDocument) => void startFitted(doc);
